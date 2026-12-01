@@ -191,7 +191,6 @@ def _red_ss(ub_ssz, ub_ssu, ub_s):
         tla.params.MemType.VEC_STORE, tla.params.MemType.VEC_LOAD
     )
     allm = tla.create_mask(pattern=tla.mask.ALL, dtype=tla.Float32)
-    one_m, _ = tla.update_mask(1, dtype=tla.Float32)
     sz = tla.tile_view(
         ub_ssz, tla.make_shape(1, VL), tla.make_coord(0, 0)
     ).load().reduce(tla.ReductionOp.ADD, mask=allm)
@@ -200,13 +199,15 @@ def _red_ss(ub_ssz, ub_ssu, ub_s):
     ).load().reduce(tla.ReductionOp.ADD, mask=allm)
     tla.tile_view(ub_s, tla.make_shape(1, 1), tla.make_coord(0, 0)).store(
         tla.full(sz, dtype=tla.Float32),
-        tla.params.UnalignStoreParams(),
-        mask=one_m,
+        tla.params.NormalStoreParams(
+            store_dist=tla.params.StoreDist.DIST_FIRST_ELEMENT_B32
+        ),
     )
     tla.tile_view(ub_s, tla.make_shape(1, 1), tla.make_coord(0, 1)).store(
         tla.full(su, dtype=tla.Float32),
-        tla.params.UnalignStoreParams(),
-        mask=one_m,
+        tla.params.NormalStoreParams(
+            store_dist=tla.params.StoreDist.DIST_FIRST_ELEMENT_B32
+        ),
     )
     return su
 
@@ -229,13 +230,13 @@ def cast_kernel(
 
     with tla.vector():
         for it in tla.range(bid, N // CHK, nblk):
-            m_c.lock(pipe=tla.arch.MTE2)
+            m_c.lock(pipe=tla.pipes.MTE2)
             tla.copy(
                 ub_in,
                 tla.tile_view(gm_src, tla.make_shape(1, CHK), tla.make_coord(0, it)),
             )
-            m_c.unlock(pipe=tla.arch.MTE2)
-            m_c.lock(pipe=tla.arch.VECTOR)
+            m_c.unlock(pipe=tla.pipes.MTE2)
+            m_c.lock(pipe=tla.pipes.VECTOR)
             with tla.vec.func(mode="simd"):
                 for gc in tla.range_constexpr(CHK // VL):
                     fv = tla.tile_view(
@@ -244,13 +245,13 @@ def cast_kernel(
                     tla.tile_view(
                         ub_out, tla.make_shape(1, VL), tla.make_coord(0, gc)
                     ).store(fv.to(tla.BFloat16, _CAST_EVEN), _STORE_PK32)
-            m_c.unlock(pipe=tla.arch.VECTOR)
-            m_c.lock(pipe=tla.arch.MTE3)
+            m_c.unlock(pipe=tla.pipes.VECTOR)
+            m_c.lock(pipe=tla.pipes.MTE3)
             tla.copy(
                 tla.tile_view(gm_dst, tla.make_shape(1, CHK), tla.make_coord(0, it)),
                 ub_out,
             )
-            m_c.unlock(pipe=tla.arch.MTE3)
+            m_c.unlock(pipe=tla.pipes.MTE3)
 
 
 # ---------------------------------------------------------------------------
@@ -310,21 +311,21 @@ def mix_kernel(
 
     with tla.vector():
         # w is loaded once per block for the hot-token y = u * gv * w.
-        m_w.lock(pipe=tla.arch.MTE2)
+        m_w.lock(pipe=tla.pipes.MTE2)
         tla.copy(
             ub_w,
             tla.tile_view(gm_w, tla.make_shape(1, H), tla.make_coord(0, 0)),
         )
-        m_w.unlock(pipe=tla.arch.MTE2)
+        m_w.unlock(pipe=tla.pipes.MTE2)
 
         # ---- clear part (the split-K atomic accumulation target of K2) ----
-        m_z.lock(pipe=tla.arch.VECTOR)
+        m_z.lock(pipe=tla.pipes.VECTOR)
         with tla.vec.func(mode="simd"):
             tla.tile_view(
                 ub_zer, tla.make_shape(1, VL), tla.make_coord(0, 0)
             ).store(tla.full(0.0, dtype=tla.Float32))
-        m_z.unlock(pipe=tla.arch.VECTOR)
-        m_z.lock(pipe=tla.arch.MTE3)
+        m_z.unlock(pipe=tla.pipes.VECTOR)
+        m_z.lock(pipe=tla.pipes.MTE3)
         for gz in tla.range(bid, PN // VL, nblk):
             tla.copy(
                 tla.tile_view(
@@ -332,7 +333,7 @@ def mix_kernel(
                 ),
                 tla.tile_view(ub_zer, tla.make_shape(1, VL), tla.make_coord(0, 0)),
             )
-        m_z.unlock(pipe=tla.arch.MTE3)
+        m_z.unlock(pipe=tla.pipes.MTE3)
 
         # Tasks are the flattened T*M chunks spread evenly over the cores: each block
         # takes UT/NB of them.  A token can therefore straddle two blocks, so this core
@@ -368,7 +369,7 @@ def mix_kernel(
             t0 = lo // M
             t1 = (hi - 1) // M
             for t in tla.range(t0, t1 + 1):
-                m_sc.lock(pipe=tla.arch.MTE2)
+                m_sc.lock(pipe=tla.pipes.MTE2)
                 tla.copy(
                     ub_comb,
                     tla.tile_view(gm_comb, tla.make_shape(1, 16), tla.make_coord(t, 0)),
@@ -381,9 +382,9 @@ def mix_kernel(
                     ub_pm,
                     tla.tile_view(gm_pm, tla.make_shape(1, 4), tla.make_coord(t, 0)),
                 )
-                m_sc.unlock(pipe=tla.arch.MTE2)
+                m_sc.unlock(pipe=tla.pipes.MTE2)
 
-                m_sc.lock(pipe=tla.arch.VECTOR)
+                m_sc.lock(pipe=tla.pipes.VECTOR)
                 with tla.vec.func(mode="simd"):
                     tla.local_mem_bar(
                         tla.params.MemType.VEC_STORE, tla.params.MemType.VEC_LOAD
@@ -395,7 +396,7 @@ def mix_kernel(
                     tla.tile_view(
                         ub_ssu, tla.make_shape(1, VL), tla.make_coord(0, 0)
                     ).store(z0)
-                m_sc.unlock(pipe=tla.arch.VECTOR)
+                m_sc.unlock(pipe=tla.pipes.VECTOR)
 
                 # chunk range [c0, c1) this core covers for the token
                 c0 = lo - t * M
@@ -417,7 +418,7 @@ def mix_kernel(
 
                 # First chunk DMA; later chunks are prefetched into the other buffer
                 # while this one is being computed.
-                m_in.lock(pipe=tla.arch.MTE2)
+                m_in.lock(pipe=tla.pipes.MTE2)
                 tla.copy(
                     ub_res,
                     tla.tile_view(
@@ -430,59 +431,58 @@ def mix_kernel(
                         gm_x, tla.make_shape(1, CH), tla.make_coord(t, c0)
                     ),
                 )
-                m_in.unlock(pipe=tla.arch.MTE2)
+                m_in.unlock(pipe=tla.pipes.MTE2)
 
                 ph = tla.as_numeric(0)
                 for hc in tla.range(c0, c1):
-                    hci = hc
                     if ph == 0:
-                        m_in.lock(pipe=tla.arch.VECTOR)
+                        m_in.lock(pipe=tla.pipes.VECTOR)
                     else:
-                        m_in1.lock(pipe=tla.arch.VECTOR)
+                        m_in1.lock(pipe=tla.pipes.VECTOR)
                     rsrc = ub_res if ph == 0 else ub_res2
                     xsrc = ub_x if ph == 0 else ub_x2
                     if hc + 1 < c1:
                         if ph == 0:
-                            m_in1.lock(pipe=tla.arch.MTE2)
+                            m_in1.lock(pipe=tla.pipes.MTE2)
                             tla.copy(
                                 ub_res2,
                                 tla.tile_view(
                                     gm_res, tla.make_shape(4, CH),
-                                    tla.make_coord(t, hci + 1),
+                                    tla.make_coord(t, hc + 1),
                                 ),
                             )
                             tla.copy(
                                 ub_x2,
                                 tla.tile_view(
                                     gm_x, tla.make_shape(1, CH),
-                                    tla.make_coord(t, hci + 1),
+                                    tla.make_coord(t, hc + 1),
                                 ),
                             )
-                            m_in1.unlock(pipe=tla.arch.MTE2)
+                            m_in1.unlock(pipe=tla.pipes.MTE2)
                         else:
-                            m_in.lock(pipe=tla.arch.MTE2)
+                            m_in.lock(pipe=tla.pipes.MTE2)
                             tla.copy(
                                 ub_res,
                                 tla.tile_view(
                                     gm_res, tla.make_shape(4, CH),
-                                    tla.make_coord(t, hci + 1),
+                                    tla.make_coord(t, hc + 1),
                                 ),
                             )
                             tla.copy(
                                 ub_x,
                                 tla.tile_view(
                                     gm_x, tla.make_shape(1, CH),
-                                    tla.make_coord(t, hci + 1),
+                                    tla.make_coord(t, hc + 1),
                                 ),
                             )
-                            m_in.unlock(pipe=tla.arch.MTE2)
+                            m_in.unlock(pipe=tla.pipes.MTE2)
 
                     # Output double buffer: writing this chunk back does not stall the
                     # next chunk's compute.
                     if ph == 0:
-                        m_out.lock(pipe=tla.arch.VECTOR)
+                        m_out.lock(pipe=tla.pipes.VECTOR)
                     else:
-                        m_out1.lock(pipe=tla.arch.VECTOR)
+                        m_out1.lock(pipe=tla.pipes.VECTOR)
                     wr = ub_r if ph == 0 else ub_r2
                     wu = ub_uv if ph == 0 else ub_uv2
                     with tla.vec.func(mode="simd"):
@@ -523,23 +523,23 @@ def mix_kernel(
                             ub_ssu, tla.make_shape(1, VL), tla.make_coord(0, 0)
                         ).store(uu)
                     if ph == 0:
-                        m_out.unlock(pipe=tla.arch.VECTOR)
+                        m_out.unlock(pipe=tla.pipes.VECTOR)
                     else:
-                        m_out1.unlock(pipe=tla.arch.VECTOR)
+                        m_out1.unlock(pipe=tla.pipes.VECTOR)
                     if ph == 0:
-                        m_in.unlock(pipe=tla.arch.VECTOR)
+                        m_in.unlock(pipe=tla.pipes.VECTOR)
                     else:
-                        m_in1.unlock(pipe=tla.arch.VECTOR)
+                        m_in1.unlock(pipe=tla.pipes.VECTOR)
 
                     if ph == 0:
-                        m_out.lock(pipe=tla.arch.MTE3)
+                        m_out.lock(pipe=tla.pipes.MTE3)
                     else:
-                        m_out1.lock(pipe=tla.arch.MTE3)
+                        m_out1.lock(pipe=tla.pipes.MTE3)
                     tla.copy(
                         tla.tile_view(
                             gm_new_res,
                             tla.make_shape(4, CH),
-                            tla.make_coord(t, hci),
+                            tla.make_coord(t, hc),
                         ),
                         wr,
                     )
@@ -548,14 +548,14 @@ def mix_kernel(
                     if hot == 0:
                         tla.copy(
                             tla.tile_view(
-                                gm_y, tla.make_shape(1, CH), tla.make_coord(t, hci)
+                                gm_y, tla.make_shape(1, CH), tla.make_coord(t, hc)
                             ),
                             wu,
                         )
                     if ph == 0:
-                        m_out.unlock(pipe=tla.arch.MTE3)
+                        m_out.unlock(pipe=tla.pipes.MTE3)
                     else:
-                        m_out1.unlock(pipe=tla.arch.MTE3)
+                        m_out1.unlock(pipe=tla.pipes.MTE3)
                     ph = 1 - ph
 
                 # Reduce zz/su and write this core's slot partial for K3.
@@ -567,7 +567,7 @@ def mix_kernel(
                 if M == 2:
                     if hot == 1:
                         ngc = CH // VL
-                        m_w.lock(pipe=tla.arch.VECTOR)
+                        m_w.lock(pipe=tla.pipes.VECTOR)
                         with tla.vec.func(mode="simd"):
                             su = _red_ss(ub_ssz, ub_ssu, ub_s)
                             gvv = tla.div(
@@ -591,7 +591,7 @@ def mix_kernel(
                                     tla.mul(tla.mul(_bf(ub_uv2, 0, gq), gvv),
                                             _bf(ub_w, 0, ngc + gq)),
                                 )
-                        m_w.unlock(pipe=tla.arch.VECTOR)
+                        m_w.unlock(pipe=tla.pipes.VECTOR)
                     else:
                         with tla.vec.func(mode="simd"):
                             _red_ss(ub_ssz, ub_ssu, ub_s)
@@ -604,14 +604,14 @@ def mix_kernel(
                     gm_pzz[slot, t] = ub_s[0, 0]
                     gm_puu[t, slot] = ub_s[0, 1]
                 if hot == 1:
-                    m_out.lock(pipe=tla.arch.MTE3)
+                    m_out.lock(pipe=tla.pipes.MTE3)
                     tla.copy(
                         tla.tile_view(
                             gm_y, tla.make_shape(1, H), tla.make_coord(t, 0)
                         ),
                         ub_yall,
                     )
-                    m_out.unlock(pipe=tla.arch.MTE3)
+                    m_out.unlock(pipe=tla.pipes.MTE3)
 
 
 # ---------------------------------------------------------------------------
@@ -678,22 +678,22 @@ def proj_gemm_kernel(
                 )
                 al = tla.make_tensor_like(l1a0_ptr, ag_head, tla.arch.zN)
                 bl = tla.make_tensor_like(l1b0_ptr, bg_head, tla.arch.nZ)
-                m_l1a0.lock(pipe=tla.arch.MTE2)
+                m_l1a0.lock(pipe=tla.pipes.MTE2)
                 tla.copy(al, ag_head)
-                m_l1a0.unlock(pipe=tla.arch.MTE2)
-                m_l1b0.lock(pipe=tla.arch.MTE2)
+                m_l1a0.unlock(pipe=tla.pipes.MTE2)
+                m_l1b0.lock(pipe=tla.pipes.MTE2)
                 tla.copy(bl, bg_head)
-                m_l1b0.unlock(pipe=tla.arch.MTE2)
-                m_l0c.lock(pipe=tla.arch.CUBE)
+                m_l1b0.unlock(pipe=tla.pipes.MTE2)
+                m_l0c.lock(pipe=tla.pipes.CUBE)
 
                 l1_phase = tla.as_numeric(zero)
                 for ku in tla.range(u_lo, u_stop):
                     if l1_phase == zero:
-                        m_l1a0.lock(pipe=tla.arch.MTE1)
-                        m_l1b0.lock(pipe=tla.arch.MTE1)
+                        m_l1a0.lock(pipe=tla.pipes.MTE1)
+                        m_l1b0.lock(pipe=tla.pipes.MTE1)
                     else:
-                        m_l1a1.lock(pipe=tla.arch.MTE1)
-                        m_l1b1.lock(pipe=tla.arch.MTE1)
+                        m_l1a1.lock(pipe=tla.pipes.MTE1)
+                        m_l1b1.lock(pipe=tla.pipes.MTE1)
 
                     if ku + one < u_stop:
                         ag_n = tla.tile_view(
@@ -709,19 +709,19 @@ def proj_gemm_kernel(
                         al_n = tla.make_tensor_like(na_ptr, ag_n, tla.arch.zN)
                         bl_n = tla.make_tensor_like(nb_ptr, bg_n, tla.arch.nZ)
                         if l1_phase == zero:
-                            m_l1a1.lock(pipe=tla.arch.MTE2)
-                            m_l1b1.lock(pipe=tla.arch.MTE2)
+                            m_l1a1.lock(pipe=tla.pipes.MTE2)
+                            m_l1b1.lock(pipe=tla.pipes.MTE2)
                         else:
-                            m_l1a0.lock(pipe=tla.arch.MTE2)
-                            m_l1b0.lock(pipe=tla.arch.MTE2)
+                            m_l1a0.lock(pipe=tla.pipes.MTE2)
+                            m_l1b0.lock(pipe=tla.pipes.MTE2)
                         tla.copy(al_n, ag_n)
                         tla.copy(bl_n, bg_n)
                         if l1_phase == zero:
-                            m_l1a1.unlock(pipe=tla.arch.MTE2)
-                            m_l1b1.unlock(pipe=tla.arch.MTE2)
+                            m_l1a1.unlock(pipe=tla.pipes.MTE2)
+                            m_l1b1.unlock(pipe=tla.pipes.MTE2)
                         else:
-                            m_l1a0.unlock(pipe=tla.arch.MTE2)
-                            m_l1b0.unlock(pipe=tla.arch.MTE2)
+                            m_l1a0.unlock(pipe=tla.pipes.MTE2)
+                            m_l1b0.unlock(pipe=tla.pipes.MTE2)
 
                     ca_ptr = l1a0_ptr if l1_phase == zero else l1a1_ptr
                     cb_ptr = l1b0_ptr if l1_phase == zero else l1b1_ptr
@@ -742,21 +742,21 @@ def proj_gemm_kernel(
                     )
                     a0 = tla.make_tensor_like(l0a0_ptr, aa, tla.arch.zN)
                     b0 = tla.make_tensor_like(l0b0_ptr, bb, tla.arch.nZ)
-                    m_l0a0.lock(pipe=tla.arch.MTE1)
-                    m_l0b0.lock(pipe=tla.arch.MTE1)
+                    m_l0a0.lock(pipe=tla.pipes.MTE1)
+                    m_l0b0.lock(pipe=tla.pipes.MTE1)
                     tla.copy(a0, aa)
                     tla.copy(b0, bb)
-                    m_l0a0.unlock(pipe=tla.arch.MTE1)
-                    m_l0b0.unlock(pipe=tla.arch.MTE1)
+                    m_l0a0.unlock(pipe=tla.pipes.MTE1)
+                    m_l0b0.unlock(pipe=tla.pipes.MTE1)
 
                     l0_phase = tla.as_numeric(zero)
                     for kk in tla.range(zero, nsk, one):
                         if l0_phase == zero:
-                            m_l0a0.lock(pipe=tla.arch.CUBE)
-                            m_l0b0.lock(pipe=tla.arch.CUBE)
+                            m_l0a0.lock(pipe=tla.pipes.CUBE)
+                            m_l0b0.lock(pipe=tla.pipes.CUBE)
                         else:
-                            m_l0a1.lock(pipe=tla.arch.CUBE)
-                            m_l0b1.lock(pipe=tla.arch.CUBE)
+                            m_l0a1.lock(pipe=tla.pipes.CUBE)
+                            m_l0b1.lock(pipe=tla.pipes.CUBE)
 
                         if kk + one < nsk:
                             aa_n = tla.tile_view(
@@ -774,19 +774,19 @@ def proj_gemm_kernel(
                             a0_n = tla.make_tensor_like(na0_ptr, aa_n, tla.arch.zN)
                             b0_n = tla.make_tensor_like(nb0_ptr, bb_n, tla.arch.nZ)
                             if l0_phase == zero:
-                                m_l0a1.lock(pipe=tla.arch.MTE1)
-                                m_l0b1.lock(pipe=tla.arch.MTE1)
+                                m_l0a1.lock(pipe=tla.pipes.MTE1)
+                                m_l0b1.lock(pipe=tla.pipes.MTE1)
                             else:
-                                m_l0a0.lock(pipe=tla.arch.MTE1)
-                                m_l0b0.lock(pipe=tla.arch.MTE1)
+                                m_l0a0.lock(pipe=tla.pipes.MTE1)
+                                m_l0b0.lock(pipe=tla.pipes.MTE1)
                             tla.copy(a0_n, aa_n)
                             tla.copy(b0_n, bb_n)
                             if l0_phase == zero:
-                                m_l0a1.unlock(pipe=tla.arch.MTE1)
-                                m_l0b1.unlock(pipe=tla.arch.MTE1)
+                                m_l0a1.unlock(pipe=tla.pipes.MTE1)
+                                m_l0b1.unlock(pipe=tla.pipes.MTE1)
                             else:
-                                m_l0a0.unlock(pipe=tla.arch.MTE1)
-                                m_l0b0.unlock(pipe=tla.arch.MTE1)
+                                m_l0a0.unlock(pipe=tla.pipes.MTE1)
+                                m_l0b0.unlock(pipe=tla.pipes.MTE1)
 
                         ca0_ptr = l0a0_ptr if l0_phase == zero else l0a1_ptr
                         cb0_ptr = l0b0_ptr if l0_phase == zero else l0b1_ptr
@@ -807,23 +807,23 @@ def proj_gemm_kernel(
                             unit_flag=0b11 if is_last else 0b10,
                         )
                         if l0_phase == zero:
-                            m_l0a0.unlock(pipe=tla.arch.CUBE)
-                            m_l0b0.unlock(pipe=tla.arch.CUBE)
+                            m_l0a0.unlock(pipe=tla.pipes.CUBE)
+                            m_l0b0.unlock(pipe=tla.pipes.CUBE)
                         else:
-                            m_l0a1.unlock(pipe=tla.arch.CUBE)
-                            m_l0b1.unlock(pipe=tla.arch.CUBE)
+                            m_l0a1.unlock(pipe=tla.pipes.CUBE)
+                            m_l0b1.unlock(pipe=tla.pipes.CUBE)
                         l0_phase = one - l0_phase
 
                     if l1_phase == zero:
-                        m_l1a0.unlock(pipe=tla.arch.MTE1)
-                        m_l1b0.unlock(pipe=tla.arch.MTE1)
+                        m_l1a0.unlock(pipe=tla.pipes.MTE1)
+                        m_l1b0.unlock(pipe=tla.pipes.MTE1)
                     else:
-                        m_l1a1.unlock(pipe=tla.arch.MTE1)
-                        m_l1b1.unlock(pipe=tla.arch.MTE1)
+                        m_l1a1.unlock(pipe=tla.pipes.MTE1)
+                        m_l1b1.unlock(pipe=tla.pipes.MTE1)
                     l1_phase = one - l1_phase
 
-                m_l0c.unlock(pipe=tla.arch.CUBE)
-                m_l0c.lock(pipe=tla.arch.FIX)
+                m_l0c.unlock(pipe=tla.pipes.CUBE)
+                m_l0c.lock(pipe=tla.pipes.FIX)
                 # split-K partial sums accumulate atomically in GM; K3 reads them by row.
                 tla.copy(
                     og,
@@ -832,7 +832,7 @@ def proj_gemm_kernel(
                         unit_flag=0b11, atomic_mode=tla.params.AtomicMode.ADD
                     ),
                 )
-                m_l0c.unlock(pipe=tla.arch.FIX)
+                m_l0c.unlock(pipe=tla.pipes.FIX)
 
 
 # ---------------------------------------------------------------------------
@@ -886,7 +886,7 @@ def post_kernel(
         if bid < NCOEF:
             ngroups = (T + VL - 1) // VL
             for g in tla.range(bid, ngroups, NCOEF):
-                m_c.lock(pipe=tla.arch.MTE2)
+                m_c.lock(pipe=tla.pipes.MTE2)
                 tla.copy(
                     ub_pz,
                     tla.tile_view(
@@ -907,8 +907,8 @@ def post_kernel(
                     ub_ba,
                     tla.tile_view(gm_bases, tla.make_shape(1, 24), tla.make_coord(0, 0)),
                 )
-                m_c.unlock(pipe=tla.arch.MTE2)
-                m_c.lock(pipe=tla.arch.VECTOR)
+                m_c.unlock(pipe=tla.pipes.MTE2)
+                m_c.lock(pipe=tla.pipes.VECTOR)
                 with tla.vec.func(mode="simd"):
                     tla.local_mem_bar(
                         tla.params.MemType.VEC_STORE, tla.params.MemType.VEC_LOAD
@@ -1145,7 +1145,7 @@ def post_kernel(
                     tla.tile_view(
                         ub_out, tla.make_shape(1, VL), tla.make_coord(23, 0)
                     ).store(c33)
-                m_c.unlock(pipe=tla.arch.VECTOR)
+                m_c.unlock(pipe=tla.pipes.VECTOR)
                 tla.pipe_barrier(tla.pipes.ALL)
                 # Coefficient write-back: transpose [coeff, token] to [token, coeff] in
                 # UB with SIMT, then issue one flat MTE3 DMA.  The transpose is a
@@ -1159,7 +1159,7 @@ def post_kernel(
                         jq = tp * (MF // TSPLIT) + k
                         ub_tk[tk, jq + (0 if jq < 4 else (4 if jq < 8 else 8))] = ub_out[jq, tk]
                 tla.pipe_barrier(tla.pipes.ALL)
-                m_c.lock(pipe=tla.arch.MTE3)
+                m_c.lock(pipe=tla.pipes.MTE3)
                 tla.copy(
                     tla.tile_view(gm_prev, tla.make_shape(VL, 4), tla.make_coord(g, 0)),
                     tla.make_tensor(
@@ -1181,7 +1181,7 @@ def post_kernel(
                         tla.make_layout(tla.make_shape(VL, 16), tla.make_stride(32, 1)),
                     ),
                 )
-                m_c.unlock(pipe=tla.arch.MTE3)
+                m_c.unlock(pipe=tla.pipes.MTE3)
 
         # y finish for the remaining blocks: y = u * gv * w, overwriting u in place.
         # Only tokens split over several cores ("cold") arrive here, because the gv
@@ -1191,12 +1191,12 @@ def post_kernel(
         # With NYB == 0 this branch never runs, so K3 only launches NCOEF blocks and
         # no block loads w without work.
         if bid >= NCOEF:
-            m_in.lock(pipe=tla.arch.MTE2)
+            m_in.lock(pipe=tla.pipes.MTE2)
             tla.copy(
                 ub_w,
                 tla.tile_view(gm_w, tla.make_shape(1, H), tla.make_coord(0, 0)),
             )
-            m_in.unlock(pipe=tla.arch.MTE2)
+            m_in.unlock(pipe=tla.pipes.MTE2)
             # NYB is a constexpr; NYB == 0 makes this branch unreachable
             # (block_num = NCOEF), and 1 only keeps the constant division valid.
             nyb = NYB if NYB > 0 else 1
@@ -1215,7 +1215,7 @@ def post_kernel(
                     if h0 < h1:
                         cold = 1
                 if cold == 1:
-                    m_in.lock(pipe=tla.arch.MTE2)
+                    m_in.lock(pipe=tla.pipes.MTE2)
                     tla.copy(
                         tla.tile_view(ub_pu, tla.make_shape(1, NSLOT), tla.make_coord(0, 0)),
                         tla.tile_view(
@@ -1226,10 +1226,10 @@ def post_kernel(
                         ub_u,
                         tla.tile_view(gm_yu, tla.make_shape(1, H), tla.make_coord(t, 0)),
                     )
-                    m_in.unlock(pipe=tla.arch.MTE2)
-                    m_in.lock(pipe=tla.arch.VECTOR)
-                    m_c.lock(pipe=tla.arch.VECTOR)
-                    m_out.lock(pipe=tla.arch.VECTOR)
+                    m_in.unlock(pipe=tla.pipes.MTE2)
+                    m_in.lock(pipe=tla.pipes.VECTOR)
+                    m_c.lock(pipe=tla.pipes.VECTOR)
+                    m_out.lock(pipe=tla.pipes.VECTOR)
                     with tla.vec.func(mode="simd"):
                         tla.local_mem_bar(
                             tla.params.MemType.VEC_STORE,
@@ -1252,15 +1252,15 @@ def post_kernel(
                             uf = _bf(ub_u, 0, gp)
                             wf = _bf(ub_w, 0, gp)
                             _st_bf(ub_y, 0, gp, tla.mul(tla.mul(uf, gv), wf))
-                    m_out.unlock(pipe=tla.arch.VECTOR)
-                    m_c.unlock(pipe=tla.arch.VECTOR)
-                    m_in.unlock(pipe=tla.arch.VECTOR)
-                    m_out.lock(pipe=tla.arch.MTE3)
+                    m_out.unlock(pipe=tla.pipes.VECTOR)
+                    m_c.unlock(pipe=tla.pipes.VECTOR)
+                    m_in.unlock(pipe=tla.pipes.VECTOR)
+                    m_out.lock(pipe=tla.pipes.MTE3)
                     tla.copy(
                         tla.tile_view(gm_yu, tla.make_shape(1, H), tla.make_coord(t, 0)),
                         ub_y,
                     )
-                    m_out.unlock(pipe=tla.arch.MTE3)
+                    m_out.unlock(pipe=tla.pipes.MTE3)
 
 
 # ---------------------------------------------------------------------------
