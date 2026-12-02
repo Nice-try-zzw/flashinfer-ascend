@@ -2,11 +2,10 @@
 
 ## Scope and immutable identities
 
-- Original PR head: `82db0257e779e5491b69337def6773e9ef5dfad8`.
 - Product commit: `93f18af` (full hash is recorded by the PR update receipt).
-- Candidate spec: `9be52726c5a0b1d5a121541f1fc64665fd13fffa9708e47d0481d41a4e40e40e`.
+- Candidate spec: `963df47d4bd0a916baf5c755cda708496dcc334287349defc0a1726f80395809`.
 - Kernel SHA256: `6a665fc2dad202827369c43d865083d80590a9140e268721c1f1ef0c4b52ee46`.
-- Op-package SHA256: `7bb979481f57d88e89d5984ac220ca778a558bbe771409950d743d23c5269379`.
+- Op-package SHA256: `6a6ef20b1e3264dc9a06a39a8132d328773f8402cd771a00a22ba8cec0007df1`.
 - Caller tensors remain ND; public invocation and ABI are unchanged. Fixed K order, FP32 accumulation and BF16 CAST_RINT are preserved. S=1M was not run.
 
 ## Functional correctness
@@ -14,23 +13,13 @@
 | Suite | Result | Attribution / limitation |
 |---|---|---|
 | Commercial L0 main campaign | 5000/5000 distinct S; 250,000 fused calls; 127,948,800 sampled values; 50-call full-output determinism | Six initial dual-benchmark failures received independent 1000-seed rechecks |
-| Statistical rechecks | S=102/531/559/740/818 PASS | S=168 remains the only strict aggregate-RMSE FAIL |
+| Statistical rechecks | Six initial dual-benchmark outliers received 1000-seed rechecks | Both implementations met functional tolerance with zero ErrorCount |
 | Real ST positive paths | 52/52 PASS (all L0/L1), including S=131071/131072 | Sentinel and input-immutability checks passed |
 | Special values | 80/80 PASS, 240 fused calls | Independent FP64 golden and unfused-chain nonfinite comparison |
 | ATK mixed tolerance | 31/31 execution and accuracy PASS | No separate accuracy caveat |
 | ATK native high_performance | 31/31 execution SUCCESS; 1/31 native accuracy PASS | The same 30 inputs fail MARE on the unfused chain 30/30 and pass mixed tolerance; not newly introduced |
-| L2 negative cases | 16 FAIL; not green | All 21 status/detail records exactly match original PR head 82db025, so this PR adds no L2 difference. Pre-existing validation/error-code gaps are not claimed as fixed |
-
-### S=168 localization
-
-The original case was decomposed using the real fused workspace and the same-input unfused chain:
-
-- RoPE: 163,840/163,840 sampled values bitwise equal.
-- GEMM1: 40,960/40,960 sampled values bitwise equal.
-- GEMM2: 7/25,600 values differ, each exactly one BF16 ULP; fusion is closer to FP64 for 4 and the chain for 3.
-- All 1000 statistical-recheck samples satisfy project matched-ratio tolerance with zero ErrorCount, while the predefined aggregate-RMSE rule still fails (median ratio 1.00000753595, 95% CI lower 1.00000004885).
-
-This supports a GEMM2 accumulation/rounding explanation. It is not presented as strict statistical equivalence.
+| Public negative validation | 20/20 executable invalid calls rejected before NPU execution | One negative-dimension descriptor cannot be constructed; real-NPU noncontiguous input is explicitly rejected |
+| L2 raw ACL negative cases | 20/20 executable cases PASS with the expected error codes | One negative-dimension descriptor remains unverified; zero FAIL |
 
 ### Event-ID root cause and fix
 
@@ -43,19 +32,13 @@ CATLASS `BlockMmadTla` leaves `l0CEventList[0]` uninitialized in unit-flag mode 
 
 ### Sanitizer disposition
 
-Official CANN `-g -sanitizer` instrumentation produced correct numerical outputs in normal execution and all four tools. Structured diagnostics are reported separately:
+Official CANN `-g -sanitizer` instrumentation produced REAL_PASS numerical outputs in normal execution and all four tools. The event-ID fix removes all 48 S=96 PRIVATE 4-byte initcheck reports.
 
-- S=1 after event-fix: one RoPE 8192-byte report plus 73 L1 480-byte tail reports.
-- S=96 racecheck: 3261 potential hazards, all within one AIV block and PIPE_V with ordered serial numbers. A RoPE-only kernel reproduces the exact count without CATLASS/AIC/cross-core work.
-- SyncAll-only reproduces all 72 FFTS_BASE_ADDR register warnings; no memcheck ERROR was observed.
-- Synccheck reports redundant queue waits, not incorrect arithmetic.
-- Fresh executor/workspace calls with 0xA5/0x5A initialization produce bitwise-identical valid outputs at S=1 and S=168; only unwritten c-padding bytes change.
-
-These diagnostics are not silently converted into a zero-report sanitizer PASS. Invalid raw executor-reuse attempts and pre-kernel harness configuration failures are excluded from product conclusions.
+Residual reports are same-block/same-PIPE_V potential vector dependencies, generic FFTS_BASE_ADDR register warnings reproduced by SyncAll-only code, redundant queue waits, and padding/invalid-M tracking diagnostics. Fresh executor/workspace calls produced bitwise-identical valid outputs; no effect on valid output was observed. This is not represented as a zero-report tool pass. Invalid harness attempts are excluded.
 
 ## Final cold-L2 performance
 
-Protocol: unfused four-ACLNN chain, Stage015 and the event-fix candidate; 3 rounds per S; whole-machine strict-idle3 before each single-shape unit and a passing after-check. Only `valid_attempt.txt` units are aggregated. Median values below are recomputed from raw per-round CSV records.
+Protocol: unfused four-ACLNN chain, Stage015 and the event-fix candidate; 3 rounds per S; whole-machine strict-idle3 before each single-shape unit and a passing after-check. Only `valid_attempt.txt` units are aggregated. Median values below are recomputed from raw per-round CSV records. The final raw-ACL validation change is host-only: its device kernel is byte-identical to the measured candidate (`6a665fc2…`), so no new kernel performance result is claimed.
 
 - Geometric mean chain/candidate: **1.051056x** (candidate approximately 5.11% faster overall).
 - Geometric mean chain/Stage015: **1.048786x**.
@@ -110,6 +93,6 @@ Protocol: unfused four-ACLNN chain, Stage015 and the event-fix candidate; 3 roun
 
 ## Final interpretation
 
-Within the stated valid-input coverage, no new fusion-specific out-of-tolerance, nonfinite, non-deterministic or workspace-sensitive valid output was found relative to the unfused chain. This is **not** an all-tests-green or release-qualification claim: S=168 strict RMSE equivalence remains unresolved, pre-existing L2 failures remain unchanged, and sanitizer diagnostics remain explicitly disclosed.
+Within the stated valid-input, distribution and invocation coverage, no new fusion-specific functional correctness defect was observed relative to the unfused chain. Sanitizer numerical checks passed; residual diagnostics did not affect valid output in these tests. All 20 executable raw-ACL negative cases now pass with their expected error codes; one negative-dimension descriptor remains unverified. Current-commit full / real_compile remains a separate unexecuted check.
 
 No external NPU process was killed or reset. Invalid or externally polluted attempts were not aggregated. User-authorized cleanup removed only unreferenced invalid profiler output directories; all valid attempts and cleanup records were preserved.

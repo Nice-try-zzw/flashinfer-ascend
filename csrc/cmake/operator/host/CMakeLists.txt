@@ -13,13 +13,32 @@ npu_op_code_gen(SRC ${FI_HOST_SOURCES} PACKAGE ${package_name}
 file(GLOB api_sources ${ASCEND_AUTOGEN_PATH}/aclnn_*.cpp)
 file(GLOB proto_sources ${ASCEND_AUTOGEN_PATH}/group_op_proto/*.cc ${ASCEND_AUTOGEN_PATH}/op_proto.cc)
 file(GLOB fallback_sources ${ASCEND_AUTOGEN_PATH}/fallback_*.cpp)
+set(adapter_prevalidate)
+set(acl_host_entry)
+foreach(definition IN LISTS FI_DEFINITIONS)
+  if(definition MATCHES "^FI_HOST_ENTRY=(.+)$")
+    set(acl_host_entry "${CMAKE_MATCH_1}")
+  endif()
+endforeach()
+if(FI_ACLNN_PREVALIDATE)
+  list(APPEND adapter_prevalidate --prevalidate)
+endif()
+if(adapter_prevalidate)
+  if(NOT acl_host_entry)
+    message(FATAL_ERROR "FI_ACLNN_PREVALIDATE requires FI_HOST_ENTRY")
+  endif()
+  # Preserve the CANN implementation under an internal name; the generated
+  # typed adapter exports the unchanged public workspace symbol with checks.
+  set_source_files_properties(${api_sources} PROPERTIES COMPILE_DEFINITIONS
+    "${acl_host_entry}GetWorkspaceSize=${acl_host_entry}GetWorkspaceSizeUnchecked")
+endif()
 set_source_files_properties(${api_sources} ${proto_sources} ${fallback_sources} PROPERTIES GENERATED TRUE)
 if(FI_ACLNN_GENERATOR)
   set(typed_adapter "${CMAKE_BINARY_DIR}/fi_aclnn_adapter.cpp")
   execute_process(COMMAND "${ASCEND_PYTHON_EXECUTABLE}" -B "${FI_ACLNN_GENERATOR}"
     --recipe "${FI_ACLNN_RECIPE_FILE}" --headers "${ASCEND_AUTOGEN_PATH}"
     --ops-info "${ASCEND_AUTOGEN_PATH}/aic-${ASCEND_COMPUTE_UNIT}-ops-info.ini"
-    --output "${typed_adapter}" RESULT_VARIABLE adapter_status
+    --output "${typed_adapter}" ${adapter_prevalidate} RESULT_VARIABLE adapter_status
     OUTPUT_VARIABLE adapter_stdout ERROR_VARIABLE adapter_stderr)
   if(NOT adapter_status EQUAL 0)
     message(FATAL_ERROR "ACLNN NativeBinding/OpDef mismatch: ${adapter_stdout}${adapter_stderr}")
@@ -31,6 +50,9 @@ npu_op_library(cust_op_proto GRAPH ${FI_HOST_SOURCES} ${proto_sources})
 npu_op_library(cust_optiling TILING ${FI_HOST_SOURCES} ${fallback_sources})
 foreach(target cust_opapi cust_op_proto cust_optiling)
   target_include_directories(${target} PRIVATE ${FI_INCLUDES} ${ASCEND_AUTOGEN_PATH})
+  if(FI_ACLNN_PREVALIDATE AND target STREQUAL "cust_opapi")
+    target_include_directories(${target} PRIVATE "${ASCEND_CANN_PACKAGE_PATH}/include/aclnn")
+  endif()
   target_compile_options(${target} PRIVATE -fvisibility=hidden)
   target_link_options(${target} PRIVATE ${FI_LINK_OPTIONS})
   if(COMMAND flashinfer_configure_host)

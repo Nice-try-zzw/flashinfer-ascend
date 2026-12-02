@@ -83,7 +83,100 @@ def validate_device_entry(recipe, ops_info):
                          % (op_type, recipe["device_entry"], actual))
 
 
-def generate(recipe_file, headers, output, *, ops_info=None):
+def prevalidation_source(recipe, arguments, signature, names, entry):
+    """Generate metadata-driven checks and preserve the original raw ABI symbol."""
+    parameters = recipe["tensor_parameters"]
+    constraints = {c["name"]: c for c in recipe.get("shape_constraints", ())}
+    dtype_names = {
+        "bfloat16": "DT_BF16", "float16": "DT_FLOAT16", "float32": "DT_FLOAT",
+        "int8": "DT_INT8", "int16": "DT_INT16", "int32": "DT_INT32", "int64": "DT_INT64",
+        "uint8": "DT_UINT8", "bool": "DT_BOOL",
+    }
+    lines = [
+        '#include "aclnn_kernels/common/op_error_check.h"',
+        '#include "opdev/data_type_utils.h"',
+        '#include "opdev/format_utils.h"',
+        '#include "opdev/tensor_view_utils.h"',
+        'static aclnnStatus fi_validate_tensors(' +
+        ", ".join("const aclTensor *" + p["name"] for p in parameters) + ') {',
+    ]
+    for parameter in parameters:
+        name = parameter["name"]
+        if parameter.get("optional", False):
+            raise ValueError("ACL prevalidation currently requires non-optional tensors")
+        lines += [
+            f'  if ({name} == nullptr) {{',
+            f'    OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "{name} must not be null"); return ACLNN_ERR_PARAM_NULLPTR;',
+            '  }',
+            f'  if ({name}->GetDataType() != op::DataType::{dtype_names[parameter["dtype"]]}) {{',
+            f'    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "{name} dtype violates NativeBinding"); return ACLNN_ERR_PARAM_INVALID;',
+            '  }',
+            f'  if (!op::IsContiguous({name}) || op::IsPrivateFormat({name}->GetStorageFormat())) {{',
+            f'    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "{name} requires contiguous ND storage"); return ACLNN_ERR_PARAM_INVALID;',
+            '  }',
+            f'  const op::Shape& fi_shape_{name} = {name}->GetViewShape();',
+            f'  if (fi_shape_{name}.GetDimNum() != {len(parameter["shape"])}U) {{',
+            f'    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "{name} rank violates NativeBinding"); return ACLNN_ERR_PARAM_INVALID;',
+            '  }',
+        ]
+    symbols = {}
+    for parameter in parameters:
+        for index, dimension in enumerate(parameter["shape"]):
+            if isinstance(dimension, str):
+                symbols.setdefault(dimension, (parameter["name"], index))
+    for symbol, (tensor, index) in symbols.items():
+        if not symbol.isidentifier() or symbol not in constraints:
+            raise ValueError("ACL prevalidation requires a named shape constraint for " + symbol)
+        constraint = constraints[symbol]
+        variable = "fi_dim_" + symbol
+        lines.append(f'  const int64_t {variable} = fi_shape_{tensor}.GetDim({index});')
+        lines.append(f'  if ({variable} < {constraint["minimum"]} || {variable} > {constraint["maximum"]}) {{')
+        lines += [
+            f'    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "{symbol} is outside its NativeBinding range"); return ACLNN_ERR_PARAM_INVALID;',
+            '  }',
+        ]
+        if constraint.get("multiple_of", 1) != 1:
+            lines.append(f'  if ({variable} % {constraint["multiple_of"]} != 0) {{')
+            lines += [
+                f'    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "{symbol} violates its alignment constraint"); return ACLNN_ERR_PARAM_INVALID;',
+                '  }',
+            ]
+    for parameter in parameters:
+        name = parameter["name"]
+        for index, dimension in enumerate(parameter["shape"]):
+            expected = str(dimension) if isinstance(dimension, int) else "fi_dim_" + dimension
+            lines += [
+                f'  if (fi_shape_{name}.GetDim({index}) != {expected}) {{',
+                f'    OP_LOGE(ACLNN_ERR_PARAM_INVALID, "{name} shape violates NativeBinding"); return ACLNN_ERR_PARAM_INVALID;',
+                '  }',
+            ]
+    lines += ['  return ACLNN_SUCCESS;', '}']
+    workspace = entry + "GetWorkspaceSize"
+    unchecked = workspace + "Unchecked"
+    input_count = sum(p["role"] == "input" for p in parameters)
+    output_count = len(parameters) - input_count
+    attribute_count = len(recipe.get("attributes", ()))
+    validation_names = [name for _, name in arguments[:input_count]]
+    validation_names += [name for _, name in arguments[
+        input_count + attribute_count:input_count + attribute_count + output_count]]
+    assert len(validation_names) == len(parameters)
+    lines += [
+        f'extern "C" aclnnStatus {unchecked}({signature});',
+        f'FI_EXPORT aclnnStatus {workspace}({signature}) {{',
+        '  if (workspaceSize == nullptr || executor == nullptr) {',
+        '    OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "workspaceSize/executor must not be null");',
+        '    return ACLNN_ERR_PARAM_NULLPTR;',
+        '  }',
+        '  const aclnnStatus status = fi_validate_tensors(' +
+        ", ".join(validation_names) + ');',
+        '  if (status != ACLNN_SUCCESS) return status;',
+        f'  return {unchecked}({names});',
+        '}',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def generate(recipe_file, headers, output, *, ops_info=None, prevalidate=False):
     recipe = json.loads(Path(recipe_file).read_text())
     if recipe.get("schema_version") != 2:
         raise ValueError("typed ACLNN generation requires a v2 recipe")
@@ -105,6 +198,9 @@ def generate(recipe_file, headers, output, *, ops_info=None):
         'aclOpExecutor* executor, aclrtStream stream) {\n'
         '  return ' + entry + '(workspace, size, executor, stream);\n}\n'
     )
+    if prevalidate:
+        marker = 'FI_EXPORT aclnnStatus fi_aclnn_workspace('
+        source = source.replace(marker, prevalidation_source(recipe, arguments, signature, names, entry) + marker, 1)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(source)
@@ -125,5 +221,6 @@ if __name__ == "__main__":
     parser.add_argument("--headers", required=True)
     parser.add_argument("--ops-info", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--prevalidate", action="store_true")
     args = parser.parse_args()
-    generate(args.recipe, args.headers, args.output, ops_info=args.ops_info)
+    generate(args.recipe, args.headers, args.output, ops_info=args.ops_info, prevalidate=args.prevalidate)
