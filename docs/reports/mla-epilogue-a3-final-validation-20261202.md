@@ -59,11 +59,11 @@
 
 ## 4. 变更范围与不含范围
 
-相对同步基线 `f2dbc1e`，本 PR 当前共修改 **26 个文件，2492 insertions / 11 deletions**（submodule 内部不计）：
+相对同步基线 `f2dbc1e`，本 PR 当前共修改 **27 个文件，2581 insertions / 11 deletions**（submodule 内部不计）：
 
 - 新增 `flashinfer/operators/attention/mla_epilogue/`：公共定义和独立 cases。
 - 新增 `flashinfer/ascendc/attention/mla_epilogue/`：实现声明和标准 runner。
-- 新增 `csrc/kernels/attention/mla_epilogue/`：OpDef、infershape、arch22 tiling、kernel 及 CMake hooks。
+- 新增 `csrc/kernels/attention/mla_epilogue/`：README、OpDef、infershape、arch22 tiling、kernel 及 CMake hooks。
 - 更新 production inventory、精确测试断言和 `THIRD_PARTY_NOTICES.md`，未放宽集合或数量检查。
 - 最终优化增量修改 6 个既有产品文件，并新增 `mla_epilogue_catlass_unit_flag_event_fix.h`；验证报告单独位于 `docs/reports/mla-epilogue-a3-final-validation-20261202.md`。
 
