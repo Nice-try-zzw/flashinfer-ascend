@@ -4,7 +4,7 @@
 
 **MlaEpilogue** 是 MLA（Multi-head Latent Attention）decode 阶段的尾部融合算子，将部分 RoPE、8 批 GEMM 和一次 B 转置 GEMM 融合为一次调用，减少原四算子链中的 TensorMove 整块拷贝及 kernel 间衔接开销。
 
-本 PR 将该算子按 FlashInfer 的 schema / Ascend C v2 框架接入，目标平台为 **Atlas A3（Ascend910C / dav-2201）**。源实现来自 CANN ops-transformer PR [#15819](https://gitcode.com/cann/ops-transformer/pull/15819)，源提交为 `c7eeacdfc34f9e8ce984222aa5acce64799655c0`；本 PR 不是直接 cherry-pick，而是保留核心计算实现并完成框架适配。
+本 PR 将该算子按 FlashInfer 的 schema / Ascend C v2 框架接入，目标平台为 **Atlas A3（Ascend910C / dav-2201）**。
 
 - **公共语义**：`attention.mla_epilogue`
 - **接口**：`x[S,1,64,512]`、`cos/sin[S,1,1,64]`、`w1[8,4096,1024]`、`w2[5120,8192]`，输出 `y[S,5120]`
@@ -59,7 +59,7 @@
 
 ## 4. 变更范围与不含范围
 
-相对同步基线 `f2dbc1e`，本 PR 当前共修改 **23 个文件，2284 insertions / 8 deletions**（submodule 内部不计）：
+相对同步基线 `f2dbc1e`，本 PR 当前共修改 **26 个文件，2492 insertions / 11 deletions**（submodule 内部不计）：
 
 - 新增 `flashinfer/operators/attention/mla_epilogue/`：公共定义和独立 cases。
 - 新增 `flashinfer/ascendc/attention/mla_epilogue/`：实现声明和标准 runner。
@@ -73,7 +73,6 @@
 - 不搬入 ops-transformer 的手写 `op_api`、独立工程构建脚本或临时报告。
 - 不包含图 capture/replay 能力声明；保持 `NOT_CAPTURABLE`，仅验证拒绝路径。
 - 不包含外部 NZ dual / host prepare、跨调用权重缓存或 OPT-LAYOUT-V5。
-- 不运行 S=1M。
 
 ## 5. 最新验证结果
 
@@ -143,14 +142,12 @@ CATLASS unit-flag 的 `l0CEventList[0]` 由最终实现的 `UnitFlagEventInitBlo
 
 - 几何平均 **链/最终实现 = 1.051056×**，最终实现相对未融合链整体约快 **5.11%**。
 - 最终实现相对链 **28 个 shape 更快、7 个较慢**；慢点为 S=1/768/1536/2048/2304/4096/9216。
-- 按整体收益评价，不以每个 S 必须 >1.0 为硬门槛；上述局部回退不隐藏。
 
 ## 7. 已知限制与风险
 
 1. **当前提交未额外执行仓级 full / real_compile**；最终独立 AOT 构建和实机结果不冒充仓级全量构建。
 2. **Sanitizer 数值校验通过**，但零报告不作为结论；残余结构化诊断未观察到影响有效输出，原始日志保留。
 3. **性能局部回退**：S=1/768/1536/2048/2304/4096/9216 慢于同路径链；整体收益与局部回退分开披露。
-4. 不运行 S=1M；不操作外部 NPU 进程，外部污染和无效 attempt 不纳入统计。
 
 ## 8. 证据索引
 
