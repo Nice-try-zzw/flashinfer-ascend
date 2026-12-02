@@ -59,7 +59,7 @@
 
 ## 4. 变更范围与不含范围
 
-相对同步基线 `f2dbc1e`，本 PR 当前共修改 **27 个文件，2581 insertions / 11 deletions**（submodule 内部不计）：
+相对同步基线 `f2dbc1e`，本 PR 当前共修改 **24 个文件，2439 insertions / 8 deletions**（submodule 内部不计）：
 
 - 新增 `flashinfer/operators/attention/mla_epilogue/`：公共定义和独立 cases。
 - 新增 `flashinfer/ascendc/attention/mla_epilogue/`：实现声明和标准 runner。
