@@ -59,7 +59,7 @@
 
 ## 4. 变更范围与不含范围
 
-相对同步基线 `f2dbc1e`，本 PR 当前共修改 **24 个文件，2439 insertions / 8 deletions**（submodule 内部不计）：
+相对同步基线 `f2dbc1e`，本 PR 当前共修改 **23 个文件，2436 insertions / 8 deletions**（submodule 内部不计）：
 
 - 新增 `flashinfer/operators/attention/mla_epilogue/`：公共定义和独立 cases。
 - 新增 `flashinfer/ascendc/attention/mla_epilogue/`：实现声明和标准 runner。
@@ -70,7 +70,6 @@
 **明确不包含**：
 
 - 不改变公共输入输出语义、K 顺序、FP32 累加或 BF16 舍入方式。
-- 不搬入 ops-transformer 的手写 `op_api`、独立工程构建脚本或临时报告。
 - 不包含图 capture/replay 能力声明；保持 `NOT_CAPTURABLE`，仅验证拒绝路径。
 - 不包含外部 NZ dual / host prepare、跨调用权重缓存或 OPT-LAYOUT-V5。
 
@@ -154,7 +153,6 @@ CATLASS unit-flag 的 `l0CEventList[0]` 由最终实现的 `UnitFlagEventInitBlo
 | 交付件 | 路径 / 值 |
 |---|---|
 | 最终代码提交 | `84d4456758553c0f60f50b245eaa3ad1dc23b02d` |
-| 源实现 | CANN ops-transformer PR #15819，`c7eeacdfc34f9e8ce984222aa5acce64799655c0` |
 | 最终 spec | `963df47d4bd0a916baf5c755cda708496dcc334287349defc0a1726f80395809` |
 | 仓内验证报告 | `docs/reports/mla-epilogue-a3-final-validation-20261202.md` |
 | 商用 L0 原始证据 | `FINAL_L0_20261201.tar.gz`，SHA256 `cac343fbe9ccdf05b2b249829d44c46dc161d127e4118bc48a2616b0335a6418` |
