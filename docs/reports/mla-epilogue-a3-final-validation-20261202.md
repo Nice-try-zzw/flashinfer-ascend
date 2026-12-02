@@ -156,7 +156,7 @@ CATLASS unit-flag 的 `l0CEventList[0]` 由最终实现的 `UnitFlagEventInitBlo
 
 | 交付件 | 路径 / 值 |
 |---|---|
-| 最终代码提交 | `5ce8dd7eb755c0b58e314fe93d9d0f63ecf12970` |
+| 最终代码提交 | `84d4456758553c0f60f50b245eaa3ad1dc23b02d` |
 | 源实现 | CANN ops-transformer PR #15819，`c7eeacdfc34f9e8ce984222aa5acce64799655c0` |
 | 最终 spec | `963df47d4bd0a916baf5c755cda708496dcc334287349defc0a1726f80395809` |
 | 仓内验证报告 | `docs/reports/mla-epilogue-a3-final-validation-20261202.md` |
