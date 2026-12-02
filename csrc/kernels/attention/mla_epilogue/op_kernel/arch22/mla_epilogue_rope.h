@@ -78,6 +78,20 @@ public:
         PipeBarrier<PIPE_ALL>(); // 标量写 UB 完成后才能被 V 读取
     }
 
+    // Called only by SCH_MODE==3; all other modes retain CACHE_MODE_NORMAL.
+    // x is read exactly once per row. r, cos/sin and both W1 tensors are untouched.
+    __aicore__ inline void DisableXReadL2CacheForMode3()
+    {
+        xGm_.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+    }
+
+    // Called only by SCH_MODE==3; each row's cos/sin is read once and then reused from UB.
+    __aicore__ inline void DisableCosSinReadL2CacheForMode3()
+    {
+        cosGm_.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+        sinGm_.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+    }
+
     /**
      * @brief 处理第 t 个流水段（行区间 [t*pipeTileRows, ...)）
      *        任务空间：pipeTileRows 个行任务；每行一次处理全部 8 个 group，

@@ -49,7 +49,7 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
         ),
     ),
     runner_factory=make_runner,
-    # Max workspace includes r/c, system workspace, and the S>=4096 w1/w2 zN/nZ copies.
+    # Max workspace includes r/c, system workspace, and the S>=481 w1/w2 zN/nZ copies.
     workspace_bound=10905190912,
 )
 IMPLEMENTATION = IMPLEMENTATIONS[0]

@@ -80,15 +80,16 @@ __global__ __aicore__ void fi_mla_epilogue(GM_ADDR x, GM_ADDR cos, GM_ADDR sin, 
                 CrossCoreWaitFlag<2>(1);
                 CrossCoreSetFlag<0, PIPE_FIX>(2);
                 CrossCoreWaitFlag<0, PIPE_MTE2>(2);
-                aic.Gemm2<true, false>(tilingData); // full-NZ 保留原分核
+                aic.Gemm2<true, false, true>(tilingData); // full-NZ 原panel + Rotate11
             } else {
                 NsMlaEpilogue::AicContextLarge aic(resource);
                 aic.Init(tilingData, userWs, w1, w2, y);
-                CrossCoreWaitFlag<2>(0);
+                aic.ConvertW1Self(tilingData); // mode3 only：与 AIV RoPE 并行，仅写本核 w1 panel
+                CrossCoreWaitFlag<2>(0);       // r ready；本核 w1 zN 已 Drain
                 aic.Gemm1<true>(tilingData);
                 CrossCoreSetFlag<0, PIPE_FIX>(2);
                 CrossCoreWaitFlag<0, PIPE_MTE2>(2);
-                aic.Gemm2<false, true>(tilingData); // w1-only：w2 ND + Stage001
+                aic.Gemm2<false, true, true>(tilingData); // mode3 only：静态 Rotate11，其余路径不变
             }
         }
 
@@ -117,17 +118,13 @@ __global__ __aicore__ void fi_mla_epilogue(GM_ADDR x, GM_ADDR cos, GM_ADDR sin, 
                 nzconv.ConvW2Private(tilingData, aicIdx, sub);
                 CrossCoreSetFlag<2, PIPE_MTE3>(1); // this pair's w2 nZ ready
             } else if constexpr (SCH_MODE == 3U) {
-                NsMlaEpilogue::NzConvContext nzconv;
-                nzconv.Init(tilingData, &pipe, userWs, w1, w2);
+                rope.DisableXReadL2CacheForMode3();
+                rope.DisableCosSinReadL2CacheForMode3();
                 for (uint32_t t = 0U; t < tilingData.pipeTileNum; ++t) {
                     rope.Tile(t, tilingData);
                 }
                 SyncAll<true>();
-                const uint32_t aivIdx = static_cast<uint32_t>(GetBlockIdx());
-                const uint32_t aicIdx = aivIdx >> 1U;
-                const uint32_t sub = aivIdx & 1U;
-                nzconv.ConvW1Private(tilingData, aicIdx, sub);
-                CrossCoreSetFlag<2, PIPE_MTE3>(0); // this pair's w1 zN ready
+                CrossCoreSetFlag<2, PIPE_MTE3>(0); // r ready；w1 由对应 AIC 自转换并 Drain
             } else {
                 for (uint32_t t = 0U; t < tilingData.pipeTileNum; ++t) {
                     rope.Tile(t, tilingData);

@@ -41,6 +41,7 @@
 #include "catlass/layout/layout.hpp"
 #include "tla/layout.hpp"
 #include "tla/tensor.hpp"
+#include "mla_epilogue_catlass_unit_flag_event_fix.h"
 
 namespace NsMlaEpilogue {
 using namespace AscendC;
@@ -123,7 +124,7 @@ public:
         auto tensorC = tla::MakeTensor(gC, layoutC, Catlass::Arch::PositionGM{});
 
         {
-            G1Block blockMmad(resource_);
+            UnitFlagEventInitBlock<G1Block> blockMmad(resource_);
             constexpr uint32_t kM = tla::get<0>(G1L1Shape{});
             constexpr uint32_t kN = tla::get<1>(G1L1Shape{});
 
@@ -168,7 +169,7 @@ public:
         auto tensorC = tla::MakeTensor(gC, layoutC, Catlass::Arch::PositionGM{});
 
         {
-            G2Block blockMmad(resource_);
+            UnitFlagEventInitBlock<G2Block> blockMmad(resource_);
             constexpr uint32_t kM = tla::get<0>(G2L1Shape{});
 
             for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {

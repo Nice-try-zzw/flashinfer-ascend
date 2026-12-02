@@ -41,6 +41,7 @@
 #include "catlass/layout/layout.hpp"
 #include "tla/layout.hpp"
 #include "tla/tensor.hpp"
+#include "mla_epilogue_catlass_unit_flag_event_fix.h"
 
 namespace NsMlaEpilogue {
 using namespace AscendC;
@@ -109,6 +110,81 @@ public:
     }
 
     /**
+     * @brief AIC 自转换：每核只把本核 Gemm1 消费的 w1 N panel 从 GM ND 经 L1 转为 GM zN。
+     *
+     * 与 Gemm1 的 (g, n0, curN) 所有权完全相同，因此不需要任何跨 AIC 的 w1 就绪屏障。
+     * 转换使用 resource_.l1Buf 的两个 192 KiB 原始槽；两槽都 Drain（MTE3_MTE2）并
+     * PipeBarrier 之后，Gemm1 才可安全复用同一 L1 区间（顺序执行、无并发 L1 生命周期）。
+     * 前置条件由 Host tiling 保证：24 AIC / nSplit=3 / 单核 panel <= 384。
+     */
+    __aicore__ inline void ConvertW1Self(const MlaEpilogueTilingData& td)
+    {
+        constexpr uint32_t K_CHUNK = 256U;
+        constexpr uint32_t MAX_PANEL_N = 384U;
+        static_assert(MAX_PANEL_N == 24U * MLA_ALIGN16,
+                      "24 AIC = 8 groups x nSplit 3; the last panel is 24 x 16 elements");
+        static_assert(2U * K_CHUNK * MAX_PANEL_N * sizeof(bfloat16_t) <= CatlassArch::L1_SIZE,
+                      "AIC self-convert L1 slots overflow");
+        const uint32_t coreIdx = static_cast<uint32_t>(GetBlockIdx());
+        if (coreIdx >= td.gemm1UsedCores) {
+            return;
+        }
+        const uint32_t nSplit = td.gemm1CoresPerBatch;
+        if (nSplit == 0U) {
+            return; // Host tiling 不允许该组合；防御性返回，不写任何未定义地址
+        }
+        const uint32_t g = coreIdx / nSplit;
+        const uint32_t nIdx = coreIdx - g * nSplit;
+        const bool isLast = ((nIdx + 1U) >= nSplit);
+        const uint32_t nUnits = isLast ? td.gemm1NUnitsLast : td.gemm1NUnitsBase;
+        const uint32_t n0 = MLA_ALIGN16 * (isLast ? ((nSplit - 1U) * td.gemm1NUnitsBase) :
+                                                     (nIdx * td.gemm1NUnitsBase));
+        const uint32_t curN = MLA_ALIGN16 * nUnits;
+
+        Nd2NzParams params;
+        params.ndNum = 1U;
+        params.nValue = K_CHUNK;
+        params.dValue = curN;
+        params.srcNdMatrixStride = 0U;
+        params.srcDValue = MLA_N1;
+        params.dstNzC0Stride = K_CHUNK;
+        params.dstNzNStride = 1U;
+        params.dstNzMatrixStride = 0U;
+        const event_t mte2ToMte3[2] = {EVENT_ID0, EVENT_ID1};
+        const event_t mte3ToMte2[2] = {EVENT_ID2, EVENT_ID3};
+        bool pending[2] = {false, false};
+        uint32_t slot = 0U;
+        for (uint32_t k0 = 0U; k0 < MLA_K1; k0 += K_CHUNK) {
+            if (pending[slot]) {
+                WaitFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[slot]);
+                pending[slot] = false;
+            }
+            auto l1 = resource_.l1Buf.GetBufferByByte<bfloat16_t>(slot * K_CHUNK * MAX_PANEL_N *
+                                                                  sizeof(bfloat16_t));
+            const uint64_t srcOff = static_cast<uint64_t>(g) * MLA_K1 * MLA_N1 +
+                                    static_cast<uint64_t>(k0) * MLA_N1 + n0;
+            DataCopy(l1, w1Gm_[srcOff], params);
+            SetFlag<HardEvent::MTE2_MTE3>(mte2ToMte3[slot]);
+            WaitFlag<HardEvent::MTE2_MTE3>(mte2ToMte3[slot]);
+            for (uint32_t nGrp = 0U; nGrp < curN / MLA_ALIGN16; ++nGrp) {
+                const uint64_t dstOff = static_cast<uint64_t>(g) * MLA_K1 * MLA_N1 +
+                                        (static_cast<uint64_t>(n0 / MLA_ALIGN16 + nGrp) * MLA_K1 + k0) *
+                                            MLA_ALIGN16;
+                DataCopy(w1NzGm_[dstOff], l1[nGrp * K_CHUNK * MLA_ALIGN16], K_CHUNK * MLA_ALIGN16);
+            }
+            SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[slot]);
+            pending[slot] = true;
+            slot ^= 1U;
+        }
+        for (uint32_t s = 0U; s < 2U; ++s) {
+            if (pending[s]) {
+                WaitFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[s]);
+            }
+        }
+        PipeBarrier<PIPE_ALL>(); // 所有 L1 槽的 MTE3 完成，之后 Gemm1 可复用整块 L1
+    }
+
+    /**
      * @brief GEMM1：每核固定 (g, n0, curN)，循环 M tile 与 N tile。
      *        C 为 layout::zN，物理布局 [N/16][M/16][16][16]。
      */
@@ -142,7 +218,7 @@ public:
             auto gB = w1NzGm_[static_cast<uint64_t>(g) * MLA_K1 * MLA_N1];
             auto layoutB = tla::MakeLayout<CatlassElement, Catlass::layout::zN>(MLA_K1, MLA_N1);
             auto tensorB = tla::MakeTensor(gB, layoutB, Catlass::Arch::PositionGM{});
-            G1BlockNzLarge blockMmad(resource_);
+            UnitFlagEventInitBlock<G1BlockNzLarge> blockMmad(resource_);
             for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {
                 const uint32_t mAct = min(kM, td.totalS - m0);
                 auto tileA = tla::GetTile(tensorA, tla::MakeCoord(m0, 0U), tla::MakeShape(mAct, MLA_K1));
@@ -159,7 +235,7 @@ public:
             auto gB = w1Gm_[static_cast<uint64_t>(g) * MLA_K1 * MLA_N1];
             auto layoutB = tla::MakeLayout<CatlassElement, Catlass::layout::RowMajor>(MLA_K1, MLA_N1);
             auto tensorB = tla::MakeTensor(gB, layoutB, Catlass::Arch::PositionGM{});
-            G1BlockLarge blockMmad(resource_);
+            UnitFlagEventInitBlock<G1BlockLarge> blockMmad(resource_);
             for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {
                 const uint32_t mAct = min(kM, td.totalS - m0);
                 auto tileA = tla::GetTile(tensorA, tla::MakeCoord(m0, 0U), tla::MakeShape(mAct, MLA_K1));
@@ -176,9 +252,9 @@ public:
     }
 
     /**
-     * @brief GEMM2：每核固定 n0/curN，M 方向按 96 行循环；A 直接读 GEMM1 的 zN 输出。
+     * @brief GEMM2：默认每核固定 N；mode3/mode2 RotateMN 按 M 静态轮转，A 直接读 GEMM1 的 zN 输出。
      */
-    template <bool Nz, bool Stage1Partition>
+    template <bool Nz, bool Stage1Partition, bool RotateMN = false>
     __aicore__ inline void Gemm2(const MlaEpilogueTilingData& td)
     {
         const uint32_t coreIdx = static_cast<uint32_t>(GetBlockIdx());
@@ -222,7 +298,31 @@ public:
             auto gB = w2NzGm_[0];
             auto layoutB = tla::MakeLayout<CatlassElement, Catlass::layout::nZ>(MLA_K2, MLA_N2);
             auto tensorB = tla::MakeTensor(gB, layoutB, Catlass::Arch::PositionGM{});
-            G2BlockNzLarge blockMmad(resource_);
+            if constexpr (RotateMN) {
+                if ((td.aicUsedCores == 24U) && (td.gemm2UsedCores == 24U)) {
+                    UnitFlagEventInitBlock<G2BlockNzLarge> blockMmad(resource_);
+                    uint32_t rotatePanel = coreIdx;
+                    for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {
+                        const uint32_t mAct = min(kM, td.totalS - m0);
+                        // Full-NZ keeps host base/remainder panels: 8xN224 + 16xN208 at 24 cores.
+                        const uint32_t hasRem = (rotatePanel < td.gemm2NUnitsRem) ? 1U : 0U;
+                        const uint32_t remBefore = (rotatePanel < td.gemm2NUnitsRem) ? rotatePanel : td.gemm2NUnitsRem;
+                        const uint32_t callN = MLA_ALIGN16 * (td.gemm2NUnitsBase + hasRem);
+                        const uint32_t callN0 = MLA_ALIGN16 * (rotatePanel * td.gemm2NUnitsBase + remBefore);
+                        auto tileA = tla::GetTile(tensorA, tla::MakeCoord(m0, 0U), tla::MakeShape(mAct, MLA_K2));
+                        auto tileB = tla::GetTile(tensorB, tla::MakeCoord(0U, callN0), tla::MakeShape(MLA_K2, callN));
+                        auto tileC = tla::GetTile(tensorC, tla::MakeCoord(m0, callN0), tla::MakeShape(mAct, callN));
+                        blockMmad(tileA, tileB, tileC, GemmCoord{mAct, callN, MLA_K2});
+                        // p=(core+11*m)%24; gcd(11,24)=1 and one subtraction suffices.
+                        rotatePanel += 11U;
+                        if (rotatePanel >= 24U) {
+                            rotatePanel -= 24U;
+                        }
+                    }
+                    return;
+                }
+            }
+            UnitFlagEventInitBlock<G2BlockNzLarge> blockMmad(resource_);
             for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {
                 const uint32_t mAct = min(kM, td.totalS - m0);
                 auto tileA = tla::GetTile(tensorA, tla::MakeCoord(m0, 0U), tla::MakeShape(mAct, MLA_K2));
@@ -231,10 +331,35 @@ public:
                 blockMmad(tileA, tileB, tileC, GemmCoord{mAct, curN, MLA_K2});
             }
         } else {
+            if constexpr (RotateMN && Stage1Partition) {
+                if ((td.aicUsedCores == 24U) && (td.gemm2UsedCores == 24U)) {
+                    auto gB = w2Gm_[0];
+                    auto layoutB = tla::MakeLayout<CatlassElement, Catlass::layout::ColumnMajor>(MLA_K2, MLA_N2);
+                    auto tensorB = tla::MakeTensor(gB, layoutB, Catlass::Arch::PositionGM{});
+                    UnitFlagEventInitBlock<G2BlockLarge> blockMmad(resource_);
+                    uint32_t rotatePanel = coreIdx;
+                    for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {
+                        const uint32_t mAct = min(kM, td.totalS - m0);
+                        // p=(core+11*m)%24, updated without division; gcd(11,24)=1.
+                        const uint32_t callN = (rotatePanel < 22U) ? 224U : 96U;
+                        const uint32_t callN0 = (rotatePanel < 22U) ? (rotatePanel * 224U) :
+                                                (4928U + (rotatePanel - 22U) * 96U);
+                        auto tileA = tla::GetTile(tensorA, tla::MakeCoord(m0, 0U), tla::MakeShape(mAct, MLA_K2));
+                        auto tileB = tla::GetTile(tensorB, tla::MakeCoord(0U, callN0), tla::MakeShape(MLA_K2, callN));
+                        auto tileC = tla::GetTile(tensorC, tla::MakeCoord(m0, callN0), tla::MakeShape(mAct, callN));
+                        blockMmad(tileA, tileB, tileC, GemmCoord{mAct, callN, MLA_K2});
+                        rotatePanel += 11U;
+                        if (rotatePanel >= 24U) {
+                            rotatePanel -= 24U;
+                        }
+                    }
+                    return;
+                }
+            }
             auto gB = w2Gm_[0];
             auto layoutB = tla::MakeLayout<CatlassElement, Catlass::layout::ColumnMajor>(MLA_K2, MLA_N2);
             auto tensorB = tla::MakeTensor(gB, layoutB, Catlass::Arch::PositionGM{});
-            G2BlockLarge blockMmad(resource_);
+            UnitFlagEventInitBlock<G2BlockLarge> blockMmad(resource_);
             for (uint32_t m0 = 0U; m0 < td.totalS; m0 += kM) {
                 const uint32_t mAct = min(kM, td.totalS - m0);
                 auto tileA = tla::GetTile(tensorA, tla::MakeCoord(m0, 0U), tla::MakeShape(mAct, MLA_K2));

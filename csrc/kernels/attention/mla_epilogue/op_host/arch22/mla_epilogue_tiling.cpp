@@ -36,9 +36,9 @@ constexpr uint64_t ROPE_ROW_UB = 16384ULL;          // 每行双缓冲 xTile：2
 constexpr uint64_t ROPE_FIXED_UB = 5888ULL;         // ropeF32 + swapF32 + cos/sin 双缓冲 + 3 个辅助向量
 constexpr uint32_t TILE_S_CAP = 8U;                 // 设计余量封顶
 constexpr uint32_t WS_ALIGN = 512U;
-constexpr uint32_t NZ_CONV_MIN_S = 4095U;           // 实测下界：2304/2560 full-NZ 相对 Stage001 回退，从 w1-only 起点开启
-constexpr uint32_t W1_ONLY_MIN_S = 4095U;           // 仅在已测 4K 区间使用 w1-only
-constexpr uint32_t FULL_NZ_MIN_S = 8191U;           // 8191 起恢复原 full-NZ，避免跨点外推
+constexpr uint32_t NZ_CONV_MIN_S = 481U;            // 481 起启用 nzConv；M3+Rotate11 后的新下界
+constexpr uint32_t W1_ONLY_MIN_S = 481U;            // 481 起启用 w1-only
+constexpr uint32_t FULL_NZ_MIN_S = 16385U;          // 16385 起恢复 full-NZ
 constexpr uint64_t NZ_STAGE_UB = 32768ULL;          // nzConv 的 2 x 16 KiB UB 双缓冲
 
 // shape 固定维度（spec shape_constraints）
@@ -388,6 +388,14 @@ static ge::graphStatus TilingMlaEpilogue(gert::TilingContext* context)
     const uint32_t gemm1SingleNMax = MLA_ALIGN16 * ((base1 > last1) ? base1 : last1);
     const uint32_t gemm1UsedCores = MLA_G * nSplit;
 
+    // mode3-only AIC self W1：L1 双槽严格按 24 AIC / nSplit=3 / panel<=384 定尺。
+    // 非目标配置 fail-closed；mode2/full-NZ (w2Conv) 不进入此门控。
+    if (w1Only && ((aicNum != 24U) || (nSplit != 3U) || (gemm1SingleNMax > 384U))) {
+        return ReportTilingFailure(context, "mode3 AIC self W1 requires 24 AIC / nSplit=3 / panel<=384 (aicNum=" +
+                                                 std::to_string(aicNum) + " nSplit=" + std::to_string(nSplit) +
+                                                 " singleNMax=" + std::to_string(gemm1SingleNMax) + ")");
+    }
+
     // ---- 6. GEMM2 分核（只切 N，全部 aicNum 核参与）----
     const uint32_t n2Units = MLA_N2 / MLA_ALIGN16; // 320
     const uint32_t gemm2Cores = aicNum;
@@ -482,7 +490,7 @@ static ge::graphStatus TilingMlaEpilogue(gert::TilingContext* context)
     // ---- 12. TilingKey / batchmode / blockDim ----
     // 大 S 使用独立模板（更大的 M tile），小 S 保持原模板。
     // 0=small ND，1=large ND+Stage001，2=full-NZ 原分核，3=w1-only+Stage001。
-    const uint32_t schMode = nzConv ? (w1Only ? 3U : 2U) : ((totalS > 128U) ? 1U : 0U);
+    const uint32_t schMode = nzConv ? (w1Only ? 3U : 2U) : ((totalS > 96U) ? 1U : 0U);
     ASCENDC_TPL_SEL_PARAM(context, schMode);
     const ge::graphStatus scheduleModeRc = context->SetScheduleMode(1);
     if (scheduleModeRc != ge::GRAPH_SUCCESS) {
