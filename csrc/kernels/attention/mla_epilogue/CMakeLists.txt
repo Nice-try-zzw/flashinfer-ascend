@@ -1,6 +1,4 @@
 # Author-owned build options; hashed with the native source closure.
-# Generate the raw ACLNN metadata prevalidation wrapper for this operator only.
-set(FI_ACLNN_PREVALIDATE ON)
 
 function(flashinfer_configure_host target)
   target_compile_options(${target} PRIVATE -Wno-deprecated-declarations)

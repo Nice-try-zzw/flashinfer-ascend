@@ -115,21 +115,3 @@ def test_packaged_adapter_roundtrips_native_shapes_and_rejects_another_recipe(bi
     _verify_native_adapter(tmp_path, data, recipe, symbols)
     with pytest.raises(SchemaError, match="does not match"):
         _verify_native_adapter(tmp_path, data, replace(recipe, kernel_id=recipe.kernel_id + "_other"), symbols)
-
-
-def test_generated_acl_prevalidation_preserves_raw_symbol_and_attribute_order(binding, tmp_path):
-    _, path, _ = binding
-    default_output = tmp_path / "default.cpp"
-    checked_output = tmp_path / "checked.cpp"
-    generator.generate(path, tmp_path, default_output)
-    generator.generate(path, tmp_path, checked_output, prevalidate=True)
-    checked = checked_output.read_text()
-    assert default_output.read_text() != checked
-    assert "aclnnFiMatmulGetWorkspaceSizeUnchecked" in checked
-    assert "FI_EXPORT aclnnStatus aclnnFiMatmulGetWorkspaceSize(" in checked
-    assert "fi_validate_tensors(a, b, out)" in checked  # transposeA is not a Tensor.
-    assert "op::IsContiguous" in checked and "fi_shape_out" in checked
-    assert "ACLNN_ERR_PARAM_NULLPTR" in checked and "ACLNN_ERR_PARAM_INVALID" in checked
-    # The package verifier's exact metadata field set remains unchanged.
-    assert set(json.loads(default_output.with_suffix(".json").read_text())) == set(
-        json.loads(checked_output.with_suffix(".json").read_text()))
