@@ -14,7 +14,7 @@
 #include "catlass/gemm/gemm_type.hpp"
 #include "catlass/gemm/kernel/basic_matmul.hpp"
 #include "catlass/layout/layout.hpp"
-#include "flashinfer_ascend/glm_image2_mla_prolog_project_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_prolog_project_tiling.h"
 
 namespace {
 template <uint32_t TileM, uint32_t TileN>

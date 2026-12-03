@@ -4,10 +4,10 @@
 #include "kernel_operator.h"
 
 #if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 220
-#error "GLM-Image-2 postprocess requires the Ascend Atlas A2/A3 target"
+#error "GLM-Image-2 postprocess requires arch22 (Atlas A2/A3)"
 #endif
 
-#include "flashinfer_ascend/glm_image2_mla_prolog_postprocess_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_prolog_postprocess_tiling.h"
 #include "postprocess.h"
 
 extern "C" __global__ __aicore__ void fi_glm_image2_mla_prolog_postprocess(

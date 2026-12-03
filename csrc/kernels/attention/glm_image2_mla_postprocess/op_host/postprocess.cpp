@@ -2,7 +2,7 @@
 
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
-#include "flashinfer_ascend/glm_image2_mla_prolog_postprocess_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_prolog_postprocess_tiling.h"
 
 #define FI_STRING_INNER(value) #value
 #define FI_STRING(value) FI_STRING_INNER(value)

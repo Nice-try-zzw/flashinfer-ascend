@@ -1,7 +1,7 @@
 #pragma once
 
 #include "kernel_operator.h"
-#include "flashinfer_ascend/glm_image2_mla_latent_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_latent_tiling.h"
 
 namespace FiGlmLatent {
 

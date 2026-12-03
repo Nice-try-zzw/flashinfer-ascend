@@ -14,7 +14,7 @@
 #include "catlass/gemm/dispatch_policy.hpp"
 #include "catlass/gemm/gemm_type.hpp"
 #include "catlass/layout/layout.hpp"
-#include "flashinfer_ascend/glm_image2_mla_kv_epilogue_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_kv_epilogue_tiling.h"
 #include "rope_and_history.h"
 
 namespace {

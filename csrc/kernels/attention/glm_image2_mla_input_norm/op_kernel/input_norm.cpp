@@ -2,10 +2,10 @@
 #define K_MAX_SHAPE_DIM 0
 #endif
 #include "kernel_operator.h"
-#include "flashinfer_ascend/glm_image2_mla_input_norm_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_input_norm_tiling.h"
 
 #if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 220
-#error "GLM-Image-2 input normalization requires Atlas A2/A3"
+#error "GLM-Image-2 input normalization requires arch22 (Atlas A2/A3)"
 #endif
 
 using namespace AscendC;

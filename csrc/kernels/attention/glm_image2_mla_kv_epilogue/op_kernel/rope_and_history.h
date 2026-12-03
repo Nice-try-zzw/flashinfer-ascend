@@ -1,7 +1,7 @@
 #pragma once
 
 #include "kernel_operator.h"
-#include "flashinfer_ascend/glm_image2_mla_kv_epilogue_tiling.h"
+#include "flashinfer_ascend/arch22/glm_image2_mla_kv_epilogue_tiling.h"
 
 namespace FiGlmRope {
 using namespace AscendC;
