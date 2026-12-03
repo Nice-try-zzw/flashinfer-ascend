@@ -1,0 +1,120 @@
+"""Tensor contract for the single-device GLM-Image-2 attention prolog."""
+
+import math
+
+from flashinfer.operators import Invocation, OperatorDefinition, OutputSpec
+
+OP = "attention.glm_image2_mla_prolog"
+MAX_TOKENS = 16384
+INPUT_NAMES = (
+    "hidden", "weight_a", "weight_q_b", "weight_kv_b", "gamma_q", "gamma_kv",
+    "cos", "sin", "prefix_k", "prefix_v", "residual", "gamma_input",
+)
+OUTPUT_NAMES = ("q", "k", "v")
+INPUT_DTYPES = ("bfloat16",) * 6 + ("float32",) * 2 + ("bfloat16",) * 2
+DTYPE_SIGNATURES = tuple(
+    INPUT_DTYPES + optional + ("bfloat16",) * 3
+    for optional in (("none", "none"), ("bfloat16", "bfloat16"))
+)
+_FLOAT32_MIN_NORMAL = 1.1754943508222875e-38
+_FLOAT32_MAX = 3.4028234663852886e38
+
+
+def shape_contract(shapes, dtypes):
+    """Validate the shared logical Tensor signature used by infer and dispatch."""
+    names = INPUT_NAMES + OUTPUT_NAMES if len(shapes) == 15 else INPUT_NAMES
+    if len(shapes) != len(names) or len(dtypes) != len(names):
+        return "GLM-Image-2 MLA Prolog requires its complete Tensor signature"
+    hidden, cos, prefix = (shapes[i] for i in (0, 6, 8))
+    if len(hidden) != 2 or not 1 <= hidden[0] <= MAX_TOKENS:
+        return f"hidden must have shape [T, 2048] with T in [1, {MAX_TOKENS}]"
+    if len(prefix) != 3 or not 0 <= prefix[0] <= MAX_TOKENS:
+        return f"prefix_k must have shape [P, 20, 256] with P in [0, {MAX_TOKENS}]"
+    if len(cos) != 2 or cos[1] not in (32, 64):
+        return "cos and sin must have 32 or 64 columns"
+    if (dtypes[10] == "none") != (dtypes[11] == "none"):
+        return "residual and gamma_input must be provided together"
+    tokens, prefix_rows, rope_cols = hidden[0], prefix[0], cos[1]
+    raw = dtypes[10] != "none"
+    expected_shapes = (
+        (tokens, 2048), (1344, 2048), (5120, 768), (8960, 512), (768,), (512,),
+        (tokens, rope_cols), (tokens, rope_cols), (prefix_rows, 20, 256), (prefix_rows, 20, 256),
+        (tokens, 2048) if raw else (), (2048,) if raw else (),
+        (tokens, 20, 256), (prefix_rows + tokens, 20, 256), (prefix_rows + tokens, 20, 256),
+    )
+    expected_dtypes = DTYPE_SIGNATURES[raw]
+    for index, name in enumerate(names):
+        if shapes[index] != expected_shapes[index]:
+            return f"{name} must have shape {expected_shapes[index]}, got {shapes[index]}"
+        if dtypes[index] != expected_dtypes[index]:
+            return f"{name} must have dtype {expected_dtypes[index]}, got {dtypes[index]}"
+    return None
+
+
+def _check_output_storage(out, *, physical):
+    import torch
+
+    if (not isinstance(out, (tuple, list)) or len(out) != len(OUTPUT_NAMES)
+            or any(not isinstance(tensor, torch.Tensor) for tensor in out)):
+        raise ValueError("out must supply Q, K and V Tensors")
+    for name, tensor in zip(OUTPUT_NAMES, out):
+        if physical and tensor.device.type == torch._C._get_privateuse1_backend_name():
+            import torch_npu
+
+            if torch_npu.get_npu_format(tensor) != 2:
+                raise ValueError(f"out {name} must use contiguous ND storage")
+        if not tensor.is_contiguous():
+            raise ValueError(f"out {name} must use contiguous ND storage")
+
+
+def infer(arguments, layouts):
+    tensors = tuple(arguments.get(name) for name in INPUT_NAMES)
+    shapes = tuple(tuple(t.shape) if t is not None else () for t in tensors)
+    dtypes = tuple(str(t.dtype).removeprefix("torch.") if t is not None else "none" for t in tensors)
+    problem = shape_contract(shapes, dtypes)
+    if problem:
+        raise ValueError(problem)
+    for name, tensor in zip(INPUT_NAMES, tensors):
+        if tensor is not None and (
+            not tensor.is_contiguous() or (layouts is not None and layouts.get(name) != "ND")
+        ):
+            raise ValueError(f"{name} must use contiguous ND storage")
+    if arguments.get("out") is not None:
+        _check_output_storage(arguments["out"], physical=layouts is not None)
+
+    attributes = {}
+    for name in ("eps_input", "eps_q", "eps_kv"):
+        value = arguments[name]
+        if not math.isfinite(value) or not _FLOAT32_MIN_NORMAL <= value <= _FLOAT32_MAX:
+            raise ValueError(f"{name} must be a finite positive normal FP32 value")
+        attributes[name] = value
+
+    tokens, prefix = shapes[0][0], shapes[8][0]
+    device = tensors[0].device
+    return Invocation(
+        inputs=tensors,
+        outputs=tuple(OutputSpec((rows, 20, 256), "bfloat16", device)
+                      for rows in (tokens, prefix + tokens, prefix + tokens)),
+        attributes=attributes,
+        inference=None,
+    )
+
+
+OPERATOR = OperatorDefinition(
+    name="glm_image2_mla_prolog",
+    domain="attention",
+    op=OP,
+    schema=(
+        "(Tensor hidden, Tensor weight_a, Tensor weight_q_b, Tensor weight_kv_b, "
+        "Tensor gamma_q, Tensor gamma_kv, Tensor cos, Tensor sin, Tensor prefix_k, Tensor prefix_v, "
+        "*, Tensor? residual=None, Tensor? gamma_input=None, float eps_input=1e-5, "
+        "float eps_q=1e-6, float eps_kv=1e-6) -> (Tensor, Tensor, Tensor)"
+    ),
+    output_names=OUTPUT_NAMES,
+    infer=infer,
+    description=(
+        "Single-device GLM-Image-2 MLA prolog. The optional residual and gamma_input "
+        "apply input RMSNorm before projection. Returns BF16 Q and expanded K/V "
+        "with caller-supplied history rows first."
+    ),
+)

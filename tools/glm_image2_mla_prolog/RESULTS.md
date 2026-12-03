@@ -1,0 +1,52 @@
+# GLM-Image-2 单卡 MLA Prolog 验收
+
+Ascend910B3 实机使用 CANN 9.3.0、Torch/TorchNPU 2.10.0 和 CATLASS v2.2.0。单卡自检返回 `True 1 Ascend910B3`。最终 AOT 共构建 10 份，Ascend910B 和 Ascend910C 各 5 份。Ascend910C 仅完成交叉编译，设备精度和性能证据均来自 Ascend910B3。[构建与回放](DESIGN.md#构建与回放)
+
+## 数值验收
+
+AR 使用外部 `glm-image2-ar-mla-prolog-case1-samples.zip` 的真实激活、历史 K/V 和 golden 固定种子 317 生成的 BF16 权重。归档 SHA-256 为 `64e700ba17ea205ab5065385578127b830f05c42deded344247b5debdfb8083b`。DiT 用例使用已归一化的合成 BF16 输入。[回放入口](replay.py)
+
+| 用例 | T / P | Q / K / V 相对 L2 | Q / K / V 最大绝对误差 |
+| --- | --- | --- | --- |
+| AR prefill | 91 / 0 | 1.589e-4 / 2.500e-5 / 4.158e-5 | 0.015625 / 0.0078125 / 0.015625 |
+| AR 首步 decode | 1 / 91 | 7.521e-4 / 8.667e-5 / 2.923e-4 | 0.015625 / 0.0078125 / 0.0078125 |
+| DiT 合成例 | 4096 / 163 | 1.818e-4 / 1.225e-4 / 1.396e-4 | 0.015625 / 0.015625 / 0.015625 |
+
+两个 AR 样例在优化前后的 Q/K/V 逐位一致。相对于独立 CPU golden，decode 新行 K/V 相对 L2 分别为 3.264e-4 和 2.963e-4。decode 的 91 行和 DiT 的 163 行历史 K/V 均逐位保留。最终公开入口也通过 T=128、129、255、256、1023、1024、4096 的路由及参考精度检查。
+
+## 实机性能
+
+短序列在同一张 910B3 上用同一 Python runner、同一 TorchNPU 环境和同样的预分配输出加载已校验的五个 AOT。各进程对每种形状记录 5 次 Level1 活跃调用。表中时间为四个设备任务的耗时和，按进程等权取均值，单位为 µs。
+
+| ZIP 用例 | 长序列调优前 | 分块共用设备入口 | 仅 Latent 独立入口 | Latent 与 Q-B 独立入口 |
+| --- | ---: | ---: | ---: | ---: |
+| AR prefill，T91/P0 | 48.62 | 58.92 | 50.98 | 49.78 |
+| AR decode，T1/P91 | 31.56 | 34.48 | 33.65 | 32.60 |
+
+T91 的输入 RMSNorm、Latent MIX、Q-B、KV-B MIX 分别从 12.62 / 17.24 / 13.55 / 15.51 µs 变为 6.56 / 17.39 / 10.47 / 15.36 µs。仅替换 Latent MIX 二进制即可复现回退。共用设备入口时，短序列下的输入 RMSNorm 和 Q-B 出现取指缓存缺失。最终用静态 tiling key 为不同分块编译独立入口，T91 的输入 RMSNorm AIV 和 Q-B AIC 缺失率分别从 15.58% 和 1.32% 降到计数器显示精度下的 0。相对于共用入口，设备任务和分别降低 15.5% 和 5.5%。[Latent 实现](../../csrc/kernels/attention/glm_image2_mla_latent/op_kernel/latent.cpp) · [Q-B 实现](../../csrc/kernels/attention/glm_image2_mla_prolog/op_kernel/project.cpp)
+
+另一张 910B3 上的最终公开入口采到四个任务，prefill/decode 的设备任务和分别为 47.23/30.64 µs。短序列的 Python stream event P50 波动高于设备任务改善量。对于预归一化的 DiT T4096/P163，同卡公开入口对照中，静态分派前后的三个设备任务耗时和分别为 410.67 和 401.36 µs，31 次 stream event 的 P50 为 1291.02 和 1285.32 µs。最终 Latent、Q-B、KV-B MIX 分别为 103.76、125.79、171.81 µs。
+
+### 与 ZIP 小算子对照
+
+原始 `golden.py::prolog` 可以作为小算子参考。回放工具在同卡独立采集原始 golden 和公开融合入口，按原始 Cube 任务耗时加一半 Vector 任务耗时计算目标。一次同卡对照中，启用短序列 Latent MIX 与 KV-B MIX 的版本在 T91/P0 的设备任务和为 50.67 µs，目标为 216.67 µs。T1/P91 为 33.50 µs，目标为 108.70 µs。两组均达到设备任务目标。对新构建可重新采集相同口径，结合工具单独给出的公开入口 stream P50 查看提交开销。[采集命令](DESIGN.md#构建与回放) · [对照脚本](profile_zip.py)
+
+### Cube 与 Vector 流水
+
+`msprof op simulator` 的指令时间轴在 KV-B MIX 的 T91/P0 上采了六组代表核，MMAD 与 AIV 算术区间有 2.316 µs 交集，计入业务搬运后为 8.189 µs。T1/P91 覆盖 20 个 AIC 和 40 个 AIV，算术交集为 0，计入业务搬运后为 5.661 µs。独立 Latent MIX 的 T1025 仿真在四个代表 AIC 和八个 AIV 上记录到 6.131 µs 的 MMAD/RMS 算术交集，三组行都能看到 FIX 就绪点。仿真时间用于分析各采样核内的并行区间，设备任务耗时采用前述 Level1 实机采集口径。[流水与同步设计](DESIGN.md#执行与分块)
+
+## 构建与回归
+
+先按设计页构建 AOT 和 ACLNN bridge，并导出 `FLASHINFER_AOT_PATHS`、`FLASHINFER_ACLNN_ADAPTER_PATH`。下列命令选择最终发布时实际执行的 A2 回归范围。[构建命令](DESIGN.md#构建与回放)
+
+```bash
+export FLASHINFER_OPERATOR_TEST_RELEASE="$FLASHINFER_AOT_PATHS"
+export FLASHINFER_OPERATOR_TEST_ADAPTER="$FLASHINFER_ACLNN_ADAPTER_PATH"
+python -B tools/run_regression.py --profile full --soc A2 \
+  -k 'glm_image2_mla_prolog or glm_image2_mla_latent' \
+  tests/operators/test_glm_image2_mla_prolog.py \
+  tests/operators/test_declared_implementations.py \
+  tests/packaging/test_operator_packages_real.py
+```
+
+最终版 A2 定向回归 37 项通过，0 失败、0 跳过，其中 32 项为 `real_compile`。覆盖独立 golden、公开接口与 AOT 路由、`out` 身份、非默认流、队列模式 0/1/2，以及 AOT 的缺失和损坏处理。最终组合包的全仓回归、公共入口 ACLGraph capture/replay、原始训练权重下的捕获对拍和 Ascend910C 实机运行均未验证。[算子专项测试](../../tests/operators/test_glm_image2_mla_prolog.py) · [AOT 通用测试](../../tests/packaging/test_operator_packages_real.py)

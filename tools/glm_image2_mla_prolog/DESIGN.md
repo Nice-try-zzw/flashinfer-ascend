@@ -1,0 +1,100 @@
+# GLM-Image-2 单卡 MLA Prolog
+
+目标为 Ascend910B 与 Ascend910C，Cube kernel 使用 CATLASS Ascend C `Arch::AtlasA2`，
+输入、归一化 latent 和输出为 BF16。Ascend910B3 已实机验证，Ascend910C 已完成交叉编译。
+调用入口和边界见
+[Attention 接口](../../docs/operators/attention.md#glm-image-2-单卡-mla-prolog)。
+
+## 样本与计算边界
+
+回放 `glm-image2-ar-mla-prolog-case1-samples.zip` 中 decoder block 1 的真实激活。
+回放器校验样本文件摘要，并以样本 `golden.py` 的计算顺序独立在 CPU 上生成期望输出。
+
+| 场景 | T / P | RoPE cos、sin | 输出 Q / K / V |
+| --- | --- | --- | --- |
+| Prefill | 91 / 0 | 各 [91,32] | 各 [91,20,256] |
+| 首步 decode | 1 / 91 | 各 [1,64] | [1,20,256] / [92,20,256] / [92,20,256] |
+
+两路 A 权重按出通道拼接，B 使用原始 `kv_b_proj[8960,512]`。Q、KV latent 分别按
+768 和 512 维归一化。Q 和 K 的 64 维尾部按相邻偶奇维以 FP32 旋转，回写 BF16。
+输入 RMSNorm 在乘 gamma 前舍入为 BF16，latent RMSNorm 在乘 gamma 后舍入。
+已有 K/V 按 BF16 原样复制到输出头部。样本的 decode position=91 与历史长度一致。
+输出只覆盖有效的 92 行，样本的物理缓存容量 4163 由调用方管理。
+
+从样本提供方取得归档并将其路径传给 `--archive`。回放用真实激活、已有 K/V 和 golden 固定种子
+317 的 BF16 权重。若有相同层的原始权重，可通过 `--model-weights` 与捕获的 FA 输入比对。
+精度阈值为相对 L2 ≤ 0.01、余弦 ≥ 0.9999、最大绝对误差 ≤ max(0.03×参考峰值, 1e-5)。
+decode 新增的 K、V 行独立检查，历史行做逐位比较。
+
+## 执行与分块
+
+完整 AOT 部署在调用方当前流依次提交各阶段。AR 首先在一个 AIV kernel 中完成
+残差相加和 RMSNorm，在乘 gamma 前后各舍入一次到 BF16。已归一化的 DiT 输入直接进入 A 投影。
+
+* A 投影与两路 latent RMSNorm 共用一个 AIC 搭配两个 AIV 的 MIX kernel。T≤128
+  时一次发布 latent 就绪。T>128 时按行组发布 FIX 就绪，AIV 等组内所需分块齐备后
+  从 [T,1344] 直接批量读取并归一化，AIC 可以开始写下一组。129≤T<512 使用每组
+  256 行和 M64/N128 分块，T≥512 使用每组 512 行和 M128/N256 分块，两路 RMSNorm
+  均按最多 16 行在 UB 内归约。共享 K 尾由 AIC 在 latent 行组之后计算。Host 为三个
+  T 区间选择独立 tiling key，CANN 为每个 key 编译专用的 MIX 设备入口。
+* Q-B 直接写 Q 输出。KV-B MIX 对每个头使用宽度 192 和 256 的两个有效 N 块。
+  AIC 通过 Fixpipe 直接写最终 K 内容和 V。同时 AIV 在互不相交的地址上完成
+  Q RoPE、共享 K RoPE 和历史 K/V 复制。T≤32 使用 M32，其余使用 M128。
+  两个 MIX kernel 按 CANN 平台接口申请系统 workspace。
+
+| Cube 阶段 | N / K | 物理 GM 形状 |
+| --- | --- | --- |
+| 合并 A | 1344 / 2048 | 激活 [T,2048]，权重 [1344,2048]，输出 [T,1344] |
+| Q-B | 5120 / 768 | 激活 [T,768]，权重 [5120,768]，输出 [T,5120] |
+| KV-B | 8960 / 512 | 激活 [T,512]，权重 [8960,512]，直接写入 K/V 的新行 |
+
+基础投影的分块为 M64、N128、L1 K256、L0 K64，使用 `MmadAtlasA2Pingpong<true>` 和
+`GemmIdentityBlockSwizzle<3,0>`。Q-B 对 T≥256 使用独立 tiling key 和 M128/N256，
+保持相同的两级 K 和 swizzle。宽分块使用 384 KiB L1 双缓冲和 128 KiB FP32 L0C。基础投影 ABI 的
+工作区为零。KV-B MIX 省去 [T,8960] 的 BF16 中间结果。
+
+实现入口见 [A 投影与 Latent RMSNorm](../../csrc/kernels/attention/glm_image2_mla_latent/op_kernel/latent.cpp)、
+[Q-B 分块](../../csrc/kernels/attention/glm_image2_mla_prolog/op_kernel/project.cpp) 和
+[Python 调度](../../flashinfer/ascendc/attention/glm_image2_mla_prolog/runner.py)。
+
+## 构建与回放
+
+从仓库根目录运行。先加载 CANN，将 `FLASHINFER_CATLASS_ROOT` 指向仓库固定版本的
+CATLASS checkout，并准备 ACLNN bridge。将 `GLM_IMAGE2_SAMPLE_ARCHIVE` 设为外部样本
+归档的路径。依赖和 ACLNN bridge 构建步骤见 [编译与交付](../../docs/ascendc_aot.md)。
+
+```bash
+ids=()
+for stage in prolog/catlass input_norm/native latent/catlass kv_epilogue/catlass postprocess/native; do
+  for soc in Ascend910B Ascend910C; do
+    ids+=(--kernel-id "ascendc/attention/glm_image2_mla_${stage}/${soc}")
+  done
+done
+python -B -m flashinfer.operators build "${ids[@]}" --output-dir build/glm-image2-aot
+
+export FLASHINFER_AOT_PATHS="$PWD/build/glm-image2-aot"
+export FLASHINFER_NPU_JIT_DISABLE=1
+python -B -m tools.glm_image2_mla_prolog.replay \
+  --archive "${GLM_IMAGE2_SAMPLE_ARCHIVE:?Set the path to the case1 sample ZIP}" \
+  --device npu:0 --benchmark --output build/glm-image2-case1.json
+```
+
+部署时将同一 SoC 的五个包放入同一个搜索路径。仅提供基础投影包时，归一化和后处理走 CANN。
+KV-B MIX 包缺失时，独立 AIV 后处理包可处理基础 KV-B 投影之后的 RoPE、拆分和历史行复制。
+
+回放器的投影对照固定相同捕获输入、权重和预分配 Q/K/V。TorchNPU 对照使用三个
+BF16 `torch.mm(out=...)`，latent 归一化与 KV 后处理分开执行。每组预热 5 次，交替测量 21 次，同时报告
+NPU stream event 和含同步的 host wall 中位数。独立的 `--profile-dir` 采集设备 kernel
+耗时。使用 `FLASHINFER_OPERATOR_TEST_RELEASE` 和 `FLASHINFER_OPERATOR_TEST_ADAPTER`
+可在仓库 real_compile 测试里复用预编译产物。
+
+原始 ZIP 小算子与公开融合入口的对照使用同卡 5 次预热、5 次活跃的 Level1 profiler 和
+41 次交替延迟采样。输出目录需要是新的目录。
+
+```bash
+python -B -m tools.glm_image2_mla_prolog.profile_zip \
+  --archive "${GLM_IMAGE2_SAMPLE_ARCHIVE:?Set the path to the case1 sample ZIP}" \
+  --output build/glm-image2-case1-profile
+```
+
+运行结果见 [验证报告](RESULTS.md)。
