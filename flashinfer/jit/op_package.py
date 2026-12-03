@@ -286,7 +286,19 @@ class OpPackageModule:
     registration_path: Optional[Path] = None
     _registration_fd: Optional[int] = field(default=None, repr=False, compare=False)
     call_path: Optional[Path] = None
+    spec_fingerprint: Optional[str] = None
 
+
+def active_op_package(recipe, spec):
+    """Find a verified member of the current activation without adding vendors."""
+    with _load_lock:
+        registration = (_active_package or {}).get(recipe.package_vendor)
+        if registration is None:
+            return None
+        module = registration[1]
+        if module.recipe != recipe or module.spec_fingerprint != spec.fingerprint:
+            raise SchemaError("active CANN companion does not match the frozen operator")
+        return module
 
 
 def load_op_packages(directories, *, target_soc):
@@ -376,7 +388,8 @@ def load_op_packages(directories, *, target_soc):
                 vendor, registration_path, registration_fd = aliases[name]
                 loaded[name] = record.fingerprint, OpPackageModule(
                     recipe, vendor, api, registration_path, registration_fd,
-                    _file(directory, "fi_aclnn_submit.so") if recipe.schema_version == 2 else None)
+                    _file(directory, "fi_aclnn_submit.so") if recipe.schema_version == 2 else None,
+                    spec_fingerprint=record.spec_fingerprint)
         except Exception:
             for _, _, fd in aliases.values():
                 if fd is not None:
@@ -397,4 +410,5 @@ def load_op_package(directory, *, target_soc):
     return load_op_packages((directory,), target_soc=target_soc)[0]
 
 
-__all__ = ["OpPackageModule", "OpPackageSymbolError", "load_op_package", "load_op_packages"]
+__all__ = ["OpPackageModule", "OpPackageSymbolError", "active_op_package",
+           "load_op_package", "load_op_packages"]

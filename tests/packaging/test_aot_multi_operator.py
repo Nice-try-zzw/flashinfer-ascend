@@ -33,8 +33,13 @@ def test_distinct_operators_retain_both_modules_and_verified_vendor_paths(unit, 
     store, record, _ = generation
     first_path = store.directory(record)
     second_path = publish_other(unit, tmp_path / "second")
+    recipe, _, spec = unit
+    assert package.active_op_package(recipe, spec) is None
     first, second = package.load_op_packages((first_path, second_path), target_soc=record.artifact.target_soc)
     assert first is not second
+    assert package.active_op_package(recipe, spec) is first
+    with pytest.raises(SchemaError, match="does not match the frozen operator"):
+        package.active_op_package(recipe, replace(spec, specialization_fingerprint="b" * 64))
     assert package.load_op_package(first_path, target_soc=record.artifact.target_soc) is first
     assert package.load_op_package(second_path, target_soc=record.artifact.target_soc) is second
     paths = [Path(path) for path in os.environ["ASCEND_CUSTOM_OPP_PATH"].split(os.pathsep)]
