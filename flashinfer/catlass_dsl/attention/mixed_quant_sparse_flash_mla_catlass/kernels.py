@@ -290,8 +290,12 @@ class Sync:
     m_l0c_o1: object
     ab_ready0: object
     ab_ready1: object
+    ab_ready2: object
+    ab_ready3: object
     ab_free0: object
     ab_free1: object
+    ab_free2: object
+    ab_free3: object
     s2_mte2: object
     s2_rendezvous: object
 
@@ -421,8 +425,12 @@ def declare_sync(
         bc_v3m=tla.flag("smla_bc_v3m", tla.pipes.VECTOR, tla.pipes.MTE3, id=6),
         ab_ready0=tla.flag("smla_ab_ready0", tla.pipes.MTE1, tla.pipes.CUBE, id=4),
         ab_ready1=tla.flag("smla_ab_ready1", tla.pipes.MTE1, tla.pipes.CUBE, id=5),
+        ab_ready2=tla.flag("smla_ab_ready2", tla.pipes.MTE1, tla.pipes.CUBE, id=6),
+        ab_ready3=tla.flag("smla_ab_ready3", tla.pipes.MTE1, tla.pipes.CUBE, id=7),
         ab_free0=tla.flag("smla_ab_free0", tla.pipes.CUBE, tla.pipes.MTE1, id=4),
         ab_free1=tla.flag("smla_ab_free1", tla.pipes.CUBE, tla.pipes.MTE1, id=5),
+        ab_free2=tla.flag("smla_ab_free2", tla.pipes.CUBE, tla.pipes.MTE1, id=6),
+        ab_free3=tla.flag("smla_ab_free3", tla.pipes.CUBE, tla.pipes.MTE1, id=7),
         s2_mte2=cross("smla_s2_mte2", mode=0),
         m_dq_rec0=tla.mutex("smla_dq_rec0", id=9) if need_fused_dequant else None,
         m_dq_rec1=tla.mutex("smla_dq_rec1", id=10) if need_fused_dequant else None,
@@ -1641,6 +1649,7 @@ def iterate_bmm1(
     cached_ori_columns: tla.Constexpr[int] = D_CHUNK,
     alias_query_slot=None,
     split_rows=False,
+    chunk64: tla.Constexpr[bool] = False,
 ):
     c0 = 0
     with tla.cube():
@@ -1677,87 +1686,171 @@ def iterate_bmm1(
             tla.wait_flag(sync.s_fix_done)
         if slot_s == 1:
             tla.wait_flag(sync.s_fix_done1)
-        for c in (0, 1, 2, 3):
-            if tla.const_expr(k_prefix_ready is not None and c == _DECODE_K_PREFIX // D_CHUNK):
-                _wait_both_aiv(sync.kv_stage_ready, tla.pipes.MTE1)
-            if phase0 is not None and phased and (c == (2 if unit_sync else 3)):
-                _k_slot_ready_wait(sync, slot)
-            if tla.const_expr(alias_query_slot is not None):
-                alias = _k_slot_ptr(bufs, alias_query_slot)
-                offset = (c if c < 3 else 2) * Q_ROWS * D_CHUNK
-                panel = bufs.l1_q if c == 2 else alias + offset
-                q_chunk = tla.make_tensor(panel, tla.make_layout_with_tag((m, D_CHUNK), dtype, tla.arch.zN))
-            else:
-                half = c // 2
-                l1q = l1_q_tensor(_q_slot_ptr(bufs, q_slot_a if half == 0 else q_slot_b), dtype, m)
-                q_chunk = _matrix_view(l1q, c0, c % 2, m, D_CHUNK)
-            k_base = _k_slot_ptr(bufs, slot)
-            if c * D_CHUNK < cached_ori_columns and cached_ori:
-                k_base = bufs.l1_ori
-            head = tla.make_tensor(
-                k_base + c * (D_CHUNK * KV_BLOCK),
-                tla.make_layout_with_tag((D_CHUNK, KV_BLOCK), dtype, tla.arch.nZ),
-            )
-            k_chunk = _matrix_view(head, 0, 0, D_CHUNK, n_blk)
-            slot_l0 = c % 2
-            l0a_ptr = bufs.l0a0 if slot_l0 == 0 else bufs.l0a1
-            l0b_ptr = bufs.l0b0 if slot_l0 == 0 else bufs.l0b1
-            if keep_q and c < 2:
-                # L0A operands occupy whole 16-row fractals, so a PV tile with
-                # m < 16 reaches into the next 16-row slot. Keep the retained Q
-                # prefix past that padded region or the PV copy overwrites it.
-                l0a_ptr = l0a_ptr + (m + 15) // 16 * 16 * D_CHUNK
-            l0_q = tla.make_tensor_like(l0a_ptr, q_chunk)
-            l0_k = tla.make_tensor_like(l0b_ptr, k_chunk)
-            if slot_l0 == 0:
-                if c != 0 or not prefetched_k:
+        if tla.const_expr(chunk64):
+            # Eight 64-dim chunks over four half-buffer slots. The Q prefix
+            # (dims 0..255) stays in the upper halves of l0a0/l0a1, dims
+            # 256..383 stream through the lower half of l0a0, and dims
+            # 384..511 stay in the lower half of l0a1.
+            for c in tla.range_constexpr(8):
+                if c == 4:
+                    _wait_both_aiv(sync.kv_stage_ready, tla.pipes.MTE1)
+                slot_l0 = c % 4
+                if slot_l0 == 0:
                     tla.wait_flag(sync.ab_free0)
-                if not keep_q or c >= 2 or first_tile:
+                if slot_l0 == 1:
+                    tla.wait_flag(sync.ab_free1)
+                if slot_l0 == 2:
+                    tla.wait_flag(sync.ab_free2)
+                if slot_l0 == 3:
+                    tla.wait_flag(sync.ab_free3)
+                l1q = l1_q_tensor(
+                    _q_slot_ptr(bufs, q_slot_a if c < 4 else q_slot_b), dtype, m
+                )
+                q_chunk = _matrix_view(l1q, c0, c % 4, m, 64)
+                q_base = bufs.l0a0
+                if c < 4:
+                    q_base = (
+                        (bufs.l0a0 if c < 2 else bufs.l0a1)
+                        + (m + 15) // 16 * 16 * D_CHUNK
+                        + (c % 2) * (m * 64)
+                    )
+                elif c < 6:
+                    q_base = bufs.l0a0 + (c - 4) * (m * 64)
+                else:
+                    q_base = bufs.l0a1 + (c - 6) * (m * 64)
+                l0_q = tla.make_tensor(
+                    q_base, tla.make_layout_with_tag((m, 64), dtype, tla.arch.zN)
+                )
+                # One 64-dim K tile: four nZ k-blocks. Deriving it from a
+                # (64, KV_BLOCK) base keeps the parent pitch, so a partial
+                # n_blk still copies with the nZ fractal stride of the slot.
+                head = tla.make_tensor(
+                    _k_slot_ptr(bufs, slot)
+                    + (c // 2) * (D_CHUNK * KV_BLOCK)
+                    + (c % 2) * (4 * KV_BLOCK * 16),
+                    tla.make_layout_with_tag((64, KV_BLOCK), dtype, tla.arch.nZ),
+                )
+                k_chunk = _matrix_view(head, 0, 0, 64, n_blk)
+                l0b_ptr = (bufs.l0b0 if slot_l0 < 2 else bufs.l0b1) + (
+                    slot_l0 % 2
+                ) * (64 * KV_BLOCK)
+                l0_k = tla.make_tensor_like(l0b_ptr, k_chunk)
+                if (not keep_q) or first_tile or (c >= 4):
                     tla.copy(l0_q, q_chunk)
-                if keep_q_suffix and c == 2 and is_last_tile:
-                    tla.set_flag(sync.q_l0a_free)
-                if c != 0 or not prefetched_k:
-                    _csa_copy_score_pieces(bufs, l0_k, k_chunk, slot, c, dtype, split_rows)
-                tla.set_flag(sync.ab_ready0)
-            else:
-                tla.wait_flag(sync.ab_free1)
-                if keep_q_suffix:
-                    if c == 1 and first_tile:
-                        tla.copy(l0_q, q_chunk)
-                        if tla.const_expr(alias_query_slot is not None):
-                            tail = _k_slot_ptr(bufs, alias_query_slot) + 2 * Q_ROWS * D_CHUNK
-                            q3 = tla.make_tensor(
-                                tail,
-                                tla.make_layout_with_tag((m, D_CHUNK), dtype, tla.arch.zN),
-                            )
-                            tla.copy(tla.make_tensor_like(bufs.l0a1, q3), q3)
-                        else:
-                            q_suffix = l1_q_tensor(_q_slot_ptr(bufs, q_slot_b), dtype, m)
-                            last_q = _matrix_view(q_suffix, 0, 1, m, D_CHUNK)
-                            tla.copy(tla.make_tensor_like(bufs.l0a1, last_q), last_q)
-                elif not keep_q or c >= 2 or first_tile:
-                    tla.copy(l0_q, q_chunk)
-                if c == 1 and q_prefix_free is not None and first_tile:
+                if c == 3 and first_tile and q_prefix_free is not None:
                     tla.set_flag(q_prefix_free)
-                if c == 3 and keep_q and (not keep_q_suffix) and is_last_tile:
+                if c == 7 and keep_q and is_last_tile:
+                    # The whole slot-b panel (dims 256..511) is read by chunks
+                    # 4..7, so the L1 Q slot may only be refilled afterwards.
                     tla.set_flag(sync.q_l0a_free)
                 _csa_copy_score_pieces(bufs, l0_k, k_chunk, slot, c, dtype, split_rows)
-                tla.set_flag(sync.ab_ready1)
-            if slot_l0 == 0:
-                tla.wait_flag(sync.ab_ready0)
-            else:
-                tla.wait_flag(sync.ab_ready1)
-            tla.mmad(
-                l0c_s,
-                l0_q,
-                l0_k,
-                init_c=c == 0,
-                unit_flag=(3 if c == 3 else 2) if unit_sync else 0,
-            )
-            if slot_l0 == 0:
-                tla.set_flag(sync.ab_free0)
-            else:
-                tla.set_flag(sync.ab_free1)
+                if slot_l0 == 0:
+                    tla.set_flag(sync.ab_ready0)
+                if slot_l0 == 1:
+                    tla.set_flag(sync.ab_ready1)
+                if slot_l0 == 2:
+                    tla.set_flag(sync.ab_ready2)
+                if slot_l0 == 3:
+                    tla.set_flag(sync.ab_ready3)
+                if slot_l0 == 0:
+                    tla.wait_flag(sync.ab_ready0)
+                if slot_l0 == 1:
+                    tla.wait_flag(sync.ab_ready1)
+                if slot_l0 == 2:
+                    tla.wait_flag(sync.ab_ready2)
+                if slot_l0 == 3:
+                    tla.wait_flag(sync.ab_ready3)
+                tla.mmad(l0c_s, l0_q, l0_k, init_c=c == 0, unit_flag=0)
+                if slot_l0 == 0:
+                    tla.set_flag(sync.ab_free0)
+                if slot_l0 == 1:
+                    tla.set_flag(sync.ab_free1)
+                if slot_l0 == 2:
+                    tla.set_flag(sync.ab_free2)
+                if slot_l0 == 3:
+                    tla.set_flag(sync.ab_free3)
+        else:
+            for c in (0, 1, 2, 3):
+                if tla.const_expr(k_prefix_ready is not None and c == _DECODE_K_PREFIX // D_CHUNK):
+                    _wait_both_aiv(sync.kv_stage_ready, tla.pipes.MTE1)
+                if phase0 is not None and phased and (c == (2 if unit_sync else 3)):
+                    _k_slot_ready_wait(sync, slot)
+                if tla.const_expr(alias_query_slot is not None):
+                    alias = _k_slot_ptr(bufs, alias_query_slot)
+                    offset = (c if c < 3 else 2) * Q_ROWS * D_CHUNK
+                    panel = bufs.l1_q if c == 2 else alias + offset
+                    q_chunk = tla.make_tensor(panel, tla.make_layout_with_tag((m, D_CHUNK), dtype, tla.arch.zN))
+                else:
+                    half = c // 2
+                    l1q = l1_q_tensor(_q_slot_ptr(bufs, q_slot_a if half == 0 else q_slot_b), dtype, m)
+                    q_chunk = _matrix_view(l1q, c0, c % 2, m, D_CHUNK)
+                k_base = _k_slot_ptr(bufs, slot)
+                if c * D_CHUNK < cached_ori_columns and cached_ori:
+                    k_base = bufs.l1_ori
+                head = tla.make_tensor(
+                    k_base + c * (D_CHUNK * KV_BLOCK),
+                    tla.make_layout_with_tag((D_CHUNK, KV_BLOCK), dtype, tla.arch.nZ),
+                )
+                k_chunk = _matrix_view(head, 0, 0, D_CHUNK, n_blk)
+                slot_l0 = c % 2
+                l0a_ptr = bufs.l0a0 if slot_l0 == 0 else bufs.l0a1
+                l0b_ptr = bufs.l0b0 if slot_l0 == 0 else bufs.l0b1
+                if keep_q and c < 2:
+                    # L0A operands occupy whole 16-row fractals, so a PV tile with
+                    # m < 16 reaches into the next 16-row slot. Keep the retained Q
+                    # prefix past that padded region or the PV copy overwrites it.
+                    l0a_ptr = l0a_ptr + (m + 15) // 16 * 16 * D_CHUNK
+                l0_q = tla.make_tensor_like(l0a_ptr, q_chunk)
+                l0_k = tla.make_tensor_like(l0b_ptr, k_chunk)
+                if slot_l0 == 0:
+                    if c != 0 or not prefetched_k:
+                        tla.wait_flag(sync.ab_free0)
+                    if not keep_q or c >= 2 or first_tile:
+                        tla.copy(l0_q, q_chunk)
+                    if keep_q_suffix and c == 2 and is_last_tile:
+                        tla.set_flag(sync.q_l0a_free)
+                    if c != 0 or not prefetched_k:
+                        _csa_copy_score_pieces(bufs, l0_k, k_chunk, slot, c, dtype, split_rows)
+                    tla.set_flag(sync.ab_ready0)
+                else:
+                    tla.wait_flag(sync.ab_free1)
+                    if keep_q_suffix:
+                        if c == 1 and first_tile:
+                            tla.copy(l0_q, q_chunk)
+                            if tla.const_expr(alias_query_slot is not None):
+                                tail = _k_slot_ptr(bufs, alias_query_slot) + 2 * Q_ROWS * D_CHUNK
+                                q3 = tla.make_tensor(
+                                    tail,
+                                    tla.make_layout_with_tag((m, D_CHUNK), dtype, tla.arch.zN),
+                                )
+                                tla.copy(tla.make_tensor_like(bufs.l0a1, q3), q3)
+                            else:
+                                q_suffix = l1_q_tensor(_q_slot_ptr(bufs, q_slot_b), dtype, m)
+                                last_q = _matrix_view(q_suffix, 0, 1, m, D_CHUNK)
+                                tla.copy(tla.make_tensor_like(bufs.l0a1, last_q), last_q)
+                    elif not keep_q or c >= 2 or first_tile:
+                        tla.copy(l0_q, q_chunk)
+                    if c == 1 and q_prefix_free is not None and first_tile:
+                        tla.set_flag(q_prefix_free)
+                    if c == 3 and keep_q and (not keep_q_suffix) and is_last_tile:
+                        tla.set_flag(sync.q_l0a_free)
+                    _csa_copy_score_pieces(bufs, l0_k, k_chunk, slot, c, dtype, split_rows)
+                    tla.set_flag(sync.ab_ready1)
+                if slot_l0 == 0:
+                    tla.wait_flag(sync.ab_ready0)
+                else:
+                    tla.wait_flag(sync.ab_ready1)
+                tla.mmad(
+                    l0c_s,
+                    l0_q,
+                    l0_k,
+                    init_c=c == 0,
+                    unit_flag=(3 if c == 3 else 2) if unit_sync else 0,
+                )
+                if slot_l0 == 0:
+                    tla.set_flag(sync.ab_free0)
+                else:
+                    tla.set_flag(sync.ab_free1)
         if pv0 is not None:
             pv_active, pv_slot, pv_count, pv_kind, pv_ori_free, pv_wide = pv0
             if pv_active:
@@ -6884,6 +6977,7 @@ def _csa_decode_tiled_pv(
     last,
     segment: tla.Constexpr[int],
     two_panels: tla.Constexpr[bool],
+    k64: tla.Constexpr[bool] = False,
 ):
     with tla.cube():
         dtype = tla.BFloat16
@@ -6906,24 +7000,47 @@ def _csa_decode_tiled_pv(
             v_src = _matrix_tile(values, key_panel * panel, 0, width, columns)
             bank = key_panel if two_panels else segment
             # Both P panels fit below the resident Q prefix in L0A0.
-            # The low half of L0A1 holds the last Q panel.
-            a = bufs.l0a0 + bank * m * panel
+            # The low half of L0A1 holds the last Q panel. With 64-dim score
+            # chunks the lower half of each L0A buffer is streaming Q, so the
+            # second P panel moves to L0A1 (free once chunks 6/7 are consumed).
+            a = (bufs.l0a0 if bank == 0 else bufs.l0a1) if tla.const_expr(k64) else (bufs.l0a0 + bank * m * panel)
             b = bufs.l0b0 if bank == 0 else bufs.l0b1
             free = sync.ab_free0 if bank == 0 else sync.ab_free1
             ready = sync.ab_ready0 if bank == 0 else sync.ab_ready1
             p_l0 = tla.make_tensor(a, tla.make_layout_with_tag((m, width), dtype, tla.arch.zN))
             v_l0 = tla.make_tensor(b, tla.make_layout_with_tag((width, columns), dtype, tla.arch.nZ))
-            tla.wait_flag(free)
+            if tla.const_expr(k64):
+                # A whole L0B buffer is overwritten, so both halves must be free.
+                if bank == 0:
+                    tla.wait_flag(sync.ab_free0)
+                    tla.wait_flag(sync.ab_free1)
+                else:
+                    tla.wait_flag(sync.ab_free2)
+                    tla.wait_flag(sync.ab_free3)
+            else:
+                tla.wait_flag(free)
             tla.copy(v_l0, v_src)
             if segment == 0 and key_panel == 0:
                 _wait_both_aiv(sync.p_ready, tla.pipes.MTE1)
             if segment == 0 or not two_panels:
                 tla.copy(p_l0, p_src)
-            _signal_pipe(ready)
+            if tla.const_expr(k64):
+                _signal_pipe(sync.ab_ready0 if bank == 0 else sync.ab_ready2)
+                _signal_pipe(sync.ab_ready1 if bank == 0 else sync.ab_ready3)
+            else:
+                _signal_pipe(ready)
             final_panel = not two_panels or key_panel == 1
             unit = 3 if final_panel and last else 2
             tla.mmad(output, p_l0, v_l0, init_c=first and key_panel == 0, unit_flag=unit)
-            tla.set_flag(free)
+            if tla.const_expr(k64):
+                if bank == 0:
+                    tla.set_flag(sync.ab_free0)
+                    tla.set_flag(sync.ab_free1)
+                else:
+                    tla.set_flag(sync.ab_free2)
+                    tla.set_flag(sync.ab_free3)
+            else:
+                tla.set_flag(free)
 
 
 @tla.jit
@@ -7547,6 +7664,7 @@ def _csa_decode_schedule(
                     keep_q=True,
                     q_prefix_free=q_prefix_free,
                     one_ub_score=bulk,
+                    chunk64=True,
                     k_prefix_ready=kv_prefix_ready if input_ahead else None,
                     keep_q_suffix=input_ahead,
                 )
@@ -7580,6 +7698,7 @@ def _csa_decode_schedule(
                                 end,
                                 half,
                                 True,
+                                k64=True,
                             )
                         else:
                             _csa_decode_tiled_pv(
@@ -7592,6 +7711,7 @@ def _csa_decode_schedule(
                                 end,
                                 half,
                                 False,
+                                k64=True,
                             )
                         if end:
                             free = sync.o_free if half == 0 else right_free
@@ -7777,6 +7897,12 @@ def sparse_flash_mla_csa_bounded_decode_kernel(
         split_decode_k=bulk,
     )
     init_sync(sync, pre_phy_vs=False, pre_l0c2=True, pre_idx_ring=False)
+    # The 64-dim score loop and its PV ping-pong use the two extra CUBE->MTE1
+    # flags; only this kernel reaches them, so keep the shared init untouched
+    # (id 6 is the folded kernel's single-P event).
+    with tla.cube():
+        tla.set_flag(sync.ab_free2)
+        tla.set_flag(sync.ab_free3)
     if tla.const_expr(not bulk):
         init_sync_preload(sync)
     q_prefix_free = tla.flag("csa_q_prefix_free", tla.pipes.MTE1, tla.pipes.MTE2, id=4)
