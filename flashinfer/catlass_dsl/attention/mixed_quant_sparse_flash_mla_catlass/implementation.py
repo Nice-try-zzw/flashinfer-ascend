@@ -4,7 +4,7 @@ from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operato
     OPERATOR,
 )
 from flashinfer.operators.author_api import (
-    CatlassImplementation,
+    CatlassDslImplementation,
     DimRange,
     PythonKernel,
     Support,
@@ -13,7 +13,7 @@ from flashinfer.operators.author_api import (
 from .runner import CatlassMixedQuantSparseFlashMlaRunner
 
 
-IMPLEMENTATION = CatlassImplementation(
+IMPLEMENTATION = CatlassDslImplementation(
     operator=OPERATOR,
     kernel_id="catlass_dsl/attention/mixed_quant_sparse_flash_mla_catlass/Ascend950",
     target_soc="Ascend950",
