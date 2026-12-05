@@ -57,6 +57,12 @@ decode 新增的 K、V 行独立检查，历史行做逐位比较。
 [Q-B 分块](../../csrc/kernels/attention/glm_image2_mla_prolog/op_kernel/project.cpp) 和
 [Python 调度](../../flashinfer/ascendc/attention/glm_image2_mla_prolog/runner.py)。
 
+### 20 核和 24 核的负载均衡
+
+Cube 按实际启动核数轮转领取 tile。以 T129 的 Q-B 为例，120 块分给 24 核时每核恰有 5 块，改用 23 核轮转后有些核需要处理 6 块。仿真中这类轮转重新分配了 M 尾块，Q-B 和 KV-B 的耗时均增加。Cube 分核继续采用实际可用核数，包括 T257 的 128 行 tile 路径。
+
+24 个 AIC 和 48 个 AIV 的配置从 40 token 起按整 token 分配 RoPE。T40–47 时，每个 Vector 任务处理一个 token 的全部 20 个头，每个 token 的共享 K 尾旋转一次。以 T40 为例，RoPE 任务数从 160 降到 40。20 个 AIC 和 40 个 AIV 的配置原本就使用 40 token 阈值。[KV-B Host tiling](../../csrc/kernels/attention/glm_image2_mla_kv_epilogue/op_host/kv_epilogue.cpp)
+
 ## 构建与回放
 
 从仓库根目录运行。先加载 CANN，将 `FLASHINFER_CATLASS_ROOT` 指向仓库固定版本的

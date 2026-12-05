@@ -128,7 +128,10 @@ ge::graphStatus FiGlmImage2MlaKvEpilogueTiling(gert::TilingContext* context)
     }
     const auto tokenCount = static_cast<uint32_t>(tokens);
     const auto prefixCount = static_cast<uint32_t>(prefix);
-    const uint32_t headsPerTask = tokenCount >= vectorCores ? kHeads : 5;
+    // At 40 tokens the whole-token RoPE tasks already keep 40 AIVs busy.
+    // Splitting across 48 AIVs here repeats each token's shared K rotation.
+    const uint32_t wholeTokenThreshold = cores == 24 ? 40 : vectorCores;
+    const uint32_t headsPerTask = tokenCount >= wholeTokenThreshold ? kHeads : 5;
     *tiling = {kTilingVersion, tokenCount, prefixCount, static_cast<uint32_t>(frequencies), headsPerTask};
     workspace[0] = platform.GetLibApiWorkSpaceSize();
     context->SetBlockDim(cores);
