@@ -35,7 +35,7 @@ decode 新增的 K、V 行独立检查，历史行做逐位比较。
   时一次发布 latent 就绪。T>128 时按行组发布 FIX 就绪，AIV 等组内所需分块齐备后
   从 [T,1344] 直接批量读取并归一化，AIC 可以开始写下一组。129≤T<512 使用每组
   256 行和 M64/N128 分块，T≥512 使用每组 512 行和 M128/N256 分块，两路 RMSNorm
-  均按最多 16 行在 UB 内归约。共享 K 尾由 AIC 在 latent 行组之后计算。Host 为三个
+  均按最多 16 行在 UB 内归约。共享 K 尾由 AIC 在 latent 行组之后计算。Host 默认按三个
   T 区间选择独立 tiling key，CANN 为每个 key 编译专用的 MIX 设备入口。
 * Q-B 直接写 Q 输出。KV-B MIX 对每个头使用宽度 192 和 256 的两个有效 N 块。
   AIC 通过 Fixpipe 直接写最终 K 内容和 V。同时 AIV 在互不相交的地址上完成
@@ -56,6 +56,18 @@ decode 新增的 K、V 行独立检查，历史行做逐位比较。
 实现入口见 [A 投影与 Latent RMSNorm](../../csrc/kernels/attention/glm_image2_mla_latent/op_kernel/latent.cpp)、
 [Q-B 分块](../../csrc/kernels/attention/glm_image2_mla_prolog/op_kernel/project.cpp) 和
 [Python 调度](../../flashinfer/ascendc/attention/glm_image2_mla_prolog/runner.py)。
+
+### Ascend910B 的数值对齐
+
+20 核 Ascend910B3 在 CANN 默认 K 轴遍历下，对 `T=83/89/91/94` 使用 M48×N64 的 KV-A
+分块，对 `T=97` 使用 M64×N64。Q-A 与 KV-A 仍从原有权重读取并写入同一个
+`[T,1344]` 缓冲。KV-A 按原生 576 列的 N 块确定四段 K512 的遍历顺序，奇数 N 块反向
+遍历，各段内部按 K128 正序累加。每个 AIC 在完成自己的 latent 写回后发布一次信号，随后
+可以继续写共享 RoPE 尾块。其他形状、禁用原生 K 轴错峰或启用强一致性时，使用默认的
+合并投影调度。
+
+Ascend910B 的 latent RMSNorm 先按顺序将各 64 列块的同一 lane 汇总，再做水平归约，
+沿用 FP32 归一化和 BF16 舍入。Ascend910C 使用原有分块和归约。[Host tiling](../../csrc/kernels/attention/glm_image2_mla_latent/op_host/latent.cpp)
 
 ### 20 核和 24 核的负载均衡
 

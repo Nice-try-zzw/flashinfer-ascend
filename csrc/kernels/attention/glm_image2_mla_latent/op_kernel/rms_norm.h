@@ -57,7 +57,19 @@ public:
             PipeBarrier<PIPE_V>();
             Mul(squared, x, x, Width);
             PipeBarrier<PIPE_V>();
+#if FI_GLM_LATENT_910B
+            // CANN MergeN accumulates each lane across the 64-column groups first.
+            constexpr uint32_t lanes = 64;
+            Duplicate(reduceScratch, 0.0F, lanes);
+            PipeBarrier<PIPE_V>();
+            for (uint32_t col = 0; col < Width; col += lanes) {
+                Add(reduceScratch, squared[col], reduceScratch, lanes);
+                PipeBarrier<PIPE_V>();
+            }
+            WholeReduceSum(sum, reduceScratch, lanes, 1, 1, 1, 8);
+#else
             ReduceSum(sum, squared, reduceScratch, Width);
+#endif
             PipeBarrier<PIPE_V>();
             Muls(sum, sum, 1.0f / static_cast<float>(Width), 1);
             PipeBarrier<PIPE_V>();

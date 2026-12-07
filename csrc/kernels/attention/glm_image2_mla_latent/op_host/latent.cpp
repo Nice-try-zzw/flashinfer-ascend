@@ -1,6 +1,10 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
+#include "platform/platform_infos_def.h"
 #include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "flashinfer_ascend/arch22/glm_image2_mla_latent_tiling.h"
@@ -30,6 +34,32 @@ bool Vector(const gert::StorageShape* storage, int64_t width)
 }
 
 constexpr uint32_t kOutputWidths[] = {kPackedWidth, kQWidth, kKvWidth};
+
+uint32_t ShortTilingKey(gert::TilingContext* context, uint32_t rows, uint32_t cores)
+{
+#if FI_GLM_LATENT_910B
+    if (cores == 20 && context->GetDeterministicLevel() < 2) {
+        const char* closeShift = std::getenv("CLOSE_MATMUL_K_SHIFT");
+        if (closeShift && std::strcmp(closeShift, "1") == 0) {
+            return 0;
+        }
+        std::string soc;
+        if (context->GetPlatformInfo()->GetPlatformRes("version", "SoC_version", soc) && soc == "Ascend910B3") {
+            // These shapes select M48/N64 or M64/N64 with four K512 chunks in MatMulV2.
+            switch (rows) {
+                case 83:
+                case 89:
+                case 91:
+                case 94:
+                    return kSplit48Key;
+                case 97:
+                    return kSplit64Key;
+            }
+        }
+    }
+#endif
+    return 0;
+}
 
 ge::graphStatus InferShape(gert::InferShapeContext* context)
 {
@@ -96,7 +126,7 @@ ge::graphStatus FiGlmImage2MlaLatentTiling(gert::TilingContext* context)
     workspace[0] = platform.GetLibApiWorkSpaceSize();
     context->SetBlockDim(std::min(cores, tiles));
     if (rows <= kMaxShortTokens) {
-        context->SetTilingKey(0);
+        context->SetTilingKey(ShortTilingKey(context, rows, cores));
     } else if (rows < kWideMinTokens) {
         context->SetTilingKey(1);
     } else {

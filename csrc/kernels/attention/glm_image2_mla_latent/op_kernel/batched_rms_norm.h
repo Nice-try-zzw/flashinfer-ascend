@@ -50,6 +50,12 @@ public:
         PipeBarrier<PIPE_V>();
         constexpr uint32_t stride = Width / kFp32Block;
         const BinaryRepeatParams fold(1, 1, 1, stride, stride, stride);
+#if FI_GLM_LATENT_910B
+        for (uint32_t col = kLanes; col < Width; col += kLanes) {
+            Add(tmp, tmp[col], tmp, kLanes, repeat, fold);
+            PipeBarrier<PIPE_V>();
+        }
+#else
         for (uint32_t chunks = Width / kLanes; chunks > 1; chunks = (chunks + 1) / 2) {
             const uint32_t half = (chunks + 1) / 2;
             for (uint32_t i = 0; i < chunks / 2; ++i) {
@@ -57,6 +63,7 @@ public:
             }
             PipeBarrier<PIPE_V>();
         }
+#endif
         WholeReduceSum(scale, tmp, kLanes, repeat, 1, 1, stride);
         PipeBarrier<PIPE_V>();
         Muls(scale, scale, 1.0F / Width, rows);
