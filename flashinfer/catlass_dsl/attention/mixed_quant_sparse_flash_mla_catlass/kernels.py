@@ -1760,7 +1760,13 @@ def iterate_bmm1(
                     tla.wait_flag(sync.ab_ready2)
                 if slot_l0 == 3:
                     tla.wait_flag(sync.ab_ready3)
-                tla.mmad(l0c_s, l0_q, l0_k, init_c=c == 0, unit_flag=0)
+                # Signal the score accumulation through the hardware unit flag:
+                # the L0C->UB fix then waits on it (unit_flag=3) instead of the
+                # per-tile s_mm_ready software round trip.
+                tla.mmad(
+                    l0c_s, l0_q, l0_k, init_c=c == 0,
+                    unit_flag=3 if c == 7 else 2,
+                )
                 if slot_l0 == 0:
                     tla.set_flag(sync.ab_free0)
                 if slot_l0 == 1:
@@ -7665,6 +7671,7 @@ def _csa_decode_schedule(
                     q_prefix_free=q_prefix_free,
                     one_ub_score=bulk,
                     chunk64=True,
+                    unit_sync=True,
                     k_prefix_ready=kv_prefix_ready if input_ahead else None,
                     keep_q_suffix=input_ahead,
                 )
