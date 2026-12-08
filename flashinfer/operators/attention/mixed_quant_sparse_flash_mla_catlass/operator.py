@@ -17,7 +17,7 @@ TENSOR_SHAPES = (
     ("CmpPages", "Page", "KvHeads", "CmpRecordBytes"),
 )
 
-MASK_MODES = (0, 4)
+MASK_MODES = (0, 3, 4)
 QUANT_MODES = (1,)
 CMP_RATIOS = (1, 2)
 
@@ -90,8 +90,15 @@ def _contract(q, ori_kv, cmp_kv, cmp_sparse_indices, ori_block_table,
         return "mixed-quant sparse MLA implements quant_mode=1"
     if quantization["cmp_ratio"] not in CMP_RATIOS:
         return "cmp_ratio must be 1 or 2"
-    if attributes["ori_mask_mode"] not in MASK_MODES or attributes["cmp_mask_mode"] != 0:
+    if attributes["ori_mask_mode"] not in MASK_MODES or attributes["cmp_mask_mode"] not in (0, 3):
         return "unsupported original/compressed mask mode"
+    if attributes["cmp_mask_mode"] == 3 and attributes["ori_mask_mode"] != 3:
+        return "cmp_mask_mode=3 requires ori_mask_mode=3"
+    if attributes["ori_mask_mode"] == 4 and not (
+        attributes.get("ori_win_left", -1) == 127
+        and attributes.get("ori_win_right", -1) == 0
+    ):
+        return "ori_mask_mode=4 implements ori_win_left=127, ori_win_right=0"
     if attributes["topk_value_mode"] != 1:
         return "mixed-quant sparse MLA implements topk_value_mode=1"
     if attributes["rope_head_dim"] != 64:
@@ -130,6 +137,7 @@ def metadata_reason(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         cu_seqlens_q, seqused_q, seqused_cmp_kv, sinks,
         dict(quant_mode=int(quant_mode), cmp_ratio=int(cmp_ratio)),
         dict(ori_mask_mode=int(ori_mask_mode), cmp_mask_mode=int(cmp_mask_mode),
+             ori_win_left=int(ori_win_left), ori_win_right=int(ori_win_right),
              layout_q=str(layout_q), layout_kv=str(layout_kv),
              softmax_scale=None if softmax_scale is None else float(softmax_scale),
              rope_head_dim=int(rope_head_dim),
