@@ -19,7 +19,7 @@
 
 | 算子族 | 实现示例 | 接口与约束 |
 | --- | --- | --- |
-| Attention | Prefill/Decode、Paged/Ragged KV、CATLASS dense prefill、受限 MLA 场景的 Sparse Flash Attention、GLM-Image-2 单卡 MLA Prolog | [Attention](docs/operators/attention.md) |
+| Attention | Prefill/Decode、Paged/Ragged KV、CATLASS dense prefill、受限 MLA 场景的 Sparse Flash Attention、单卡 MLA QKV Prolog | [Attention](docs/operators/attention.md) |
 | GEMM | FP16/BF16/FP32 MM/BMM、FP8 BMM/分组 GEMM、分段 GEMM、Matmul、MatmulBiasSiLU、GMM + SwiGLU + 量化 | [GEMM](docs/operators/gemm.md) |
 | MoE | 融合专家计算、FP8 per-tensor 与 block-scale 实现 | [MoE](docs/operators/gemm.md) |
 | Norm / Activation | RMSNorm、LayerNorm、Gemma 变体、SiLU/GELU 门控融合 | [Tensor 算子](docs/operators/tensor-ops.md) |
