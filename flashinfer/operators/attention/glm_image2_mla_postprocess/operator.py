@@ -4,6 +4,7 @@ from flashinfer.operators import OperatorDefinition
 
 OP = "attention.glm_image2_mla_postprocess"
 KERNEL_ID_PREFIX = "ascendc/attention/glm_image2_mla_postprocess/native/"
+PACKED_KV_HEAD = 448
 _CORE_DTYPES = ("bfloat16",) * 3 + ("float32",) * 2
 DTYPE_SIGNATURES = tuple(
     _CORE_DTYPES + prefix + ("bfloat16",) * 3

@@ -64,3 +64,37 @@ python -B tools/run_regression.py --profile full --soc A2 \
 ```
 
 最终版 A2 定向回归 37 项通过，0 失败、0 跳过，其中 32 项为 `real_compile`。覆盖独立 golden、公开接口与 AOT 路由、`out` 身份、非默认流、队列模式 0/1/2，以及 AOT 的缺失和损坏处理。最终组合包的全仓回归、公共入口 ACLGraph capture/replay、原始训练权重下的捕获对拍和 Ascend910C 实机运行均未验证。[算子专项测试](../../tests/operators/test_glm_image2_mla_prolog.py) · [AOT 通用测试](../../tests/packaging/test_operator_packages_real.py)
+
+## TP 本地头数验收
+
+本次在 Ascend910B3 实机验证。设备自检返回 `True 1 Ascend910B3`。重新构建了
+Ascend910B 和 Ascend910C 的各 5 份 AOT。A2 定向回归通过 83 项，其中 53 项为
+`real_compile`，0 失败、0 跳过。原始 AR 样本包继续按 H=20 重放，10 项精度检查全部通过。
+
+```bash
+python -B tools/run_regression.py --profile full --soc A2 \
+  -k 'glm_image2_mla' \
+  tests/operators/test_glm_image2_mla_prolog.py \
+  tests/operators/test_declared_implementations.py
+python -B -m tools.glm_image2_mla_prolog.replay --stage both
+```
+
+每种切分覆盖两组输入。一组是 `T=1,P=91`、含 residual 的 decode，使用 64 列
+RoPE 输入和预分配输出。另一组是 `T=257,P=0`、已归一化的 prefill，使用 32 列
+RoPE 输入。每组都对拍独立 CPU golden 和同输入的 H=20 算子输出，历史 K/V 逐位检查。
+验证脚本在 CPU 上拼接各 rank 的输出。
+
+| TP | 每 rank H | A2 单卡逐 rank 回归 | A2 多卡验证 |
+| ---: | ---: | --- | --- |
+| 1 | 20 | 通过 | 单卡场景 |
+| 2 | 10 | 通过 | 2 卡，逐位一致 |
+| 4 | 5 | 通过 | 4 卡，逐位一致 |
+| 5 | 4 | 通过 | 5 卡，逐位一致 |
+| 10 | 2 | 逐位一致 | 待验证 |
+| 20 | 1 | 逐位一致 | 待验证 |
+
+独立 AOT 后处理和仅加载投影 AOT 的回退路径，各通过 6 种 H × 2 种 T/P 对拍。
+复现实卡验证时，先按上文设置 AOT 和 ACLNN bridge 环境，再按当前可见设备编号为每个
+rank 指定一张卡，例如 `python -B -m tests.operators.run_mla_prolog_tp --devices 0 1`。
+本次范围为算子的 TP 切分精度，模型端通信、模型性能及 Ascend910C 实机运行待验证。
+[对拍用例](../../tests/operators/test_glm_image2_mla_prolog.py) · [实卡验证入口](../../tests/operators/run_mla_prolog_tp.py)

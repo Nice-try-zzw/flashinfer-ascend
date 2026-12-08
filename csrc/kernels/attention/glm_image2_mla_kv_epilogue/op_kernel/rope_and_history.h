@@ -32,7 +32,8 @@ public:
 
         const auto block = static_cast<uint32_t>(GetBlockIdx());
         const auto blocks = static_cast<uint32_t>(GetBlockNum()) * GetSubBlockNum();
-        const uint32_t headGroups = kHeads / data.headsPerTask;
+        const uint32_t headGroups = data.heads / data.headsPerTask;
+        const uint32_t outputRow = data.heads * kHead;
         const uint32_t tasks = data.tokens * headGroups;
         const uint32_t ropeElements = (data.headsPerTask + 1) * kRope;
         pipe.InitBuffer(ropeInput_, ropeElements * sizeof(bfloat16_t));
@@ -44,7 +45,7 @@ public:
         pipe.InitBuffer(freqInput_, 2 * kRope * sizeof(float));
         pipe.InitBuffer(freqExpanded_, 2 * kRope * sizeof(float));
         pipe.InitBuffer(sign_, kRope * sizeof(float));
-        const uint32_t stagingElements = data.prefix ? kCopyRows * kOutputRow : data.headsPerTask * kHead;
+        const uint32_t stagingElements = data.prefix ? kCopyRows * outputRow : data.headsPerTask * kHead;
         if (!qAliasesInput_) {
             pipe.InitBuffer(qContent_, data.headsPerTask * kContent * sizeof(bfloat16_t));
         }
@@ -63,8 +64,8 @@ public:
             auto kLocal = key_.Get<bfloat16_t>();
             auto vLocal = value_.Get<bfloat16_t>();
             for (uint32_t row = block * rowsPerBlock; row < end; row += kCopyRows) {
-                const uint32_t elements = Min(end - row, kCopyRows) * kOutputRow;
-                const uint64_t offset = static_cast<uint64_t>(row) * kOutputRow;
+                const uint32_t elements = Min(end - row, kCopyRows) * outputRow;
+                const uint64_t offset = static_cast<uint64_t>(row) * outputRow;
                 DataCopy(kLocal, prefixK_[offset], elements);
                 DataCopy(vLocal, prefixV_[offset], elements);
                 Synchronize<HardEvent::MTE2_MTE3>();
@@ -113,8 +114,8 @@ private:
     {
         const auto heads = static_cast<uint16_t>(data.headsPerTask);
         const uint32_t qRopeElements = data.headsPerTask * kRope;
-        const uint64_t qOffset = (static_cast<uint64_t>(row) * kHeads + firstHead) * kHead;
-        const uint64_t kvOutput = (static_cast<uint64_t>(row + data.prefix) * kHeads + firstHead) * kHead;
+        const uint64_t qOffset = (static_cast<uint64_t>(row) * data.heads + firstHead) * kHead;
+        const uint64_t kvOutput = (static_cast<uint64_t>(row + data.prefix) * data.heads + firstHead) * kHead;
         const uint64_t freqOffset = static_cast<uint64_t>(row) * data.frequencies;
         auto rope = ropeInput_.Get<bfloat16_t>();
         auto freqInput = freqInput_.Get<float>();

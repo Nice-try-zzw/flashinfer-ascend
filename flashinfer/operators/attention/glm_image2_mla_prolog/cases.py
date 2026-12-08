@@ -24,14 +24,15 @@ def golden(hidden, weight_a, weight_q_b, weight_kv_b, gamma_q, gamma_kv,
     q_latent, kv_latent, k_tail = a.split((768, 512, 64), dim=-1)
     q_latent = (normalize(q_latent, eps_q) * gamma_q.float()).bfloat16()
     kv_latent = (normalize(kv_latent, eps_kv) * gamma_kv.float()).bfloat16()
-    q = linear(q_latent, weight_q_b).reshape(-1, 20, 256)
-    content, v = linear(kv_latent, weight_kv_b).reshape(-1, 20, 448).split((192, 256), dim=-1)
+    heads = weight_q_b.shape[0] // 256
+    q = linear(q_latent, weight_q_b).reshape(-1, heads, 256)
+    content, v = linear(kv_latent, weight_kv_b).reshape(-1, heads, 448).split((192, 256), dim=-1)
     q = torch.cat((q[..., :192], rotate(q[..., 192:])), dim=-1)
-    k = torch.cat((content, rotate(k_tail[:, None, :]).expand(-1, 20, -1)), dim=-1)
+    k = torch.cat((content, rotate(k_tail[:, None, :]).expand(-1, heads, -1)), dim=-1)
     return q, torch.cat((prefix_k, k)), torch.cat((prefix_v, v))
 
 
-def cpu_inputs(torch, *, tokens, prefix=0, raw=False, rope_cols=32, zero_hidden=False):
+def cpu_inputs(torch, *, tokens, prefix=0, raw=False, rope_cols=32, zero_hidden=False, heads=20):
     rng = torch.Generator(device="cpu").manual_seed(317)
 
     def bf16(shape, scale=1.0):
@@ -45,10 +46,10 @@ def cpu_inputs(torch, *, tokens, prefix=0, raw=False, rope_cols=32, zero_hidden=
     if rope_cols == 64:
         cos, sin = cos.repeat_interleave(2, dim=-1), sin.repeat_interleave(2, dim=-1)
     inputs = (
-        hidden, bf16((1344, 2048), 2048 ** -0.5), bf16((5120, 768), 768 ** -0.5),
-        bf16((8960, 512), 512 ** -0.5), bf16((768,), 0.02) + 1,
+        hidden, bf16((1344, 2048), 2048 ** -0.5), bf16((heads * 256, 768), 768 ** -0.5),
+        bf16((heads * 448, 512), 512 ** -0.5), bf16((768,), 0.02) + 1,
         bf16((512,), 0.02) + 1, cos, sin,
-        bf16((prefix, 20, 256)), bf16((prefix, 20, 256)),
+        bf16((prefix, heads, 256)), bf16((prefix, heads, 256)),
     )
     kwargs = dict(residual=bf16((tokens, 2048)), gamma_input=bf16((2048,), 0.02) + 1) if raw else {}
     return inputs, kwargs

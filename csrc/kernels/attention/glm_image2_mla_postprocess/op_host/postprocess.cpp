@@ -15,7 +15,12 @@ bool IsDense(const gert::StorageShape* tensor)
     return tensor && tensor->GetStorageShape() == tensor->GetOriginShape();
 }
 
-bool IsHeadTensor(const gert::Shape* tensor, int64_t rows, bool allowDynamic = false)
+bool IsSupportedHeadCount(int64_t heads)
+{
+    return heads > 0 && kMaxHeads % heads == 0;
+}
+
+bool IsHeadTensor(const gert::Shape* tensor, int64_t rows, int64_t heads, bool allowDynamic = false)
 {
     if (!tensor || tensor->GetDimNum() != 3) {
         return false;
@@ -24,7 +29,7 @@ bool IsHeadTensor(const gert::Shape* tensor, int64_t rows, bool allowDynamic = f
         return actual == expected || (allowDynamic && (actual == -1 || expected == -1));
     };
     return matches(tensor->GetDim(0), rows) &&
-           matches(tensor->GetDim(1), kHeads) && matches(tensor->GetDim(2), kHead);
+           matches(tensor->GetDim(1), heads) && matches(tensor->GetDim(2), kHead);
 }
 
 bool IsMatrix(const gert::Shape* tensor, int64_t rows, int64_t columns)
@@ -42,9 +47,10 @@ ge::graphStatus InferShape(gert::InferShapeContext* context)
         return ge::GRAPH_FAILED;
     }
     const auto tokens = q->GetDim(0);
+    const auto heads = q->GetDim(1);
     const auto prefix = prefixK && prefixK->GetDimNum() == 3 ? prefixK->GetDim(0) : 0;
-    if (!IsHeadTensor(q, tokens, true) ||
-        (prefixK && (!IsHeadTensor(prefixK, prefix, true) || !IsHeadTensor(prefixV, prefix, true)))) {
+    if ((heads != -1 && !IsSupportedHeadCount(heads)) || !IsHeadTensor(q, tokens, heads, true) ||
+        (prefixK && (!IsHeadTensor(prefixK, prefix, heads, true) || !IsHeadTensor(prefixV, prefix, heads, true)))) {
         return ge::GRAPH_FAILED;
     }
 
@@ -56,7 +62,7 @@ ge::graphStatus InferShape(gert::InferShapeContext* context)
         }
         output->SetDimNum(3);
         output->SetDim(0, i == 0 ? tokens : total);
-        output->SetDim(1, kHeads);
+        output->SetDim(1, heads);
         output->SetDim(2, kHead);
     }
     return ge::GRAPH_SUCCESS;
@@ -101,20 +107,21 @@ ge::graphStatus FiGlmImage2MlaPrologPostprocessTiling(gert::TilingContext* conte
     }
 
     const auto tokens = qShape.GetDim(0);
+    const auto heads = qShape.GetDim(1);
     const auto prefix = prefixK ? prefixK->GetStorageShape().GetDim(0) : 0;
     const auto frequencies = cosShape.GetDim(1);
     if (tokens < 1 || tokens > kMaxTokens || prefix < 0 || prefix > kMaxTokens ||
-        (frequencies != 32 && frequencies != 64) ||
-        !IsHeadTensor(&qShape, tokens) ||
+        !IsSupportedHeadCount(heads) || (frequencies != 32 && frequencies != 64) ||
+        !IsHeadTensor(&qShape, tokens, heads) ||
         !IsMatrix(&packedA->GetStorageShape(), tokens, kPackedA) ||
-        !IsMatrix(&packedKv->GetStorageShape(), tokens, kHeads * kPackedKvHead) ||
+        !IsMatrix(&packedKv->GetStorageShape(), tokens, heads * kPackedKvHead) ||
         !IsMatrix(&cosShape, tokens, frequencies) ||
         !IsMatrix(&sin->GetStorageShape(), tokens, frequencies) ||
-        (prefixK && (!IsHeadTensor(&prefixK->GetStorageShape(), prefix) ||
-                     !IsHeadTensor(&prefixV->GetStorageShape(), prefix))) ||
-        !IsHeadTensor(&q->GetStorageShape(), tokens) ||
-        !IsHeadTensor(&k->GetStorageShape(), tokens + prefix) ||
-        !IsHeadTensor(&v->GetStorageShape(), tokens + prefix)) {
+        (prefixK && (!IsHeadTensor(&prefixK->GetStorageShape(), prefix, heads) ||
+                     !IsHeadTensor(&prefixV->GetStorageShape(), prefix, heads))) ||
+        !IsHeadTensor(&q->GetStorageShape(), tokens, heads) ||
+        !IsHeadTensor(&k->GetStorageShape(), tokens + prefix, heads) ||
+        !IsHeadTensor(&v->GetStorageShape(), tokens + prefix, heads)) {
         return ge::GRAPH_FAILED;
     }
 
@@ -127,9 +134,10 @@ ge::graphStatus FiGlmImage2MlaPrologPostprocessTiling(gert::TilingContext* conte
     }
     const auto tokenCount = static_cast<uint32_t>(tokens);
     const auto prefixCount = static_cast<uint32_t>(prefix);
-    const uint32_t headsPerTask = tokenCount >= cores ? kHeads : 5;
-    const uint32_t tokenTasks = tokenCount * (kHeads / headsPerTask);
-    *tiling = {kTilingVersion, tokenCount, prefixCount, static_cast<uint32_t>(frequencies), headsPerTask};
+    const auto headCount = static_cast<uint32_t>(heads);
+    const uint32_t headsPerTask = tokenCount >= cores ? headCount : std::min(headCount, 5U);
+    const uint32_t tokenTasks = tokenCount * (headCount / headsPerTask);
+    *tiling = {kTilingVersion, tokenCount, prefixCount, static_cast<uint32_t>(frequencies), headsPerTask, headCount};
     workspace[0] = 0;
     context->SetBlockDim(std::min(cores, std::max(tokenTasks, prefixCount)));
     context->SetTilingKey(0);

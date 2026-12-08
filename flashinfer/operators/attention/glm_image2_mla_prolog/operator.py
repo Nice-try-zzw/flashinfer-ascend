@@ -6,6 +6,7 @@ from flashinfer.operators import Invocation, OperatorDefinition, OutputSpec
 
 OP = "attention.glm_image2_mla_prolog"
 MAX_TOKENS = 16384
+SUPPORTED_HEADS = (1, 2, 4, 5, 10, 20)
 INPUT_NAMES = (
     "hidden", "weight_a", "weight_q_b", "weight_kv_b", "gamma_q", "gamma_kv",
     "cos", "sin", "prefix_k", "prefix_v", "residual", "gamma_input",
@@ -25,11 +26,16 @@ def shape_contract(shapes, dtypes):
     names = INPUT_NAMES + OUTPUT_NAMES if len(shapes) == 15 else INPUT_NAMES
     if len(shapes) != len(names) or len(dtypes) != len(names):
         return "GLM-Image-2 MLA Prolog requires its complete Tensor signature"
-    hidden, cos, prefix = (shapes[i] for i in (0, 6, 8))
+    hidden, weight_q_b, cos, prefix = (shapes[i] for i in (0, 2, 6, 8))
     if len(hidden) != 2 or not 1 <= hidden[0] <= MAX_TOKENS:
         return f"hidden must have shape [T, 2048] with T in [1, {MAX_TOKENS}]"
+    if len(weight_q_b) != 2:
+        return "weight_q_b must have shape [H*256, 768]"
+    heads, remainder = divmod(weight_q_b[0], 256)
+    if remainder or heads not in SUPPORTED_HEADS:
+        return f"weight_q_b must have shape [H*256, 768] with H in {SUPPORTED_HEADS}"
     if len(prefix) != 3 or not 0 <= prefix[0] <= MAX_TOKENS:
-        return f"prefix_k must have shape [P, 20, 256] with P in [0, {MAX_TOKENS}]"
+        return f"prefix_k must have shape [P, {heads}, 256] with P in [0, {MAX_TOKENS}]"
     if len(cos) != 2 or cos[1] not in (32, 64):
         return "cos and sin must have 32 or 64 columns"
     if (dtypes[10] == "none") != (dtypes[11] == "none"):
@@ -37,10 +43,10 @@ def shape_contract(shapes, dtypes):
     tokens, prefix_rows, rope_cols = hidden[0], prefix[0], cos[1]
     raw = dtypes[10] != "none"
     expected_shapes = (
-        (tokens, 2048), (1344, 2048), (5120, 768), (8960, 512), (768,), (512,),
-        (tokens, rope_cols), (tokens, rope_cols), (prefix_rows, 20, 256), (prefix_rows, 20, 256),
+        (tokens, 2048), (1344, 2048), (heads * 256, 768), (heads * 448, 512), (768,), (512,),
+        (tokens, rope_cols), (tokens, rope_cols), (prefix_rows, heads, 256), (prefix_rows, heads, 256),
         (tokens, 2048) if raw else (), (2048,) if raw else (),
-        (tokens, 20, 256), (prefix_rows + tokens, 20, 256), (prefix_rows + tokens, 20, 256),
+        (tokens, heads, 256), (prefix_rows + tokens, heads, 256), (prefix_rows + tokens, heads, 256),
     )
     expected_dtypes = DTYPE_SIGNATURES[raw]
     for index, name in enumerate(names):
@@ -89,11 +95,12 @@ def infer(arguments, layouts):
             raise ValueError(f"{name} must be a finite positive normal FP32 value")
         attributes[name] = value
 
-    tokens, prefix = shapes[0][0], shapes[8][0]
+    tokens = shapes[0][0]
+    prefix, heads, _ = shapes[8]
     device = tensors[0].device
     return Invocation(
         inputs=tensors,
-        outputs=tuple(OutputSpec((rows, 20, 256), "bfloat16", device)
+        outputs=tuple(OutputSpec((rows, heads, 256), "bfloat16", device)
                       for rows in (tokens, prefix + tokens, prefix + tokens)),
         attributes=attributes,
         inference=None,
@@ -113,7 +120,7 @@ OPERATOR = OperatorDefinition(
     output_names=OUTPUT_NAMES,
     infer=infer,
     description=(
-        "Single-device GLM-Image-2 MLA prolog. The optional residual and gamma_input "
+        "Rank-local GLM-Image-2 MLA prolog with 1, 2, 4, 5, 10, or 20 heads. The optional residual and gamma_input "
         "apply input RMSNorm before projection. Returns BF16 Q and expanded K/V "
         "with caller-supplied history rows first."
     ),

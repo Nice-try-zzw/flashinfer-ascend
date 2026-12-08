@@ -5,9 +5,16 @@ from dataclasses import replace
 import pytest
 
 import flashinfer
-from flashinfer.operators.attention.glm_image2_mla_prolog.cases import cpu_inputs, golden, verify_effect
-from flashinfer.runtime import DispatchError, GraphCapability, HardwareSignature, dispatch, get_global_registry
+from flashinfer.operators.attention.glm_image2_mla_prolog.cases import TOLERANCES, cpu_inputs, golden, verify_effect
+from flashinfer.runtime import (
+    DispatchError, GraphCapability, HardwareSignature, current_hardware, dispatch, get_global_registry,
+)
 from tests.inventory.glm_image2_mla_prolog import KERNELS
+
+
+FULL_HEAD_COUNT = 20
+LOCAL_HEAD_COUNTS = (1, 2, 4, 5, 10, FULL_HEAD_COUNT)
+TP_CASES = ((1, 91, True, 64), (257, 0, False, 32))
 
 
 @pytest.mark.parametrize("reviewed", KERNELS, ids=lambda kernel: kernel.kernel_id.rsplit("/", 1)[1])
@@ -32,21 +39,30 @@ def test_arch22_routes_match_reviewed_contract(reviewed):
         dispatch(signature, HardwareSignature("Ascend950", 32), backend="ascendc")
 
 
+def _fake_inputs(torch, heads, prefix, rope_cols):
+    bf16 = torch.bfloat16
+    shapes = ((1, 2048), (1344, 2048), (heads * 256, 768), (heads * 448, 512),
+              (768,), (512,), (1, rope_cols), (1, rope_cols),
+              (prefix, heads, 256), (prefix, heads, 256))
+    return tuple(torch.empty(shape, dtype=torch.float32 if i in (6, 7) else bf16)
+                 for i, shape in enumerate(shapes))
+
+
+@pytest.mark.parametrize("heads", LOCAL_HEAD_COUNTS)
 @pytest.mark.parametrize("raw,prefix,rope_cols", [(False, 0, 32), (True, 91, 64)])
-def test_fake_handles_prenorm_and_ar_decode(raw, prefix, rope_cols):
+def test_fake_handles_prenorm_and_ar_decode(raw, prefix, rope_cols, heads):
     import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
 
-    from flashinfer.aclnn._ops import ensure_registered
-
-    ensure_registered()
-    tensors, options = cpu_inputs(torch, tokens=1, prefix=prefix, raw=raw, rope_cols=rope_cols)
     call = flashinfer.attention.glm_image2_mla_prolog
-    with FakeTensorMode(allow_fallback_kernels=False) as mode:
-        inputs = tuple(mode.from_tensor(tensor) for tensor in tensors)
-        options = {name: mode.from_tensor(tensor) for name, tensor in options.items()}
+    with FakeTensorMode(allow_fallback_kernels=False):
+        inputs = _fake_inputs(torch, heads, prefix, rope_cols)
+        options = {}
+        if raw:
+            options = dict(residual=torch.empty_like(inputs[0]), gamma_input=torch.empty_like(inputs[0][0]))
         outputs = call(*inputs, backend="ascendc", **options)
-        assert [tuple(t.shape) for t in outputs] == [(1, 20, 256), (prefix + 1, 20, 256), (prefix + 1, 20, 256)]
+        cache_shape = (prefix + 1, heads, 256)
+        assert tuple(tuple(t.shape) for t in outputs) == ((1, heads, 256), cache_shape, cache_shape)
         assert all(t.dtype == torch.bfloat16 and t.is_contiguous() for t in outputs)
         returned = call(*inputs, backend="ascendc", out=outputs, **options)
         assert all(got is out for got, out in zip(returned, outputs))
@@ -55,6 +71,51 @@ def test_fake_handles_prenorm_and_ar_decode(raw, prefix, rope_cols):
         bad_sin = torch.empty((1, 64 if rope_cols == 32 else 32), dtype=torch.float32)
         with pytest.raises(ValueError, match="sin must have shape"):
             call(*inputs[:7], bad_sin, *inputs[8:], **options)
+
+
+@pytest.mark.parametrize("q_rows", [0, 255, 257, 3 * 256, 6 * 256, 21 * 256])
+def test_fake_rejects_invalid_tp_head_count(q_rows):
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode(allow_fallback_kernels=False):
+        inputs = list(_fake_inputs(torch, 4, 3, 32))
+        inputs[2] = torch.empty((q_rows, 768), dtype=torch.bfloat16)
+        with pytest.raises(ValueError, match="weight_q_b|head"):
+            flashinfer.attention.glm_image2_mla_prolog(*inputs, backend="ascendc")
+
+
+@pytest.mark.parametrize("index,shape,argument", [
+    (3, (5 * 448, 512), "weight_kv_b"),
+    (3, (4 * 448 - 1, 512), "weight_kv_b"),
+    (8, (3, 5, 256), "prefix_k"),
+    (8, (0, 5, 256), "prefix_k"),
+    (9, (3, 5, 256), "prefix_v"),
+    (9, (2, 4, 256), "prefix_v"),
+])
+def test_fake_rejects_mismatched_tp_input_shape(index, shape, argument):
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode(allow_fallback_kernels=False):
+        inputs = list(_fake_inputs(torch, 4, shape[0] if index == 8 else 3, 32))
+        inputs[index] = torch.empty(shape, dtype=torch.bfloat16)
+        with pytest.raises(ValueError, match=argument):
+            flashinfer.attention.glm_image2_mla_prolog(*inputs, backend="ascendc")
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["q", "k", "v"])
+def test_fake_rejects_mismatched_tp_output_shape(index):
+    import torch
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    call = flashinfer.attention.glm_image2_mla_prolog
+    with FakeTensorMode(allow_fallback_kernels=False):
+        inputs = _fake_inputs(torch, 4, 3, 32)
+        out = list(call(*inputs, backend="ascendc"))
+        out[index] = torch.empty((out[index].size(0), 5, 256), dtype=torch.bfloat16)
+        with pytest.raises(ValueError, match="out shape"):
+            call(*inputs, out=out, backend="ascendc")
 
 
 def test_reference_uses_even_rope_columns_and_exact_prefix():
@@ -120,3 +181,73 @@ def test_latent_rmsnorm_matches_native_at_bf16_midpoint(npu_runtime, aot_runtime
     packed, _, normalized = run(hidden, weight, gamma_q, gamma_kv)
     reference, _ = torch_npu.npu_rms_norm(packed[:, 768:1280].contiguous(), gamma_kv, epsilon=1e-6)
     torch.testing.assert_close(normalized.cpu().view(torch.int16), reference.cpu().view(torch.int16))
+
+
+def exercise_tp_ranks(torch, torch_npu, rank_devices, *, tokens, prefix, raw, rope_cols):
+    """Validate TP ranks against a CPU golden and count differences from the unsharded call."""
+    call = flashinfer.attention.glm_image2_mla_prolog
+    inputs, options = cpu_inputs(torch, tokens=tokens, prefix=prefix, raw=raw, rope_cols=rope_cols)
+    expected = golden(*inputs, **options)
+
+    def run_rank(arguments, device, *, preallocate):
+        torch.npu.set_device(device)
+
+        def to_nd(tensor):
+            return torch_npu.npu_format_cast(tensor.contiguous().to(f"npu:{device}"), 2)
+
+        heads = arguments[8].shape[1]
+        cache_shape = (prefix + tokens, heads, 256)
+        shapes = ((tokens, heads, 256), cache_shape, cache_shape)
+        buffers = None
+        if preallocate:
+            buffers = tuple(to_nd(torch.full(shape, float("nan"), dtype=torch.bfloat16)) for shape in shapes)
+        with torch.inference_mode():
+            outputs = call(*(to_nd(t) for t in arguments), out=buffers, backend="ascendc",
+                           **{name: to_nd(value) for name, value in options.items()})
+        if buffers is not None:
+            assert all(actual is buffer for actual, buffer in zip(outputs, buffers))
+        assert tuple(tuple(t.shape) for t in outputs) == shapes
+        assert all(t.dtype == torch.bfloat16 and t.is_contiguous() for t in outputs)
+        host_outputs = tuple(output.cpu() for output in outputs)
+        verify_effect(torch, call, arguments, options, host_outputs)
+        return host_outputs
+
+    heads = FULL_HEAD_COUNT // len(rank_devices)
+    full = run_rank(inputs, rank_devices[0], preallocate=False)
+    soc = current_hardware().soc_model
+    reviewed = next(kernel for kernel in KERNELS if soc in kernel.capability.soc_models)
+    runner = get_global_registry().get(reviewed.kernel_id).runner.resolve()
+    assert runner.kv_epilogue is not None, "TP head checks require the fused KV-B companion AOT"
+
+    ranks = []
+    q_weights = inputs[2].reshape(FULL_HEAD_COUNT, 256, 768)
+    kv_weights = inputs[3].reshape(FULL_HEAD_COUNT, 448, 512)
+    for rank, device in enumerate(rank_devices):
+        shard = slice(rank * heads, (rank + 1) * heads)
+        arguments = (
+            *inputs[:2],
+            q_weights[shard].reshape(heads * 256, 768),
+            kv_weights[shard].reshape(heads * 448, 512),
+            *inputs[4:8],
+            inputs[8][:, shard].contiguous(),
+            inputs[9][:, shard].contiguous(),
+        )
+        ranks.append(run_rank(arguments, device, preallocate=raw))
+
+    concatenated = tuple(torch.cat(shards, dim=1) for shards in zip(*ranks))
+    bitwise_differences = []
+    for output, unsharded, reference, (atol, rtol) in zip(concatenated, full, expected, TOLERANCES):
+        torch.testing.assert_close(output, unsharded, atol=atol, rtol=rtol)
+        torch.testing.assert_close(output, reference, atol=atol, rtol=rtol)
+        bitwise_differences.append(torch.count_nonzero(output.view(torch.int16) != unsharded.view(torch.int16)).item())
+    return tuple(bitwise_differences)
+
+
+@pytest.mark.real_compile
+@pytest.mark.requires_soc("Ascend910B", "Ascend910C")
+@pytest.mark.parametrize("heads", LOCAL_HEAD_COUNTS)
+@pytest.mark.parametrize("tokens,prefix,raw,rope_cols", TP_CASES, ids=["decode", "prefill"])
+def test_tp_head_shards_match_full_and_cpu_reference(npu_runtime, aot_runtime, heads, tokens, prefix, raw, rope_cols):
+    torch, torch_npu = npu_runtime
+    rank_devices = (torch.npu.current_device(),) * (FULL_HEAD_COUNT // heads)
+    exercise_tp_ranks(torch, torch_npu, rank_devices, tokens=tokens, prefix=prefix, raw=raw, rope_cols=rope_cols)

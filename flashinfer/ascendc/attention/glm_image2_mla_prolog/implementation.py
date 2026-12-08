@@ -62,7 +62,7 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
         ),
         dimensions=(ShapeConstraint("T", 1, MAX_TOKENS),
                     ShapeConstraint("K", 512, 2048, 256),
-                    ShapeConstraint("N", 1344, 8960, 64)),
+                    ShapeConstraint("N", 256, 8960, 64)),
     ),
     admission=_admit,
     runner_factory=make_runner,

@@ -18,9 +18,15 @@ bool IsDenseMatrix(const gert::StorageShape* tensor)
 
 bool IsProjectionShape(int64_t width, int64_t inner)
 {
-    return (width == 1344 && inner == 2048) ||
-           (width == kFiGlmQbWidth && inner == kFiGlmQbInner) ||
-           (width == 8960 && inner == 512);
+    if (inner == 2048) {
+        return width == 1344;
+    }
+    if (inner != kFiGlmQbInner && inner != 512) {
+        return false;
+    }
+    const auto headWidth = inner == kFiGlmQbInner ? kFiGlmQHeadWidth : kFiGlmKvHeadWidth;
+    const auto heads = width / headWidth;
+    return width > 0 && width % headWidth == 0 && heads > 0 && kFiGlmFullHeads % heads == 0;
 }
 
 ge::graphStatus InferShape(gert::InferShapeContext* context)
@@ -75,13 +81,15 @@ ge::graphStatus FiGlmImage2MlaPrologProjectTiling(gert::TilingContext* context)
     auto* tiling = context->GetTilingData<FiGlmImage2MlaPrologProjectTilingData>();
     auto* workspace = context->GetWorkspaceSizes(1);
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
-    const bool largeQb = width == kFiGlmQbWidth && inner == kFiGlmQbInner &&
-                         tokens >= kFiGlmQbLargeMinTokens;
+    const auto cores = platform.GetCoreNumAic();
+    const auto wideTiles = ((tokens + kFiGlmQbLargeTileM - 1) / kFiGlmQbLargeTileM) *
+                           ((width + kFiGlmQbLargeTileN - 1) / kFiGlmQbLargeTileN);
+    const bool largeQb = inner == kFiGlmQbInner && tokens >= kFiGlmQbLargeMinTokens && wideTiles >= cores;
     const auto tileM = largeQb ? kFiGlmQbLargeTileM : kFiGlmProjectTileM;
     const auto tileN = largeQb ? kFiGlmQbLargeTileN : kFiGlmProjectTileN;
     const auto tileCount = static_cast<uint32_t>(
         ((tokens + tileM - 1) / tileM) * ((width + tileN - 1) / tileN));
-    const auto blockDim = std::min(platform.GetCoreNumAic(), tileCount);
+    const auto blockDim = std::min(cores, tileCount);
     if (!tiling || !workspace || blockDim == 0) {
         return ge::GRAPH_FAILED;
     }
