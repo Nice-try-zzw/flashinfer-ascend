@@ -219,7 +219,13 @@ attributes = (AttributeParameter("layout_query", "string", "BSND"),
 recipe = replace(recipe, recipe_id="string_probe", kernel_id="test/string_probe",
                  package_op_type="FiStringProbe", host_entry="aclnnFiStringProbe", attributes=attributes)
 api = ctypes.CDLL(sys.argv[1])
-run = _native.prepare(SimpleNamespace(api=api), recipe)
+from csrc.cmake.operator.aclnn_adapter import torch_call
+from flashinfer.aclnn.build import build_package_call
+source = Path(sys.argv[1]).with_name("fi_aclnn_submit.cpp")
+source.write_text(torch_call(recipe.to_dict()))
+submit = source.with_suffix(".so")
+build_package_call(source, submit, Path.cwd())
+run = _native.prepare(SimpleNamespace(api=api, call_path=submit), recipe)
 tensors = tuple(torch.empty((16, 16), device="npu", dtype=torch.bfloat16) for _ in range(3))
 for _ in range(3):
     run(tensors, recipe.validate_attributes())
@@ -273,84 +279,38 @@ from flashinfer.runtime.runner import run_selected
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_existing_85_and_reviewed_arch22_capabilities_match_exactly():
-    baseline = json.loads((ROOT / 'tests/framework/data/production_capabilities.json').read_text())
+def test_reviewed_capabilities_match_exactly():
+    from tests.production_inventory import REVIEWED_CAPABILITIES
+
     actual = {d.kernel_id: d.capability.to_dict() for d in get_global_registry().descriptors()}
-    # Keep the original 85-entry fixture frozen. Reviewed additions and SoC
-    # changes are explicit below, never copied from implementation discovery.
-    expected = dict(baseline)
-    expected["ascendc/t4/flash_attention/catlass/op_package/Ascend910B"] = dict(
-        baseline["ascendc/t4/flash_attention/catlass/op_package/Ascend950"],
-        soc_models=["Ascend910B"],
-    )
-    expected["ascendc/attention/sparse_flash_attention/native/Ascend910B"] = CapabilitySpec(
-        op="attention.sparse_flash_attention",
-        soc_models=("Ascend910B",),
-        dtypes=("float16", "bfloat16", "int32", "float32", "none"),
-        cases=tuple(CapabilityCase(
-            name="arch22_mla_lse" if lse else "arch22_mla_no_lse",
-            compute_dtypes=("float16", "bfloat16"),
-            accumulator_dtypes=("float32",), attention_variants=("mla",),
-            kv_cache_types=("dense", "ragged", "paged"), causal_values=(False, True),
-            sparse_formats=("block_sparse",),
-            auxiliary_outputs=("softmax_max", "softmax_sum") if lse else (),
-        ) for lse in (False, True)),
-    ).to_dict()
-    expected["ascendc/attention/mla_epilogue/native/Ascend910C"] = CapabilitySpec(
-        op="attention.mla_epilogue",
-        soc_models=("Ascend910C",),
-        dtypes=("bfloat16", "float32"),
-        cases=(CapabilityCase(
-            name="a3_mla_epilogue",
-            compute_dtypes=("bfloat16",),
-            accumulator_dtypes=("float32",),
-            attention_variants=("mla",),
-        ),),
-    ).to_dict()
-    # Only these reviewed general-purpose backends extend their SoC lists.
-    # The frozen fixture remains unchanged; every other capability field is exact.
-    for kernel_id in (
-        'cann/cascade/merge_state_attention_update_v1',
-        'cann/decode/cudnn_batch_decode_fia_v1',
-        'cann/fused_moe/cutlass_fused_moe_gmm_v1',
-        'cann/gemm/bmm_bf16_v1',
-        'cann/gemm/mm_bf16_v1',
-        'cann/gemm/segment_gemm_v1',
-        'cann/norm/fused_add_rmsnorm_aclnn_v1',
-        'cann/norm/gemma_rmsnorm_aclnn_v1',
-        'cann/norm/layernorm_aclnn_v1',
-        'cann/norm/rmsnorm_aclnn_v1',
-        'cann/rope/apply_rope_cos_sin_cache_aclnn_v1',
-        'cann/rope/apply_rope_cos_sin_cache_out_v1',
-        'cann/rope/apply_rope_inplace_v1',
-        'cann/rope/apply_rope_pos_ids_inplace_v1',
-        'cann/rope/apply_rope_pos_ids_v1',
-        'cann/rope/apply_rope_v1',
-        'triton/norm/gemma_fused_add_rmsnorm_v1',
-    ):
-        expected[kernel_id] = dict(baseline[kernel_id],
-                                   soc_models=["Ascend910B", "Ascend910C", "Ascend950"])
-    for kernel_id in (
-        "ascendc/t4/flash_attention/catlass/op_package/Ascend910B",
-        "ascendc/gemm/grouped_matmul_swiglu_quant/native/op_package/Ascend910B",
-        "ascendc/attention/sparse_flash_attention/native/Ascend910B",
-    ):
-        expected[kernel_id.rsplit("/", 1)[0] + "/Ascend910C"] = dict(
-            expected[kernel_id], soc_models=["Ascend910C"])
-    assert actual == expected
+    assert actual == REVIEWED_CAPABILITIES
 
 
 def test_all_existing_implementations_have_one_authority_and_a_bound_runner():
+    from tests.production_inventory import PRODUCTION, REVIEWED_CAPABILITIES, REVIEWED_EXPERIMENTAL
+
     declarations = discover_implementations(ROOT)
     production = [d for _, _, d in declarations if d.scope == 'global']
     registry = get_global_registry()
     assert {d.kernel_id for d in production} == {d.kernel_id for d in registry.descriptors()}
-    assert len(production) == 91
-    assert len(discover(ROOT)) == 49
-    assert len([d for _, _, d in declarations if d.scope == 'experimental']) == 1
+    assert sorted(d.kernel_id for d in production) == sorted(REVIEWED_CAPABILITIES)
+    native = [
+        (d.kernel_id, d.op, d.native.name, d.native.build.implementation, d.native.target_soc)
+        for d in production if d.backend == Backend.ASCENDC
+    ]
+    assert sorted(native) == sorted(PRODUCTION)
+    expected_ops = {cap["op"] for cap in REVIEWED_CAPABILITIES.values()}
+    expected_ops.update(cap["op"] for _, cap in REVIEWED_EXPERIMENTAL.values())
+    assert sorted(o.op for _, o in discover(ROOT)) == sorted(expected_ops)
+    experimental = [d for _, _, d in declarations if d.scope == "experimental"]
+    assert sorted(d.kernel_id for d in experimental) == sorted(REVIEWED_EXPERIMENTAL)
     for directory, _, declaration in declarations:
         assert directory.parent.parent.name == declaration.backend.value
-        assert callable(declaration.bind().runner)
+        descriptor = declaration.bind()
+        assert callable(descriptor.runner)
+        if declaration.scope == "experimental":
+            expected = REVIEWED_EXPERIMENTAL[descriptor.kernel_id]
+            assert (descriptor.backend.value, descriptor.capability.to_dict()) == expected
     assert {r['op'] for r in implementation_entries()} == {o.op for _, o in discover(ROOT)}
     generate(check=True)
 
@@ -531,6 +491,7 @@ def project(tmp_path):
     (root / "csrc/recipes").mkdir()
     shutil.copyfile(ROOT / "csrc/CMakeLists.txt", root / "csrc/CMakeLists.txt")
     shutil.copytree(ROOT / "csrc/cmake", root / "csrc/cmake")
+    shutil.copytree(ROOT / "csrc/aclnn_torch_adapter", root / "csrc/aclnn_torch_adapter")
     return root, paths
 
 
@@ -689,22 +650,15 @@ def test_public_integration_points_have_no_operator_specific_glue():
         assert NAME not in (ROOT / "flashinfer" / name).read_text(), name
 
 
-def test_extra_build_contract_is_opt_in_and_roundtrips_without_changing_legacy_records():
-    from tests.support.legacy_ascendc import ROOT as LEGACY_ROOT, load_build_recipes
-
-    raw = json.loads((LEGACY_ROOT / "csrc/recipes/matmul_probe.json").read_text())
-    for declaration, original in zip(
-        load_build_recipes(LEGACY_ROOT / "csrc/recipes/matmul_probe.json"), raw
-    ):
-        assert json.loads(json.dumps(declaration.to_dict())) == original
-        with pytest.raises(SchemaError, match="hashed extra"):
-            replace(declaration, cmake_entry="untracked.cmake")
+def test_extra_build_contract_binds_its_cmake_inputs():
     current = BuildRecipe.from_dict(
         json.loads((recipe_root(ROOT) / (NAME + ".json")).read_text())[0]
     )
     assert BuildRecipe.from_dict(current.to_dict()) == current
     assert current.cmake_entry.endswith("/CMakeLists.txt")
     assert current.extra_build_files
+    with pytest.raises(SchemaError, match="hashed extra"):
+        replace(current, cmake_entry="untracked.cmake")
 
 
 def test_api_and_torch_schemas_derive_from_the_same_author_declaration():
@@ -771,6 +725,7 @@ def test_import_and_source_generation_work_without_torch_or_sdk():
 import sys
 sys.modules['torch'] = None
 sys.modules['torch_npu'] = None
+sys.modules['catlass'] = None
 import flashinfer
 from flashinfer.operators.authoring import generate
 assert callable(flashinfer.grouped_matmul_swiglu_quant)

@@ -17,6 +17,9 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+catlass-dsl = ["ascend-catlass-dsl==2.2.1"]
+
 [tool.setuptools]
 license-files = ["LICENSE", "LICENSES/*.txt", "THIRD_PARTY_NOTICES.md"]
 
@@ -31,4 +34,5 @@ testpaths = ["tests"]
 markers = [
   "real_compile: invokes a real compiler or builds/loads real compiled artifacts on disk (including JIT compilation on cache misses)",
   "requires_soc(*models): device execution validated only for the listed canonical SoC targets",
+  "operator_aot: prepare local operator packages before a fixture requests aot_runtime indirectly",
 ]

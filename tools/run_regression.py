@@ -31,10 +31,11 @@ def junit_counts(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=SCOPES, default="quick")
-    parser.add_argument("--soc", choices=("auto", "all", "Ascend910B", "Ascend910C", "Ascend950"),
-                        default="auto", help="Hardware scope; incompatible-chip tests are deselected, not counted as pass")
+    parser.add_argument("--soc", default="auto", metavar="auto|all|A2|A3|A5|SOC",
+                        help="Hardware scope passed to pytest. A2/A3/A5 and device model names are accepted.")
     parser.add_argument("--log-dir", type=Path,
                         help="New directory for this run; an existing directory is rejected")
+    parser.add_argument("-k", metavar="EXPRESSION", help="Select pytest names, including operator kernel IDs")
     parser.add_argument("paths", nargs="*", default=["tests"], help="Optional changed-area test paths")
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
@@ -42,25 +43,20 @@ def main(argv=None):
     logs.mkdir(parents=True, exist_ok=False)
     command = [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", *args.paths,
                "--soc=" + args.soc, "--junitxml=" + str(logs / "results.xml")]
+    if args.k:
+        command.extend(["-k", args.k])
     if SCOPES[args.profile]:
         command.extend(["-m", SCOPES[args.profile]])
     (logs / "command.json").write_text(json.dumps({"profile": args.profile, "soc": args.soc, "command": command,
                                                   "cwd": str(root)}, indent=2) + "\n")
-    environment = dict(os.environ)
-    if "FLASHINFER_TEST_NPU_DEVICE" in environment:
-        bootstrap = root / "tests/npu_device_bootstrap"
-        environment["PYTHONPATH"] = str(bootstrap) + (
-            os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
-        (logs / "device.json").write_text(json.dumps({
-            "npu_device": environment["FLASHINFER_TEST_NPU_DEVICE"],
-            "bootstrap": str(bootstrap),
-        }, indent=2) + "\n")
+    if device := os.environ.get("FLASHINFER_TEST_NPU_DEVICE"):
+        (logs / "device.json").write_text(json.dumps({"npu_device": device}, indent=2) + "\n")
     print("profile=" + args.profile + "; log=" + str(logs / "pytest.log"), flush=True)
     if args.profile == "quick":
         print("Scope: real_compile is deselected; this run does not establish compiler or full coverage.", flush=True)
     started = time.monotonic()
     with (logs / "pytest.log").open("w") as output:
-        result = subprocess.run(command, cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT)
+        result = subprocess.run(command, cwd=root, stdout=output, stderr=subprocess.STDOUT)
     (logs / "pytest.exit").write_text(str(result.returncode) + "\n")
     summary = {"profile": args.profile, "soc": args.soc, "pytest_returncode": result.returncode,
                "elapsed_seconds": round(time.monotonic() - started, 3)}

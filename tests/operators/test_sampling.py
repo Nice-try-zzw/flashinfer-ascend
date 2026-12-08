@@ -2,18 +2,10 @@
 
 
 import pytest
+from tests.conftest import cann_a5_device as npu
 import torch
 import flashinfer.sampling as sampling
 from flashinfer._sampling import OP_NAMES
-
-@pytest.fixture
-def npu(monkeypatch):
-    pytest.importorskip("torch_npu")
-    if not torch.npu.is_available() or "950" not in torch.npu.get_device_name(torch.npu.current_device()):
-        pytest.skip("requires verified Ascend950")
-    monkeypatch.setenv("FLASHINFER_NPU_BACKEND", "cann")
-    return torch.device("npu", torch.npu.current_device())
-
 
 @pytest.mark.requires_soc("Ascend950")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

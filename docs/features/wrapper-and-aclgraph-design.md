@@ -14,8 +14,7 @@
 2. 为可控制的后端实现准备结果复用，减少重复执行中的原生准备工作。
 3. 将满足捕获约束的执行路径接入 NPU 图模式；调用方拥有图和模型捕获区域。
 
-当前源码全局目录有 90 个 Descriptor、48 个逻辑 op；9 条生产 Ascend C 实现均为 `NOT_CAPTURABLE`。
-其中 89 条声明 `NOT_CAPTURABLE`，仅 `cann/attention/single_decode_fia_v1` 声明 `NEEDS_PARAM_UPDATE`，没有 `CAPTURE_SAFE` 实现。
+按实现查看图能力可运行 `python -m flashinfer list-kernels --all`。目前只有 `cann/attention/single_decode_fia_v1` 声明 `NEEDS_PARAM_UPDATE`，其余默认实现均声明 `NOT_CAPTURABLE`。
 这些数字按完整源码发现统计；分芯片 wheel 的目录会裁剪，不能把目录条数视为当前设备可运行条数。
 上游公共 API 基线由 `tools/metadata/api_parity.json` 与 `attention_api_parity.json` 固定为 `2895577720741ddfedff118202c89584996b8875`。
 
@@ -119,7 +118,7 @@ csrc/
 | 实现类型 | 普通调用 | 原生计划复用 | NPU 图模式 |
 | --- | --- | --- | --- |
 | CANN 直接路由 | 按现有能力 | 仅能复用外部暴露的状态及框架准备结果 | 按具体接口证据；不能整类拒绝或放行 |
-| 自带 Ascend C 现有 op-package | 已有有限验证，按算子/SoC 区分 | 当前未完成 | 当前 9 条均为 `NOT_CAPTURABLE` |
+| 自带 Ascend C 现有 op-package | 已有有限验证，按算子/SoC 区分 | 当前未完成 | 当前均为 `NOT_CAPTURABLE` |
 | 自带 Ascend C prepared 候选 | 拟新增 | 拟支持 | 完成真实验证后再登记 |
 | Triton 实现 | 按既有入口 | 可准备编译模块、配置和辅助资源 | 需独立验证启动路径、同步与资源约束 |
 
@@ -207,13 +206,14 @@ wrapper 调 `prepare` 后，`run` 绑定当前 Tensor，在合法 stream 上提�
 该路径不逐次走旧 `GetWorkspaceSize` 调用链，也不重新生成已经冻结的 tiling。
 不得把现有 `aclOpExecutor*` 直接缓存为这个 handle；其复用规则未验证。
 
-旧桥的同步与临时资源释放成套保留。新桥单独实现异步调用的资源租约、完成事件和异常清理；
-不能只把旧 `RunOpApi(..., true)` 改成异步而立即释放描述符、workspace 或镜像。
-现有桥显式使用 `RunOpApi(..., true)`，参见 [ACLNN 桥](../../csrc/aclnn_torch_adapter/adapter.cpp)；
-新桥必须单独验证捕获内启动以及捕获外事件管理，不沿用旧桥可入图的假设。
+现有 [ACLNN eager 桥](../../csrc/aclnn_torch_adapter/adapter.cpp) 在调用线程查询 workspace，
+通过 TorchNPU 在当前流提交 ACLNN 启动。队列回调持有描述符和参数，分配器记录 Tensor 与 workspace 的使用流。
+prepared 桥还需单独验证捕获内启动、捕获外事件管理及镜像的生命周期。
 编译、反序列化、SDK 初始化和 binary 装载在预热完成前结束；捕获期间不做冷加载。
 
 ## 7. CANN 与 Triton 接入
+
+eager 下 Triton 默认使用 TorchNPU 队列和调用方的当前流。显式设置 `TRITON_ENABLE_TASKQUEUE=0` 会选择独立缓存的直接启动器。此时仓库先排空当前流待下发的 Host 任务以保序，本机 triton-ascend 3.6 的直接启动器还会等待设备流完成。
 
 | 后端路径 | 适配策略 | 不得外推的结论 |
 | --- | --- | --- |

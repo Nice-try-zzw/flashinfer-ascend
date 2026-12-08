@@ -67,6 +67,7 @@ from flashinfer.jit import (
 )
 from flashinfer.jit.build import _build_record
 from flashinfer.operators.implementation import implementations
+from tests.production_inventory import PRODUCTION, native_kernel_ids
 from flashinfer.runtime import (
     Backend,
     CapabilitySpec,
@@ -83,16 +84,20 @@ def test_native_declarations_close_the_selected_architecture_and_platform_tiler(
     for declaration in implementations(backend="ascendc"):
         prepared = declaration.prepare_outputs(ROOT)
         recipe = prepared["recipe"]
-        architecture = {
-            "Ascend910B": "arch22",
-            "Ascend910C": "arch22",
-            "Ascend950": "arch35",
-        }[recipe.target_soc]
-        assert any(architecture in Path(ref.locator).parts for ref in recipe.headers)
-        if declaration.operator.name == "grouped_matmul_swiglu_quant":
-            assert any("/op_host/arch22/" in ref.locator for ref in recipe.headers)
-        if declaration.operator.name == "single_prefill_catlass":
-            assert any("/op_host/" + architecture + "/" in ref.locator for ref in recipe.headers)
+        if recipe.task_type == "aicpu":
+            assert recipe.device_parameter_order == () and recipe.tiling_host_entry is None
+            assert recipe.workspace_host_entry == recipe.host_entry + "GetWorkspaceSize"
+        else:
+            architecture = {
+                "Ascend910B": "arch22",
+                "Ascend910C": "arch22",
+                "Ascend950": "arch35",
+            }[recipe.target_soc]
+            assert any(architecture in Path(ref.locator).parts for ref in recipe.headers)
+            if declaration.operator.name == "grouped_matmul_swiglu_quant":
+                assert any("/op_host/arch22/" in ref.locator for ref in recipe.headers)
+            if declaration.operator.name == "single_prefill_catlass":
+                assert any("/op_host/" + architecture + "/" in ref.locator for ref in recipe.headers)
         # Resolving checks every new path/hash and the complete framework build input set.
         resolve_build_recipe(
             recipe,
@@ -106,14 +111,24 @@ def test_native_declarations_close_the_selected_architecture_and_platform_tiler(
         )
 
 
+# The independent inventory determines which physical targets must be tested.
+ARCH22_A2 = {(op, implementation) for _, op, _, implementation, soc in PRODUCTION if soc == "Ascend910B"}
+ARCH22_SHARED = sorted((op, implementation) for _, op, _, implementation, soc in PRODUCTION
+                       if soc == "Ascend910C" and (op, implementation) in ARCH22_A2)
+ARCH22_NATIVE_IDS = sorted(key for key, op, _, implementation, soc in PRODUCTION
+                           if soc == "Ascend910C" and implementation == "native"
+                           and (op, implementation) in ARCH22_A2)
+
+
+def _arch22_device_sources():
+    native = {declaration.kernel_id: declaration.native for declaration in implementations(backend="ascendc")}
+    return sorted({(Path(native[key].source_dir) / native[key].build.device).relative_to("csrc/kernels").as_posix()
+                   for key in ARCH22_NATIVE_IDS})
+
+
 @pytest.mark.parametrize(
     "entry,wrong_core,required",
-    [
-        (
-            "gemm/grouped_matmul_swiglu_quant/op_kernel/grouped_matmul_swiglu_quant.cpp",
-            310,
-            "arch22",
-        ),
+    [(entry, 310, "arch22") for entry in _arch22_device_sources()] + [
         ("gemm/matmul/op_kernel/native.cpp", 220, "arch35"),
         ("gemm/matmul_bias_silu/op_kernel/native.cpp", 220, "arch35"),
         ("attention/flash_attention/op_kernel/catlass.cpp", 200, "arch22 or arch35"),
@@ -264,6 +279,7 @@ def test_current_csrc_native_probe_builds_and_executes_on_available_device(tmp_p
     if adapter is None:
         adapter = tmp_path / "adapter"
         build_adapter(adapter)
+    from tests.support.multiarch_case import probe_environment
     result = subprocess.run(
         [
             sys.executable,
@@ -274,6 +290,7 @@ def test_current_csrc_native_probe_builds_and_executes_on_available_device(tmp_p
             str(package.parent),
             str(adapter),
         ],
+        env=probe_environment(package.parent, descriptor, spec),
         capture_output=True,
         text=True,
         timeout=180,
@@ -326,11 +343,10 @@ from flashinfer.jit.op_package import package_target
 from flashinfer.runtime import DispatchError, HardwareSignature, dispatch
 
 
-@pytest.mark.parametrize("name", ["single_prefill_catlass", "grouped_matmul_swiglu_quant",
-                                 "sparse_flash_attention"])
-def test_arch22_variants_share_sources_and_runner_but_not_frozen_identity(name):
+@pytest.mark.parametrize("op,implementation", ARCH22_SHARED)
+def test_arch22_variants_share_sources_and_runner_but_not_frozen_identity(op, implementation):
     variants = {d.native.target_soc: d for d in implementations(backend="ascendc")
-                if d.operator.name == name}
+                if d.op == op and d.native.build.implementation == implementation}
     b, c = (variants[soc] for soc in ("Ascend910B", "Ascend910C"))
     assert b.runner_factory is c.runner_factory
     assert b.native.source_dir == c.native.source_dir
@@ -348,11 +364,9 @@ def test_arch22_variants_share_sources_and_runner_but_not_frozen_identity(name):
 
 
 def test_shared_wheel_inventory_is_exactly_both_physical_targets():
-    expected = {d.kernel_id for d in implementations(backend="ascendc")
-                if d.native.target_soc in ("Ascend910B", "Ascend910C")}
-    assert set(production_kernel_ids("Ascend910B")) == expected
-    assert set(production_kernel_ids("Ascend910C")) == expected
-    assert len(expected) == 7
+    expected = sorted(native_kernel_ids("Ascend910B", "Ascend910C"))
+    assert sorted(production_kernel_ids("Ascend910B")) == expected
+    assert sorted(production_kernel_ids("Ascend910C")) == expected
 
 
 @pytest.mark.parametrize("alias", ["Ascend910C", "Ascend910_9362", "Ascend910_9391", "Ascend910_9392"])
@@ -382,14 +396,12 @@ def test_shared_public_semantics_route_to_only_the_physical_soc(name, soc):
 
 
 @pytest.mark.real_compile
-@pytest.mark.parametrize("name", ["grouped_matmul_swiglu_quant", "sparse_flash_attention"])
-def test_a3_shared_arch22_native_package_cross_compile(name, tmp_path):
+@pytest.mark.parametrize("kernel_id", ARCH22_NATIVE_IDS)
+def test_a3_shared_arch22_native_package_cross_compile(kernel_id, tmp_path):
     from flashinfer.aot.build import build_production_packages
     from flashinfer.jit.cache import verify_build_directory
     from flashinfer.jit.op_package import verify_op_package
 
-    kernel_id = next(d.kernel_id for d in implementations(backend="ascendc")
-                     if d.operator.name == name and d.native.target_soc == "Ascend910C")
     release, = build_production_packages(kernel_ids=(kernel_id,), output_dir=tmp_path / "release",
         cache_dir=os.environ.get("FLASHINFER_AOT_CACHE_DIR", tmp_path / "cache"))
     _, recipe, spec = load_contract(kernel_id)
@@ -410,6 +422,9 @@ def test_target_mapping_is_part_of_the_frozen_driver_identity(tmp_path, monkeypa
     target_mapping = package / 'runtime/targets.py'
     driver.parent.mkdir(parents=True)
     target_mapping.parent.mkdir(parents=True)
+    (package / 'aclnn').mkdir()
+    host_build = package / 'aclnn/build.py'
+    host_build.write_text('# typed Torch package compiler\n')
     driver.write_text('# compiler driver\n')
     driver.with_name('op_package.py').write_text('# package target consumer\n')
     target_mapping.write_text('SOC_TARGETS = {"Ascend910C": "ascend910_93"}\n')
@@ -417,3 +432,6 @@ def test_target_mapping_is_part_of_the_frozen_driver_identity(tmp_path, monkeypa
     before = ascendc._driver_identity()
     target_mapping.write_text('SOC_TARGETS = {"Ascend910C": "changed_compute_unit"}\n')
     assert ascendc._driver_identity() != before
+    after_mapping = ascendc._driver_identity()
+    host_build.write_text('# changed typed Torch package compiler\n')
+    assert ascendc._driver_identity() != after_mapping

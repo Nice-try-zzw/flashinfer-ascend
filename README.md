@@ -17,7 +17,7 @@
 
 ## 算子支持
 
-| 算子族 | 当前实现范围 | 接口与约束 |
+| 算子族 | 实现示例 | 接口与约束 |
 | --- | --- | --- |
 | Attention | Prefill/Decode、Paged/Ragged KV、CATLASS dense prefill、受限 MLA 场景的 Sparse Flash Attention | [Attention](docs/operators/attention.md) |
 | GEMM | FP16/BF16/FP32 MM/BMM、FP8 BMM/分组 GEMM、分段 GEMM、Matmul、MatmulBiasSiLU、GMM + SwiGLU + 量化 | [GEMM](docs/operators/gemm.md) |
@@ -27,23 +27,23 @@
 | Sampling | Top-K、Top-P、Min-P、联合采样及链式投机采样 | [Sampling](docs/operators/tensor-ops.md) |
 | KV cache / 状态合并 | Paged KV append、单状态与多状态合并 | [KV 与状态操作](docs/operators/tensor-ops.md) |
 
-各接口具有独立的 dtype、shape、布局和 SoC 约束，完整组合见 [逐算子支持矩阵](docs/backends/overview.md)。Mixed BatchAttention 的默认 NPU provider、完整 MLA/块稀疏 Attention、上游量化转换及通信模块尚未接入；NPU 上的 PDL 参数按兼容契约关闭。
+各接口具有独立的 dtype、shape、布局和 SoC 约束，典型组合与对应测试见 [逐算子支持矩阵](docs/backends/overview.md)。Mixed BatchAttention 的默认 NPU provider、完整 MLA/块稀疏 Attention、上游量化转换及通信模块尚未接入；NPU 上的 PDL 参数按兼容契约关闭。
 
 ## 后端与硬件
 
-| backend | 全局实现数 | 实现来源 | 构建方式 |
-| --- | ---: | --- | --- |
-| `cann` | 41 | 已安装的 Torch/TorchNPU/CANN API 或组合 | 本框架无设备编译步骤 |
-| `ascendc` | 9 | 本仓 Ascend C 原生实现，v2 ACLNN op-package | AOT；部分实现允许受控缺包 JIT |
-| `triton` | 2 | Matmul、Gemma fused Add RMSNorm 的 Triton kernel | JIT |
-| `reference` | 38 | 显式参考实现 | 随 Python 包提供 |
+| backend | 实现来源 | 构建方式 |
+| --- | --- | --- |
+| `cann` | 已安装的 Torch/TorchNPU/CANN API 或组合 | 本框架无设备编译步骤 |
+| `ascendc` | 本仓 Ascend C 原生实现，v2 ACLNN op-package | AOT；部分实现允许受控缺包 JIT |
+| `triton` | Matmul、Gemma fused Add RMSNorm 的 Triton kernel | JIT |
+| `reference` | 显式参考实现 | 随 Python 包提供 |
 
-统计范围为源码默认注册表：48 个逻辑 op、90 个具体实现；实验实现单独登记。二进制 wheel 的原生注册项与随包目标一致。实现声明限定可接收的设备与输入组合，数值测试覆盖范围单独记录。
+运行 `python -m flashinfer list-kernels --all` 可逐项查看当前环境的逻辑算子、实现 ID、后端、声明 SoC 和图能力，末行汇总各后端数量。源码显示默认注册表，wheel 中的原生行对应随包目标。设备数值覆盖以对应测试结果为准。
 
-| 产品系列 | 物理 SoC | 源码架构 | wheel 包名 | 原生 AOT 算子 |
+| 产品系列 | 物理 SoC | 源码架构 | wheel 包名 | 原生 AOT 算子示例 |
 | --- | --- | --- | --- | --- |
-| A2 | `Ascend910B` | arch22 | `flashinfer_ascend910b` | GMM/SwiGLU/量化、SFA、CATLASS prefill |
-| A3 | `Ascend910C` | arch22 | `flashinfer_ascend910b` | GMM/SwiGLU/量化、SFA、CATLASS prefill |
+| A2 | `Ascend910B` | arch22 | `flashinfer_ascend910b` | GMM/SwiGLU/量化、SFA、DsaSparseProlog、PermuteQkv、UnpermuteQkv、Histgram、MergeChunk2、CATLASS prefill |
+| A3 | `Ascend910C` | arch22 | `flashinfer_ascend910b` | GMM/SwiGLU/量化、SFA、DsaSparseProlog、PermuteQkv、UnpermuteQkv、Histgram、MergeChunk2、CATLASS prefill |
 | A5 | `Ascend950` | arch35 | `flashinfer_ascend950` | Matmul、MatmulBiasSiLU、CATLASS prefill |
 
 A2/A3 共享源码架构与发行包，各自使用严格绑定物理 SoC 的产物。A3 的编译目标和测试入口已登记，真机数值及安装验证尚未完成；CANN/Triton 的支持域仍按具体算子声明判断。
@@ -83,7 +83,7 @@ torch.testing.assert_close(y.cpu(), expected)
 
 ### 源码环境准备
 
-源码构建使用 Python `>=3.9`。在仓库根目录执行下列命令前，激活已安装匹配 Torch/TorchNPU 的环境，并加载 CANN 提供的 `set_env.sh`。Ascend C 编译需要 CANN 开发工具、CMake、C++17 编译器和 libffi 头文件及库；[A5 环境模板](environment-a5.yml) 提供固定的软件依赖组合。
+源码构建使用 Python `>=3.9`。在仓库根目录执行下列命令前，激活已安装匹配 Torch/TorchNPU 的环境，并加载 CANN 提供的 `set_env.sh`。Ascend C 编译需要 CANN 开发工具、CMake 和 C++17 编译器。[A5 环境模板](environment-a5.yml) 提供固定的软件依赖组合。
 
 ```bash
 python -m pip install 'setuptools>=61,<81' wheel 'pytest>=8.3.2,<9'
@@ -114,12 +114,38 @@ python -B -m flashinfer.aclnn.build --output-dir build/aclnn
 ```bash
 FLASHINFER_OPERATOR_TEST_RELEASE="$PWD/build/sfa-aot" \
 FLASHINFER_OPERATOR_TEST_ADAPTER="$PWD/build/aclnn" \
-python -B tools/run_regression.py --profile full tests/operators/test_sparse_flash_attention.py
+python -B tools/run_regression.py --profile full -k sparse_flash_attention tests/operators/test_declared_implementations.py
 ```
 
 测试通过上述环境变量定位已有设备包和桥；未指定时，由共享测试 fixture 构建本机 SoC 的生产 AOT 集合及桥。该模块标记为 `real_compile`，命令中的 `full` 范围限定为指定文件。用例直接调用 `flashinfer.sparse_flash_attention`，输入组合、独立 CPU 参考计算和容差定义于对应算子的 `cases.py`。
 
 A3 对应 kernel ID 的 SoC 后缀为 `Ascend910C`，复用同一测试模块并在 A3 独立验收。原生 kernel ID 可通过 `python -B -m flashinfer list-kernels` 查询，目标设备与用例分别见 [支持矩阵](docs/backends/overview.md) 和 [精度测试说明](tests/README.md)。运行时通过 `FLASHINFER_AOT_PATHS`、`FLASHINFER_ACLNN_ADAPTER_PATH` 定位设备包与桥；共享测试 fixture 根据复用变量自动配置这两个路径。
+
+`permute_qkv` 复用上述环境和 ACLNN 桥。在 A2 上执行以下命令，可通过 `flashinfer.permute_qkv` 检查 FP16、BF16 的逐元素重排结果。输入为连续物理 ND，输出形状为 `[Nq + 2*Nkv, S, B, D]`。
+
+```bash
+python -B -m flashinfer.operators build \
+  --kernel-id ascendc/attention/permute_qkv/native/Ascend910B \
+  --cache-dir build/aot-cache --output-dir build/permute-qkv-aot
+FLASHINFER_OPERATOR_TEST_RELEASE="$PWD/build/permute-qkv-aot" \
+FLASHINFER_OPERATOR_TEST_ADAPTER="$PWD/build/aclnn" \
+python -B tools/run_regression.py --profile full -k "permute_qkv and not unpermute_qkv" tests/operators
+```
+
+`unpermute_qkv`、`histgram` 和 `merge_chunk2` 也可共用一个产物目录和上面的 ACLNN 桥。在仓库根目录生成并检查元数据后，以下命令编译 A2 的三个算子并逐输出比对 CPU 标杆。A3 使用 `Ascend910C` 构建，在对应设备上执行同一组测试。
+
+```bash
+soc=Ascend910B
+python -B -m flashinfer.operators build \
+  --kernel-id "ascendc/attention/unpermute_qkv/native/$soc" \
+  --kernel-id "ascendc/fused_moe/histgram/native/$soc" \
+  --kernel-id "ascendc/fused_moe/merge_chunk2/native/$soc" \
+  --cache-dir build/aot-cache --output-dir "build/qkv-moe-$soc"
+FLASHINFER_OPERATOR_TEST_RELEASE="$PWD/build/qkv-moe-$soc" \
+FLASHINFER_OPERATOR_TEST_ADAPTER="$PWD/build/aclnn" \
+python -B tools/run_regression.py --profile full \
+  -k "unpermute_qkv or histgram or merge_chunk2" tests/operators
+```
 
 ### wheel 构建与安装验证
 
@@ -129,7 +155,7 @@ A3 对应 kernel ID 的 SoC 后缀为 `Ascend910C`，复用同一测试模块并
 python -B setup.py bdist_wheel
 ```
 
-A2/A3 的 `flashinfer_ascend910b` 包包含两种 SoC 各自的三项产物；A5 的 `flashinfer_ascend950` 包包含三项产物。默认构建采用本机芯片分组；`FLASHINFER_AOT_CONFIG`、`FLASHINFER_AOT_PREBUILT` 和 `FLASHINFER_AOT_ALL=0` 分别提供配置选择、预编译产物打包及源码模式，具体约束见 [构建模式](docs/ascendc_aot.md#原生桥与-wheel)。发布构建可显式指定芯片矩阵：
+A2/A3 的 `flashinfer_ascend910b` 包分别交付两种 SoC 的原生产物，A5 使用 `flashinfer_ascend950`。实际打包的 kernel ID 记录在包内 `flashinfer/data/wheel.json`。默认构建采用本机芯片分组；`FLASHINFER_AOT_CONFIG`、`FLASHINFER_AOT_PREBUILT` 和 `FLASHINFER_AOT_ALL=0` 分别提供配置选择、预编译产物打包及源码模式，具体约束见 [构建模式](docs/ascendc_aot.md#原生桥与-wheel)。发布构建可显式指定芯片矩阵：
 
 ```bash
 python -B -m flashinfer.aot.wheels \

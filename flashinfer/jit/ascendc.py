@@ -14,6 +14,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 
 from flashinfer.runtime import SchemaError
 
@@ -42,6 +43,7 @@ def _driver_identity():
     inputs = {name: root / name for name in ("ascendc.py", "op_package.py")}
     # package_target consumes this shared mapping during compilation and
     # verification. Changing it must invalidate the frozen compiler identity.
+    inputs["aclnn/build.py"] = root.parent / "aclnn/build.py"
     inputs["runtime/targets.py"] = root.parent / "runtime/targets.py"
     return _canonical_hash({name: _digest(path) for name, path in inputs.items()})
 
@@ -104,6 +106,8 @@ class AscendCToolchain:
         identity["cann"] = _cann_identity(root)
         identity["host_abi"] = _canonical_hash(dict(machine=platform.machine(),
             python_abi=sys.implementation.cache_tag, libc=platform.libc_ver()))
+        from flashinfer.aclnn.build import torch_abi
+        identity["torch_abi"] = _canonical_hash(torch_abi())
         identity["driver"] = _driver_identity()
         standard_includes = _host_standard_includes(host)
         identity["host_cxx_headers"] = _standard_headers_identity(standard_includes)
@@ -114,7 +118,10 @@ class AscendCToolchain:
         return _canonical_hash(dict(self.identity))
 
     def validate(self):
+        from flashinfer.aclnn.build import torch_abi
         identity = dict(self.identity)
+        if _canonical_hash(torch_abi()) != identity["torch_abi"]:
+            raise SchemaError("Torch/torch_npu ABI changed after resolution")
         for name, path in (("bisheng", self.compiler), ("cmake", self.cmake), ("host_cxx", self.host_compiler)):
             if _digest(path) != identity[name + "_binary"]:
                 raise SchemaError("Ascend C toolchain changed after resolution: " + name)
@@ -131,6 +138,24 @@ def _cmake_value(value):
     while "]" + marker + "]" in str(value):
         marker += "="
     return "[" + marker + "[" + str(value) + "]" + marker + "]"
+
+
+def available_build_cpus():
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+
+
+def ascendc_build_jobs():
+    """Per-package CMake concurrency for device variants."""
+    value = os.environ.get("FLASHINFER_ASCENDC_BUILD_JOBS")
+    if value is None:
+        return min(10, available_build_cpus())
+    try:
+        jobs = int(value)
+    except ValueError as error:
+        raise SchemaError("FLASHINFER_ASCENDC_BUILD_JOBS must be a positive integer") from error
+    if jobs < 1:
+        raise SchemaError("FLASHINFER_ASCENDC_BUILD_JOBS must be a positive integer")
+    return jobs
 
 
 def compile_recipe(spec, resolved: ResolvedBuildRecipe, toolchain: AscendCToolchain, directory: Path):
@@ -193,7 +218,8 @@ def compile_recipe(spec, resolved: ResolvedBuildRecipe, toolchain: AscendCToolch
         definitions += ["FI_HOST_ENTRY=" + recipe.host_entry,
                         "FI_BLOCK_DIM=" + str(recipe.block_dim)]
         options = list(recipe.compile_options) + list(spec.compile_options)
-        options.extend("-I" + str(path) for path in toolchain.host_standard_includes)
+        if recipe.task_type != "aicpu":
+            options.extend("-I" + str(path) for path in toolchain.host_standard_includes)
         if recipe.output_kind == "host_shared":
             options.insert(0, "--npu-arch=" + recipe.npu_arch)
         else:
@@ -214,6 +240,8 @@ def compile_recipe(spec, resolved: ResolvedBuildRecipe, toolchain: AscendCToolch
                 variables["FI_ACLNN_RECIPE_FILE"] = [binding_recipe]
             if recipe.cmake_entry is not None:
                 variables["FI_OPERATOR_CMAKE"] = [inputs / recipe.cmake_entry]
+            if recipe.task_type == "aicpu":
+                variables["FI_HEADERS"] = [inputs / ref.locator for ref in recipe.headers]
         request = scratch / "recipe.cmake"
         request.write_text("\n".join("set(%s %s)" % (k, " ".join(_cmake_value(v) for v in values))
                                      for k, values in variables.items()) + "\n", encoding="utf-8")
@@ -229,11 +257,14 @@ def compile_recipe(spec, resolved: ResolvedBuildRecipe, toolchain: AscendCToolch
         env["ASCEND_HOME_PATH"] = str(toolchain.cann_root)
         env["CMAKE_PREFIX_PATH"] = str(toolchain.cann_root / "lib64/cmake")
         cmake_source = inputs / ("csrc/cmake/operator" if recipe.extra_build_files else "csrc")
+        if recipe.task_type == "aicpu":
+            cmake_source = inputs / "csrc/cmake/operator/aicpu"
+        parallel = "-j%d" % ascendc_build_jobs()
         commands = [
             [str(toolchain.cmake), "-S", str(cmake_source), "-B", str(scratch / "cmake"),
              "-DFI_RECIPE_FILE=" + str(request), "-DCMAKE_ASC_COMPILER=" + str(toolchain.compiler),
              "-DCMAKE_CXX_COMPILER=" + str(toolchain.host_compiler), "-DCMAKE_BUILD_TYPE=Release"],
-            [str(toolchain.cmake), "--build", str(scratch / "cmake"), "--verbose", "-j2"],
+            [str(toolchain.cmake), "--build", str(scratch / "cmake"), "--verbose", parallel],
         ]
         if recipe.output_kind == "op_package":
             commands[0] += ["-DASCEND_CANN_PACKAGE_PATH=" + str(toolchain.cann_root),
@@ -241,14 +272,19 @@ def compile_recipe(spec, resolved: ResolvedBuildRecipe, toolchain: AscendCToolch
                 "-DENABLE_SOURCE_PACKAGE=OFF", "-DENABLE_BINARY_PACKAGE=ON",
                 "-DASCEND_SKIP_FAILED_COMPUTE_UNIT=OFF", "-Dvendor_name=" + recipe.package_vendor,
                 "-DCMAKE_INSTALL_PREFIX=" + str(scratch / "cmake")]
+            targets = ["package"] if recipe.task_type == "aicpu" else ["binary", "package"]
             commands.append([str(toolchain.cmake), "--build", str(scratch / "cmake"),
-                             "--target", "binary", "package", "--verbose", "-j2"])
+                             "--target", *targets, "--verbose", parallel])
         with log_path.open("w", encoding="utf-8") as log:
             for command in commands:
                 log.write("command: " + json.dumps(command) + "\n")
                 log.flush()
-                result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                        check=False, timeout=600)
+                started = time.monotonic()
+                try:
+                    result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                            check=False, timeout=600)
+                finally:
+                    log.write("elapsed_seconds: %.3f\n" % (time.monotonic() - started))
                 if result.returncode:
                     raise JitCompilationError(log_path.read_text(errors="replace")[-6000:],
                         kernel_id=spec.kernel_id, spec_fingerprint=spec.fingerprint,
@@ -256,7 +292,7 @@ def compile_recipe(spec, resolved: ResolvedBuildRecipe, toolchain: AscendCToolch
         if recipe.output_kind == "op_package":
             from .op_package import collect_package
 
-            collect_package(spec, recipe, scratch / "cmake", directory)
+            collect_package(spec, recipe, scratch / "cmake", directory, source_root=inputs, toolchain=toolchain)
         # Keep a small auditable receipt. CMake trees can contain symlinks and
         # third-party headers; they are private scratch, never store payloads.
         stable_commands = []

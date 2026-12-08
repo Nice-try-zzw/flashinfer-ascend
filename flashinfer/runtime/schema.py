@@ -37,6 +37,7 @@ class Backend(str, Enum):
     CANN = "cann"
     ASCENDC = "ascendc"
     TRITON = "triton"
+    CATLASS_DSL = "catlass_dsl"
     EXTERNAL = "external"
     CUSTOM = "custom"
     REFERENCE = "reference"
@@ -1221,6 +1222,8 @@ class CapabilitySpec(_Record):
             if not tensor_count:
                 reasons.append("缺少输入张量的物理排布，无法检查支持集 %s" % allowed)
             for index in range(tensor_count):
+                if index < len(signature.dtypes) and signature.dtypes[index] == "none":
+                    continue
                 layout = (
                     signature.physical_layouts[index]
                     if index < len(signature.physical_layouts) else ""
