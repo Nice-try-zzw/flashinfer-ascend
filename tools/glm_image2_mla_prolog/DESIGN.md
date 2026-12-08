@@ -77,7 +77,7 @@ KV-B MIX 的 GM 行距均使用本地 H，历史行保持 BF16 位模式。跨 r
 [Q-B 分块](../../csrc/kernels/attention/glm_image2_mla_prolog/op_kernel/project.cpp) 和
 [Python 调度](../../flashinfer/ascendc/attention/glm_image2_mla_prolog/runner.py)。
 
-### Ascend910B 的数值对齐
+### Arch22 的数值对齐
 
 20 核 Ascend910B3 在 CANN 默认 K 轴遍历下，对 `T=83/89/91/94` 使用 M48×N64 的 KV-A
 分块，对 `T=97` 使用 M64×N64。Q-A 与 KV-A 仍从原有权重读取并写入同一个
@@ -86,8 +86,11 @@ KV-B MIX 的 GM 行距均使用本地 H，历史行保持 BF16 位模式。跨 r
 可以继续写共享 RoPE 尾块。其他形状、禁用原生 K 轴错峰或启用强一致性时，使用默认的
 合并投影调度。
 
-Ascend910B 的 latent RMSNorm 先按顺序将各 64 列块的同一 lane 汇总，再做水平归约，
-沿用 FP32 归一化和 BF16 舍入。Ascend910C 使用原有分块和归约。[Host tiling](../../csrc/kernels/attention/glm_image2_mla_latent/op_host/latent.cpp)
+Ascend910B 和 Ascend910C 的 latent RMSNorm 共用 MergeN 归约顺序。CANN 9.3 的平台接口把
+Ascend910B3、Ascend910_9391 和 Ascend910_9392 映射到同一 ASCEND910B 平台枚举，
+512 和 768 列的 BF16 输入走 MergeN。短序列与分批归约都先顺序汇总各 64 列块的同一 lane，
+再做水平归约，沿用 FP32 归一化和 BF16 舍入。上述 KV-A 错峰遍历仍依据 20 核 910B3 的
+MatMulV2 tiling 选择。 [Host tiling](../../csrc/kernels/attention/glm_image2_mla_latent/op_host/latent.cpp)
 
 ### 20 核和 24 核的负载均衡
 

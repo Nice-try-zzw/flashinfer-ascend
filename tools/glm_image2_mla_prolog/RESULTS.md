@@ -26,7 +26,7 @@ Ascend910B3、CANN 9.3.0 上，完整融合在 `T=1/83/89/91/94/97` 每种长度
 T1/T91/T4096 均值为 10.51/20.24/98.22 µs。T91 上一版同口径记录为 17.35 µs，新增
 原生遍历后该阶段增加约 2.89 µs。Ascend910B 和 Ascend910C 的 Latent AOT 均已重编，
 Ascend910C 的设备二进制与上一版逐字节一致。原始模型权重、完整采样和 Ascend910C
-真机运行有待验证。[分块与归约](DESIGN.md#ascend910b-的数值对齐)
+真机运行有待验证。[分块与归约](DESIGN.md#arch22-的数值对齐)
 
 ## 实机性能
 
@@ -98,3 +98,17 @@ RoPE 输入。每组都对拍独立 CPU golden 和同输入的 H=20 算子输出
 rank 指定一张卡，例如 `python -B -m tests.operators.run_mla_prolog_tp --devices 0 1`。
 本次范围为算子的 TP 切分精度，模型端通信、模型性能及 Ascend910C 实机运行待验证。
 [对拍用例](../../tests/operators/test_glm_image2_mla_prolog.py) · [实卡验证入口](../../tests/operators/run_mla_prolog_tp.py)
+
+## A3 Latent RMSNorm 对齐
+
+CANN 9.3 平台探针在 Ascend910B3、Ascend910_9391 和 Ascend910_9392 均返回
+ASCEND910B 枚举。结合 CANN RMSNorm 的 BF16 MergeN 选型条件，Ascend910C 的短序列与
+分批路径采用和 Ascend910B 相同的归约顺序。
+
+Ascend910B 和 Ascend910C 的 Latent AOT 均构建通过。Ascend910_9391 24 核仿真下，
+T=1 和 T=129 的 BF16 midpoint 用例逐项对比 CPU golden，packed A、Q latent 和 KV latent
+的最大绝对误差均为 0。T=91 随机输入的三路误差分别为 0.00390625、0.0078125 和 0.001953125。
+原始 decode 捕获的完整 A3 仿真通过，历史 K/V 逐位一致。原始 prefill 的完整仿真达到
+单例 60 秒上限，未生成精度结果。宿主专项通过 30 项。
+A3 原生 RMSNorm 和 MatMulV2 的仿真环境缺少
+相应原生算子产物，原生逐位对拍和 Ascend910C 真机验证仍待完成。

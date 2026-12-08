@@ -162,25 +162,32 @@ def test_kv_a_follows_native_reduction_order(npu_runtime, aot_runtime, tokens):
 
 
 @pytest.mark.real_compile
-@pytest.mark.requires_soc("Ascend910B")
-def test_latent_rmsnorm_matches_native_at_bf16_midpoint(npu_runtime, aot_runtime):
+@pytest.mark.requires_soc("Ascend910B", "Ascend910C")
+@pytest.mark.parametrize("tokens", [1, 129], ids=["short", "batched"])
+def test_latent_rmsnorm_matches_native_at_bf16_midpoint(npu_runtime, aot_runtime, tokens):
     from flashinfer.ascendc.attention.glm_image2_mla_latent.runner import run
 
     torch, torch_npu = npu_runtime
     device = f"npu:{torch.npu.current_device()}"
-    hidden = torch.zeros((129, 2048), dtype=torch.bfloat16)
+    hidden = torch.zeros((tokens, 2048), dtype=torch.bfloat16)
     hidden[:, 0] = 1
     weight = torch.zeros((1344, 2048), dtype=torch.bfloat16)
-    weight[768:1280:64, 0] = torch.tensor(
+    boundary = torch.tensor(
         [-8.3125, -6.6875, -13.4375, -6.28125, 0.032470703125, 1.8125, -7.75, -15.5625],
         dtype=torch.bfloat16,
     )
+    weight[768:1280:64, 0] = boundary
+    weight[:768:64, 0] = torch.cat((boundary, boundary[:4]))
     hidden, weight = (torch_npu.npu_format_cast(x.to(device), 2) for x in (hidden, weight))
     gamma_q = hidden.new_ones((768,))
     gamma_kv = hidden.new_ones((512,))
-    packed, _, normalized = run(hidden, weight, gamma_q, gamma_kv)
-    reference, _ = torch_npu.npu_rms_norm(packed[:, 768:1280].contiguous(), gamma_kv, epsilon=1e-6)
-    torch.testing.assert_close(normalized.cpu().view(torch.int16), reference.cpu().view(torch.int16))
+    packed, q_norm, kv_norm = run(hidden, weight, gamma_q, gamma_kv)
+    for latent_slice, gamma, normalized in (
+        (slice(0, 768), gamma_q, q_norm),
+        (slice(768, 1280), gamma_kv, kv_norm),
+    ):
+        reference, _ = torch_npu.npu_rms_norm(packed[:, latent_slice].contiguous(), gamma, epsilon=1e-6)
+        torch.testing.assert_close(normalized.cpu().view(torch.int16), reference.cpu().view(torch.int16))
 
 
 def exercise_tp_ranks(torch, torch_npu, rank_devices, *, tokens, prefix, raw, rope_cols):
