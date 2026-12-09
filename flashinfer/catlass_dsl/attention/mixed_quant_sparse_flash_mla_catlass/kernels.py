@@ -11657,47 +11657,57 @@ template <bool Pow2, bool GmTable>
 // 输出 NZ 布局见列块 * pitch + row * 16；输入按 544B 逐行取数、组 scale 每 32 列一个。
 static constexpr CastTrait expand_ori = {RegLayout::ZERO, SatMode::UNKNOWN,
                                         MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
-static constexpr CastTrait narrow_ori = {RegLayout::ZERO, SatMode::NO_SAT,
-                                        MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+static constexpr CastTrait expand_ori_odd = {RegLayout::TWO, SatMode::UNKNOWN,
+                                            MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 
-__simd_callee__ inline RegTensor<bfloat16_t> DecodeChunkOri(
-    __ubuf__ uint8_t* record, int32_t chunk, MaskReg f32Mask, MaskReg halfMask) {
+// 128 个连续 FP8 值 -> 128 个 BF16（未乘 scale）。
+// FP8 精确扩展到 FP32 后低 16 位为零：偶/奇 lane 各取 high16 拼成一个 BF16 对，
+// 避免逐 chunk 的 scale 广播、两次 BF16->FP32 cast 和一次窄化舍入。
+__simd_callee__ inline void DecodeBlockOri(
+    RegTensor<bfloat16_t>& out, __ubuf__ uint8_t* record, int32_t col,
+    MaskReg mask8, MaskReg mask32) {
     RegTensor<fp8_e4m3fn_t> fp8;
-    RegTensor<float> value;
-    LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
-        fp8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(record + chunk * 64));
-    Cast<float, fp8_e4m3fn_t, expand_ori>(value, fp8, f32Mask);
-    auto* sbase = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 512) + chunk * 2;
-    RegTensor<bfloat16_t> s16a, s16b;
-    RegTensor<float> sa, sb;
-    LoadAlign<bfloat16_t, LoadDist::DIST_BRC_B16>(s16a, sbase);
-    LoadAlign<bfloat16_t, LoadDist::DIST_BRC_B16>(s16b, sbase + 1);
-    Cast<float, bfloat16_t, expand_ori>(sa, s16a, f32Mask);
-    Cast<float, bfloat16_t, expand_ori>(sb, s16b, f32Mask);
-    RegTensor<float> scale;
-    Select(scale, sa, sb, halfMask);
-    Mul(value, value, scale, f32Mask);
-    RegTensor<bfloat16_t> packed;
-    Cast<bfloat16_t, float, narrow_ori>(packed, value, f32Mask);
-    return packed;
+    LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK_B8>(
+        fp8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(record + col));
+    RegTensor<float> even, odd;
+    Cast<float, fp8_e4m3fn_t, expand_ori>(even, fp8, mask8);
+    Cast<float, fp8_e4m3fn_t, expand_ori_odd>(odd, fp8, mask8);
+    RegTensor<uint32_t> hi, packed;
+    ShiftRights(hi, reinterpret_cast<RegTensor<uint32_t>&>(even),
+                static_cast<int16_t>(16), mask32);
+    Or(packed, hi, reinterpret_cast<RegTensor<uint32_t>&>(odd), mask32);
+    out = reinterpret_cast<RegTensor<bfloat16_t>&>(packed);
+}
+
+// 每行 16 个 group32 scale 只取本段需要的 8 个：E2B 广播成 16 lane/个，
+// 再用一次 Interleave 复制成 32 lane/个（128 值恰好 4 个 scale）。
+__simd_callee__ inline void LoadScalePairOri(
+    RegTensor<bfloat16_t>& s0, RegTensor<bfloat16_t>& s1,
+    __ubuf__ bfloat16_t* sbase, int32_t base) {
+    RegTensor<bfloat16_t> sva;
+    LoadAlign<bfloat16_t, LoadDist::DIST_E2B_B16>(sva, sbase + base);
+    Interleave(s0, s1, sva, sva);
 }
 
 template <int Start, int End>
 __simd_vf__ void PackFp8KvOri(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
                               uint16_t rows, uint16_t pitch, uint16_t padded_rows) {
     auto all = CreateMask<bfloat16_t, MaskPattern::ALL>();
-    auto half = CreateMask<bfloat16_t, MaskPattern::H>();
-    auto f32Mask = CreateMask<float, MaskPattern::ALL>();
+    auto mask8 = CreateMask<uint8_t, MaskPattern::ALL>();
+    auto mask32 = CreateMask<uint32_t, MaskPattern::ALL>();
     RegTensor<bfloat16_t> zero;
     Duplicate(zero, 0);
     for (uint16_t r = 0; r < rows; ++r) {
         auto* record = in + r * 544;
+        auto* sbase = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 512);
+        RegTensor<bfloat16_t> s0, s1;
+        LoadScalePairOri(s0, s1, sbase, Start / 32);
         #pragma unroll
         for (int16_t col = Start; col < End; col += 128) {
-            auto a = DecodeChunkOri(record, col / 64, f32Mask, half);
-            auto b = DecodeChunkOri(record, col / 64 + 1, f32Mask, half);
-            RegTensor<bfloat16_t> value, unused;
-            DeInterleave(value, unused, a, b);
+            RegTensor<bfloat16_t> value;
+            DecodeBlockOri(value, record, col, mask8, mask32);
+            auto& scale = (col == Start) ? s0 : s1;
+            Mul(value, value, scale, all);
             auto* dst = out + (col - Start) * pitch + r * 16;
             StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
                 dst, value, pitch, 1, all);
@@ -11931,11 +11941,6 @@ def _insert_decode_chunk(
         _gather_fp4_run_or_pairs(record, source, indices + offset, table, phy_bt,
                                  count, page_size, 0, page_size - 1, count, FP4_RAW_PITCH,
                                  bt_in_gm)
-    elif sparse:
-        # 544B ORI 记录按稀疏索引 gather 到 UB（OS 稀疏索引批量路径）。
-        # ORI 块表页数远大于压缩侧，直接读 GM 块表（gm_table=1），不占 UB。
-        _gather_ori_run_or_pairs(record, source, indices + offset, table, phy_bt,
-                                 count, page_size, 0, page_size - 1, count, record_bytes, 1)
     else:
         _single_query_load_ori_records(record, source, table, start + row, count, page_size)
     record_lock.unlock(pipe=tla.pipes.MTE2)
@@ -14141,7 +14146,7 @@ def _batched_csa_ok(
         if q.ndim != 4 or q_used is None:
             return False
         batch = int(q.shape[0])
-        used = [int(v) for v in q_used.reshape(-1).tolist()]
+        used = _cached_int_list(q_used)
         if batch < 1 or len(used) != batch or len(set(used)) != 1:
             return False
         q_span = used[0]
@@ -14449,21 +14454,21 @@ def run(
         # 只用它判断“是否全空”，取 max 即可；用 D2H 取值避免每次调用多一个
         # ReduceSum(+Cast) 设备 kernel（小 batch decode 时约占 4µs）。
         _ori_len = (
-            max(int(v) for v in seqused_ori_kv.reshape(-1).tolist())
+            _cached_int_max(seqused_ori_kv)
             if seqused_ori_kv is not None
             else None
         )
         if _ori_len is None and cu_seqlens_ori_kv is not None:
-            _ori_len = int(cu_seqlens_ori_kv.reshape(-1)[-1])
+            _ori_len = _cached_int_list(cu_seqlens_ori_kv)[-1]
         _cmp_len = 0
         if cmp_kv is not None:
             _cmp_len = (
-                max(int(v) for v in seqused_cmp_kv.reshape(-1).tolist())
+                _cached_int_max(seqused_cmp_kv)
                 if seqused_cmp_kv is not None
                 else None
             )
             if _cmp_len is None and cu_seqlens_cmp_kv is not None:
-                _cmp_len = int(cu_seqlens_cmp_kv.reshape(-1)[-1])
+                _cmp_len = _cached_int_list(cu_seqlens_cmp_kv)[-1]
             if _cmp_len is None:
                 _cmp_len = 1
     if _ori_len == 0 and _cmp_len == 0:
@@ -14890,7 +14895,9 @@ static constexpr CastTrait fp4_expand_cmp = {RegLayout::ZERO, SatMode::UNKNOWN,
 
 // 544B：nope[448] + rope[64] 共 512 个 FP8，按 group32 乘 16 个 BF16 scale。
 // 每轮处理 64 个连续值（两个 group），组内 32 值共用同一 scale。
-__simd_callee__ inline RegTensor<bfloat16_t> DecodeChunkOri(
+// TOut 取 bfloat16_t（默认）或 half（q 为 fp16 时直接输出 fp16，省掉回退 cast）。
+template <typename TOut>
+__simd_callee__ inline RegTensor<TOut> DecodeChunkOri(
     __ubuf__ uint8_t* record, int32_t chunk, MaskReg f32Mask, MaskReg halfMask) {
     RegTensor<fp8_e4m3fn_t> fp8;
     RegTensor<float> value;
@@ -14907,14 +14914,15 @@ __simd_callee__ inline RegTensor<bfloat16_t> DecodeChunkOri(
     RegTensor<float> scale;
     Select(scale, sa, sb, halfMask);
     Mul(value, value, scale, f32Mask);
-    RegTensor<bfloat16_t> packed;
-    Cast<bfloat16_t, float, narrow_ori>(packed, value, f32Mask);
+    RegTensor<TOut> packed;
+    Cast<TOut, float, narrow_ori>(packed, value, f32Mask);
     return packed;
 }
 
-__simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* out,
+template <typename TOut>
+__simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ TOut* out,
                                   int32_t rows) {
-    auto all = CreateMask<bfloat16_t, MaskPattern::ALL>();
+    auto all = CreateMask<TOut, MaskPattern::ALL>();
     auto half = CreateMask<bfloat16_t, MaskPattern::H>();
     auto f32Mask = CreateMask<float, MaskPattern::ALL>();
     for (uint16_t row = 0; row < rows; ++row) {
@@ -14922,8 +14930,8 @@ __simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* ou
         auto* dst = out + row * 512;
         #pragma unroll
         for (uint16_t chunk = 0; chunk < 8; ++chunk) {
-            auto values = DecodeChunkOri(record, chunk, f32Mask, half);
-            StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst + chunk * 64, values, all);
+            auto values = DecodeChunkOri<TOut>(record, chunk, f32Mask, half);
+            StoreAlign<TOut, StoreDist::DIST_PACK_B32>(dst + chunk * 64, values, all);
         }
     }
 }
@@ -14955,8 +14963,14 @@ __simd_vf__ void DequantCmpRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* ou
 extern "C" {
 [aicore] __attribute__((always_inline)) void dequant_ori_rows_nd(
     uint64_t records, uint64_t result, int32_t rows) {
-    DequantOriRowsNd(reinterpret_cast<__ubuf__ uint8_t*>(records),
-                     reinterpret_cast<__ubuf__ bfloat16_t*>(result), rows);
+    DequantOriRowsNd<bfloat16_t>(reinterpret_cast<__ubuf__ uint8_t*>(records),
+                                 reinterpret_cast<__ubuf__ bfloat16_t*>(result), rows);
+}
+
+[aicore] __attribute__((always_inline)) void dequant_ori_rows_nd_f16(
+    uint64_t records, uint64_t result, int32_t rows) {
+    DequantOriRowsNd<half>(reinterpret_cast<__ubuf__ uint8_t*>(records),
+                           reinterpret_cast<__ubuf__ half*>(result), rows);
 }
 
 [aicore] __attribute__((always_inline)) void dequant_cmp_rows_nd(
@@ -14972,6 +14986,14 @@ extern "C" {
 def _dequant_ori_rows_nd(
     raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
     out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
+    rows: tla.Int32,
+) -> None: ...
+
+
+@tla.extern(source=_DEQUANT_SOURCE, name="dequant_ori_rows_nd_f16")
+def _dequant_ori_rows_nd_f16(
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
+    out: tla.Pointer[tla.Float16, tla.AddressSpace.ub],
     rows: tla.Int32,
 ) -> None: ...
 
@@ -14999,11 +15021,13 @@ def dequant_records_kernel(
     tiles: tla.Constexpr[int],
     tile_rows: tla.Constexpr[int],
     fp4: tla.Constexpr[bool],
+    f16: tla.Constexpr[bool],
 ) -> None:
-    """把 [total, 544/320] 记录反量化为 [total, 512] bf16。"""
+    """把 [total, 544/320] 记录反量化为 [total, 512] bf16/fp16。"""
     rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
+    out_dtype = tla.Float16 if tla.const_expr(f16) else tla.BFloat16
     ub_rec = tla.allocate(tile_rows * rec_bytes, tla.UInt8, tla.AddressSpace.ub, 256)
-    ub_out = tla.allocate(tile_rows * D, tla.BFloat16, tla.AddressSpace.ub, 256)
+    ub_out = tla.allocate(tile_rows * D, out_dtype, tla.AddressSpace.ub, 256)
     gm_rec = _row_major(records.ptr, total, rec_bytes)
     gm_out = _row_major(out.ptr, total, D)
     ub_in = _row_major(ub_rec, tile_rows, rec_bytes)
@@ -15038,6 +15062,9 @@ def dequant_records_kernel(
             m_out.lock(pipe=tla.pipes.VECTOR)
             if fp4:
                 _dequant_cmp_rows_nd(tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, live)
+            elif f16:
+                _dequant_ori_rows_nd_f16(
+                    tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, live)
             else:
                 _dequant_ori_rows_nd(tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, live)
             m_out.unlock(pipe=tla.pipes.VECTOR)
@@ -15076,19 +15103,25 @@ def _device_prop(device):
     return prop
 
 
-def _dequant_launch(kv, fp4):
-    """构造反量化 (稠密 bf16 输出, launch)：输出缓冲常驻，launch 可重复下发。"""
+def _dequant_launch(kv, fp4, dtype=torch.bfloat16):
+    """构造反量化 (稠密输出, launch)：输出缓冲常驻，launch 可重复下发。
+
+    dtype=torch.float16 时 ori 路径直接反量化到 fp16，省一次 bf16->fp16 cast；
+    cmp(FP4) 仍输出 bf16（16->32 重排限制），由调用方转换。
+    """
+    use_f16 = (not fp4) and dtype == torch.float16
+    out_dtype = torch.float16 if use_f16 else torch.bfloat16
     rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
     shape = tuple(kv.shape[:-1])
     total = int(kv.numel()) // rec_bytes
     if total == 0:
-        empty = torch.empty((*shape, D), dtype=torch.bfloat16, device=kv.device)
+        empty = torch.empty((*shape, D), dtype=out_dtype, device=kv.device)
         return empty, (lambda: None)
     flat = kv.reshape(total, rec_bytes).contiguous()
-    out = torch.empty((total, D), dtype=torch.bfloat16, device=kv.device)
+    out = torch.empty((total, D), dtype=out_dtype, device=kv.device)
     tile_rows = _DEQUANT_TILE_ROWS
     tiles = (total + tile_rows - 1) // tile_rows
-    key = (str(kv.device), total, tile_rows, bool(fp4))
+    key = (str(kv.device), total, tile_rows, bool(fp4), bool(use_f16))
     executor = _DEQUANT_EXEC.get(key)
     bufin = from_dlpack(flat, layout_tag=tla.arch.RowMajor, element_type=tla.UInt8)
     bufout = from_dlpack(out, layout_tag=tla.arch.RowMajor)
@@ -15101,6 +15134,7 @@ def _dequant_launch(kv, fp4):
             tiles,
             tile_rows,
             bool(fp4),
+            bool(use_f16),
             options="--npu-arch 3510",
         )
         if len(_DEQUANT_EXEC) >= 32:
@@ -15233,26 +15267,28 @@ def _sparse_used_pages(indices, batch_ids, layout_kv, kv, block_table, page):
     return [int(p) for p in pages]
 
 
-def _decode_indexed(kv, rows, fp4):
+def _decode_indexed(kv, rows, fp4, dtype=torch.bfloat16):
     """只 decode rows（记录行号）：整表 gather + 顺序反量化 + 一次性 scatter 回逻辑行。"""
     rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
     shape = tuple(kv.shape[:-1])
     total = int(kv.numel()) // rec_bytes
-    out = torch.empty((total, D), dtype=torch.bfloat16, device=kv.device)
+    # cmp(FP4) 只输出 bf16，由调用方按需转换。
+    out_dtype = torch.bfloat16 if fp4 or dtype != torch.float16 else torch.float16
+    out = torch.empty((total, D), dtype=out_dtype, device=kv.device)
     if rows.numel() == 0:
         return out.view(*shape, D)
     flat = kv.reshape(total, rec_bytes)
     index = rows.to(torch.int64)
     compact = torch.index_select(flat, 0, index)
-    dense, launch = _dequant_launch(compact, fp4)
+    dense, launch = _dequant_launch(compact, fp4, dtype)
     launch()
     out.index_copy_(0, index, dense)
     return out.view(*shape, D)
 
 
-def _dequant_device(kv, fp4):
-    """记录 -> bf16 稠密 KV（同形状，仅末维变成 512）。"""
-    out, launch = _dequant_launch(kv, fp4)
+def _dequant_device(kv, fp4, dtype=torch.bfloat16):
+    """记录 -> 稠密 KV（同形状，仅末维变成 512）；dtype 可为 bf16/fp16。"""
+    out, launch = _dequant_launch(kv, fp4, dtype)
     launch()
     return out
 
@@ -15260,15 +15296,15 @@ def _dequant_device(kv, fp4):
 # ---------------------------------------------------------------------------
 # 反量化（对外）：NPU 走设备 kernel，其它 device 走等价的 torch 解码
 # ---------------------------------------------------------------------------
-def decode_ori_records_torch(ori_kv):
-    """[.., 544] uint8 记录 -> [.., 512] bf16（torch 参考解码）。"""
+def decode_ori_records_torch(ori_kv, dtype=torch.bfloat16):
+    """[.., 544] uint8 记录 -> [.., 512] bf16/fp16（torch 参考解码）。"""
     shape = ori_kv.shape[:-1]
     flat = ori_kv.reshape(-1, ORI_REC_BYTES)
     data = flat[:, :512].contiguous().view(torch.float8_e4m3fn)
     scales = flat[:, 512:].contiguous().view(torch.bfloat16)
     values = data.to(torch.float32).view(-1, ORI_SCALE_GROUPS, ORI_GROUP)
     values = values * scales.to(torch.float32).unsqueeze(-1)
-    return values.reshape(-1, D).to(torch.bfloat16).view(*shape, D)
+    return values.reshape(-1, D).to(dtype).view(*shape, D)
 
 
 def decode_cmp_records_torch(cmp_kv):
@@ -15286,13 +15322,13 @@ def decode_cmp_records_torch(cmp_kv):
     return values.reshape(-1, D).to(torch.bfloat16).view(*shape, D)
 
 
-def decode_ori_records(ori_kv):
-    """[.., 544] uint8 记录 -> [.., 512] bf16。"""
+def decode_ori_records(ori_kv, dtype=torch.bfloat16):
+    """[.., 544] uint8 记录 -> [.., 512] bf16/fp16。"""
     if ori_kv.dtype != torch.uint8 or int(ori_kv.shape[-1]) != ORI_REC_BYTES:
         raise ValueError("ori_kv must be uint8 [.., 1, %d] records" % ORI_REC_BYTES)
     if ori_kv.device.type != "npu":
-        return decode_ori_records_torch(ori_kv)
-    return _dequant_device(ori_kv, fp4=False)
+        return decode_ori_records_torch(ori_kv, dtype)
+    return _dequant_device(ori_kv, fp4=False, dtype=dtype)
 
 
 def decode_cmp_records(cmp_kv):
@@ -15307,11 +15343,33 @@ def decode_cmp_records(cmp_kv):
 # ---------------------------------------------------------------------------
 # 主入口：反量化后走已验证的稠密 bf16 路径
 # ---------------------------------------------------------------------------
+_INT_LIST_CACHE = {}
+
+
+def _cached_int_list(t):
+    """张量 -> Python int 列表（D2H）。按 (id, _version) 缓存，避免重复同步。"""
+    key = _metadata_cache_key(t)
+    hit = _INT_LIST_CACHE.get(key)
+    if hit is not None and hit[0] is t:
+        return hit[1]
+    values = [int(v) for v in t.reshape(-1).tolist()]
+    if len(_INT_LIST_CACHE) >= 64:
+        _INT_LIST_CACHE.clear()
+    _INT_LIST_CACHE[key] = (t, values)
+    return values
+
+
+def _cached_int_max(t):
+    values = _cached_int_list(t)
+    return max(values) if values else 0
+
+
 def _act_q_max(q, layout_q, cu_seqlens_q, seqused_q):
+    """每序列最大 q 行数（走缓存，避免重复 D2H 同步）。"""
     if seqused_q is not None:
-        return max(int(v) for v in seqused_q.reshape(-1).tolist())
+        return _cached_int_max(seqused_q)
     if cu_seqlens_q is not None:
-        cu = [int(v) for v in cu_seqlens_q.reshape(-1).tolist()]
+        cu = _cached_int_list(cu_seqlens_q)
         return max((cu[i + 1] - cu[i] for i in range(len(cu) - 1)), default=0)
     return int(q.shape[1]) if q.ndim == 4 else 0
 
@@ -15339,10 +15397,10 @@ def _gather_plan(kv, pages):
     return buffer, index, gather
 
 
-def _compact_records(kv, pages, fp4):
+def _compact_records(kv, pages, fp4, dtype=torch.bfloat16):
     """只为真正用到的物理页反量化；返回 (稠密 KV, 是否紧凑)。"""
     source, index = _compact_source(kv, pages)
-    dense = decode_cmp_records(source) if fp4 else decode_ori_records(source)
+    dense = decode_cmp_records(source) if fp4 else decode_ori_records(source, dtype)
     return dense, index is not None
 
 
@@ -15467,6 +15525,38 @@ def _swa_cmp_zeros(rows, batch, device):
     )
 
 
+def _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q):
+    """返回 (batch, q_span, rows)；仅当“每序列 q 行数一致”的批量形态成立时返回，否则 None。
+
+    TND：rows=Σq，batch=len(cu_q)-1，q_span=rows/batch，且 cu_q 必须严格等差。
+    BSND：q [B,S,N,D]，batch=B，q_span 取 seqused_q（须全相等），rows=batch*q_span。
+    """
+    if layout_q == "TND":
+        if q.ndim != 3 or cu_seqlens_q is None:
+            return None
+        batch = int(cu_seqlens_q.numel()) - 1
+        rows = int(q.shape[0])
+        if batch < 1 or rows < 1 or rows % batch:
+            return None
+        q_span = rows // batch
+        cu_list = _cached_int_list(cu_seqlens_q)
+        if any(v != i * q_span for i, v in enumerate(cu_list)):
+            return None
+        return (batch, q_span, rows)
+    if layout_q == "BSND":
+        if q.ndim != 4 or seqused_q is None:
+            return None
+        batch = int(q.shape[0])
+        used = _cached_int_list(seqused_q)
+        if batch < 1 or len(used) != batch or len(set(used)) != 1:
+            return None
+        q_span = used[0]
+        if q_span < 1 or q_span > int(q.shape[1]):
+            return None
+        return (batch, q_span, batch * q_span)
+    return None
+
+
 def _swa_via_csa_args(
     q,
     ori_kv,
@@ -15488,13 +15578,14 @@ def _swa_via_csa_args(
     """纯 SWA（无 cmp）大 T 时，合成 0 长度压缩侧改走 CSA 批量记录 kernel。
 
     批量 kernel 的 ori 窗口记录流水吞吐更高；压缩侧 topk 长度恒为 0，不参与计算，
-    因此结果与 swa kernel 的窗口路径一致。
+    因此结果与 swa kernel 的窗口路径一致。mask0/3（full_ori）实测比稠密路径慢，
+    仍保留在稠密反量化路径，不在此放行。
     """
     if cmp_kv is not None or cmp_sparse_indices is not None:
         return None
     if ori_kv is None or ori_kv.dtype != torch.uint8 or not ori_kv.is_contiguous():
         return None
-    if layout_q != "TND" or layout_kv != "PA_BBND":
+    if layout_q not in ("TND", "BSND") or layout_kv != "PA_BBND":
         return None
     if ori_sparse_indices is not None or int(topk_value_mode) != 1:
         return None
@@ -15502,16 +15593,17 @@ def _swa_via_csa_args(
         return None
     if int(ori_win_right) != 0 or not 0 <= int(ori_win_left) < KV_BLOCK:
         return None
-    if q.dtype != torch.bfloat16 or q.ndim != 3 or int(q.shape[1]) != 64:
+    heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
+    if q.dtype != torch.bfloat16 or heads != 64:
         return None
     if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
         return None
-    rows = int(q.shape[0])
+    info = _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q)
+    if info is None:
+        return None
+    batch, q_span, rows = info
     if rows < 65:
         return None
-    if cu_seqlens_q is None:
-        return None
-    batch = len(cu_seqlens_q) - 1 if hasattr(cu_seqlens_q, "__len__") else int(cu_seqlens_q.numel()) - 1
     cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z = _swa_cmp_zeros(rows, batch, q.device)
     if not _batched_csa_ok(
         q, ori_kv, cmp_kv_z, cmp_idx_z, layout_q, layout_kv,
@@ -15554,7 +15646,7 @@ def _os_via_csa_args(
         return None
     if ori_kv is None or ori_kv.dtype != torch.uint8 or not ori_kv.is_contiguous():
         return None
-    if layout_q != "TND" or layout_kv != "PA_BBND":
+    if layout_q not in ("TND", "BSND") or layout_kv != "PA_BBND":
         return None
     idx_w = int(ori_sparse_indices.shape[-1])
     if idx_w < 1 or idx_w > KV_BLOCK or int(topk_value_mode) != 1:
@@ -15563,21 +15655,16 @@ def _os_via_csa_args(
         return None
     if int(ori_win_right) != 0 or not 0 <= int(ori_win_left) < KV_BLOCK:
         return None
-    if q.dtype != torch.bfloat16 or q.ndim != 3 or int(q.shape[1]) != 64:
+    heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
+    if q.dtype != torch.bfloat16 or heads != 64:
         return None
     if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
         return None
-    rows = int(q.shape[0])
-    if rows < 1 or cu_seqlens_q is None:
+    info = _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q)
+    if info is None:
         return None
-    batch = len(cu_seqlens_q) - 1 if hasattr(cu_seqlens_q, "__len__") else int(cu_seqlens_q.numel()) - 1
-    if batch < 1 or rows % batch:
-        return None
-    q_span = rows // batch
-    if q_span < 1 or q_span > _FUSED_MAX_Q_SPAN:
-        return None
-    cu_list = [int(v) for v in cu_seqlens_q.reshape(-1).tolist()]
-    if any(v != i * q_span for i, v in enumerate(cu_list)):
+    batch, q_span, rows = info
+    if q_span > _FUSED_MAX_Q_SPAN:
         return None
     cmp_kv_z, cmp_bt_z, _cmp_idx_z, _cmp_topk_z, cmp_used_z = _swa_cmp_zeros(
         rows, batch, q.device
@@ -15799,8 +15886,14 @@ def run_records(
             # 此时退回稠密路径，保证任意场景都能算。
             if "bulk prefetch schedule" not in str(exc):
                 raise
-    # 只反量化真正会被扫到的物理页（decode 窗口）或稀疏索引行；避免整段 KV 物化。
-    act_q = _act_q_max(q, layout_q, cu_seqlens_q, seqused_q)
+    # act_q 只用于 mask4 窗口的窄页选择；mask0/3 与稀疏索引路径无需 host 同步。
+    act_q = 0
+    if (
+        ori_sparse_indices is None
+        and int(ori_mask_mode) == 4
+        and int(ori_win_left) >= 0
+    ):
+        act_q = _act_q_max(q, layout_q, cu_seqlens_q, seqused_q)
     batch_ids = None
     ori_dense = None
     ori_compact = False
@@ -15817,7 +15910,8 @@ def run_records(
                 ori_block_table, int(ori_kv.shape[1]))
         )
         if ori_pages is not None:
-            ori_dense, ori_compact = _compact_records(ori_kv, ori_pages, fp4=False)
+            ori_dense, ori_compact = _compact_records(
+                ori_kv, ori_pages, fp4=False, dtype=q.dtype)
             if ori_compact and ori_block_table is not None:
                 ori_bt_use = _remap_block_table(ori_block_table, ori_pages, q.device)
         else:
@@ -15826,7 +15920,7 @@ def run_records(
                 ori_sparse_indices, batch_ids, ori_kv, ori_block_table, layout_kv,
                 int(ori_kv.shape[1]), cu_ori,
                 physical=int(topk_value_mode) == 2)
-            ori_dense = _decode_indexed(ori_kv, ori_rows, fp4=False)
+            ori_dense = _decode_indexed(ori_kv, ori_rows, fp4=False, dtype=q.dtype)
     else:
         ori_pages = _used_pages(
             ori_kv,
@@ -15842,7 +15936,8 @@ def run_records(
             flat_pages=(ori_sparse_indices is None),
             flat_cu=(cu_seqlens_ori_kv if layout_kv == "TND" else None),
         )
-        ori_dense, ori_compact = _compact_records(ori_kv, ori_pages, fp4=False)
+        ori_dense, ori_compact = _compact_records(
+            ori_kv, ori_pages, fp4=False, dtype=q.dtype)
         if ori_compact and ori_block_table is not None:
             ori_bt_use = _remap_block_table(ori_block_table, ori_pages, q.device)
     cmp_dense = None
@@ -15885,10 +15980,8 @@ def run_records(
             if cmp_compact and cmp_block_table is not None:
                 cmp_bt_use = _remap_block_table(
                     cmp_block_table, cmp_pages, q.device)
-    # 反量化 kernel 固定输出 bf16；q 为 fp16 时把稠密 KV 转成同 dtype 再进通用 kernel。
+    # ori 直接输出 q.dtype（fp16 省掉 cast）；cmp(FP4) 仍为 bf16，只在 fp16 时转换。
     if q.dtype != torch.bfloat16:
-        if ori_dense is not None and ori_dense.dtype != q.dtype:
-            ori_dense = ori_dense.to(q.dtype)
         if cmp_dense is not None and cmp_dense.dtype != q.dtype:
             cmp_dense = cmp_dense.to(q.dtype)
     return run(
@@ -15990,8 +16083,14 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         except ValueError as exc:
             if "bulk prefetch schedule" not in str(exc):
                 raise
-    act_q = _act_q_max(
-        q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
+    act_q = 0
+    if (
+        kwargs.get("ori_sparse_indices") is None
+        and mask == 4
+        and int(kwargs.get("ori_win_left", -1)) >= 0
+    ):
+        act_q = _act_q_max(
+            q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
     ori_pages = _used_pages(
         ori_kv,
         layout_kv,
@@ -16007,7 +16106,7 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         flat_cu=(kwargs.get("cu_seqlens_ori_kv") if layout_kv == "TND" else None),
     )
     ori_source, ori_index, ori_gather = _gather_plan(ori_kv, ori_pages)
-    ori_dense, ori_launch = _dequant_launch(ori_source, fp4=False)
+    ori_dense, ori_launch = _dequant_launch(ori_source, fp4=False, dtype=q.dtype)
     launches = [ori_launch] if ori_gather is None else [ori_gather, ori_launch]
     if ori_index is not None and kwargs.get("ori_block_table") is not None:
         kwargs["ori_block_table"] = _remap_block_table(
@@ -16033,13 +16132,8 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
                 kwargs["cmp_block_table"], cmp_pages, q.device)
     for launch in launches:
         launch()
-    # 反量化固定 bf16；fp16 q 时追加一个 bf16->fp16 的拷贝步骤，随重放一起执行。
+    # ori 已直接输出 q.dtype；cmp(FP4) 仍为 bf16，fp16 q 时追加 bf16->fp16 拷贝步骤。
     if q.dtype != torch.bfloat16:
-        if ori_dense is not None and ori_dense.dtype != q.dtype:
-            ori_fp = ori_dense.to(q.dtype)
-            _src = ori_dense
-            launches.append(lambda _s=_src, _d=ori_fp: _d.copy_(_s))
-            ori_dense = ori_fp
         if cmp_dense is not None and cmp_dense.dtype != q.dtype:
             cmp_fp = cmp_dense.to(q.dtype)
             _src = cmp_dense
