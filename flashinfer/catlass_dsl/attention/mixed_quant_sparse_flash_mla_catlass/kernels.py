@@ -6360,6 +6360,7 @@ def _prefetch_next_decode_input(
     dense_cmp: tla.Constexpr[bool] = False,
     dense_ori: tla.Constexpr[bool] = False,
     record_bytes: tla.Constexpr[int] = REC_BYTES,
+    win_span: tla.Constexpr[int] = KV_BLOCK,
 ):
     if tla.const_expr(full_ori):
         nt = i + 1
@@ -6427,7 +6428,9 @@ def _prefetch_next_decode_input(
             next_seq = next_task // q_span
             next_row = next_task % q_span
             ori_length = ori_span if uniform_ori else cu_kv[next_seq + 1] - cu_kv[next_seq]
-            leaf = ori_length - q_span + next_row + 1 - KV_BLOCK
+            next_hi = ori_length - q_span + next_row + 1
+            next_valid = next_hi if next_hi < win_span else win_span
+            leaf = next_hi - next_valid
             _prefetch_decode_tile(
                 sync,
                 bufs,
@@ -6440,7 +6443,7 @@ def _prefetch_next_decode_input(
                 ori_pages,
                 ori_page,
                 leaf,
-                KV_BLOCK,
+                next_valid,
                 False,
                 bank,
                 record_bytes=record_bytes,
@@ -6495,6 +6498,7 @@ def _csa_decode_schedule(
     dense_ori: tla.Constexpr[bool] = False,
     cmp_ratio: tla.Constexpr[int] = 1,
     record_bytes: tla.Constexpr[int] = REC_BYTES,
+    win_span: tla.Constexpr[int] = KV_BLOCK,
 ):
     m = Q_ROWS
     rows = Q_ROWS // 2
@@ -6582,7 +6586,7 @@ def _csa_decode_schedule(
                     visible = hi + tla.as_numeric(0)
                 ori_tiles = (visible + KV_BLOCK - 1) // KV_BLOCK
             else:
-                visible = hi if hi < KV_BLOCK else KV_BLOCK
+                visible = hi if hi < win_span else win_span
                 lo = hi - visible
                 ori_tiles = tla.as_numeric(1)
             if tla.const_expr(dense_cmp):
@@ -6726,6 +6730,7 @@ def _csa_decode_schedule(
                         dense_cmp,
                         dense_ori,
                         record_bytes,
+                        win_span,
                     )
                 else:
                     if i < ori_tiles:
@@ -7087,6 +7092,7 @@ def sparse_flash_mla_csa_batched_kernel(
     dense_ori: tla.Constexpr[bool] = False,
     cmp_ratio: tla.Constexpr[int] = 1,
     record_bytes: tla.Constexpr[int] = REC_BYTES,
+    win_span: tla.Constexpr[int] = KV_BLOCK,
 ):
     """CSA 记录直供 + 批量内联反量化 kernel。
 
@@ -7199,6 +7205,7 @@ def sparse_flash_mla_csa_batched_kernel(
         dense_ori,
         cmp_ratio,
         record_bytes,
+        win_span,
     )
     # The provisional result uses one exponent anchor for the entire query.
     # A core with out-of-range scores replays its query range with online softmax.
@@ -7252,6 +7259,7 @@ def sparse_flash_mla_csa_batched_kernel(
             dense_ori,
             cmp_ratio,
             record_bytes,
+            win_span,
         )
     if tla.const_expr(not batched):
         pair = task // 2
@@ -12786,6 +12794,10 @@ def attention_run(
     )
     full_ori = ori_mask_mode in (0, 3)
     dense_ori = ori_mask_mode == 0
+    # mask4 的滑动窗口跨度（含当前 token）；mask0/3 走 full_ori 分块，此处用整块。
+    win_span = KV_BLOCK
+    if ori_mask_mode == 4 and 0 <= int(ori_win_left) < KV_BLOCK:
+        win_span = int(ori_win_left) + 1
     # The reference operator's cmp_mask_mode=3 is numerically identical to the
     # sparse top-k compressed path (mask_mode=0), so keep the compressed side
     # sparse and only expand the original-KV window to full causal.
@@ -12801,6 +12813,9 @@ def attention_run(
         and (cmp_fp4_in or _FUSED_MAX_Q_ROWS < run_rows)
         and 1 <= bounded_q_span <= _FUSED_MAX_Q_SPAN
         and run_rows == num_seqs * bounded_q_span
+        # 批量 kernel 每 query 只装一个 ORI tile（≤KV_BLOCK 窗口）；更大的窗口
+        # 交给通用 kernel 的分块逻辑，避免被截成 128。
+        and (ori_mask_mode != 4 or int(ori_win_left) < KV_BLOCK)
         and cmp_w <= 1024
     )
     output = torch.empty_like(q) if split_decode else _pooled_output(q)
@@ -13326,6 +13341,7 @@ def attention_run(
                 dense_ori,
                 cmp_ratio,
                 ori_record_bytes,
+                win_span,
             )
             kernel_fn = sparse_flash_mla_csa_batched_kernel
     elif route == "os":
@@ -13615,28 +13631,32 @@ def _batched_csa_decode(
     ori_used,
 ):
     if (
-        layout_q != "TND"
+        layout_q not in ("TND", "BSND")
         or layout_kv != "PA_BBND"
-        or q.ndim != 3
-        or q.shape[1:] != (Q_ROWS, HEAD_DIM)
+        or q.ndim not in (3, 4)
+        or tuple(q.shape[-2:]) != (Q_ROWS, HEAD_DIM)
         or q.dtype != torch.bfloat16
         or not (
             (
                 cmp_kv is not None
                 and int(cmp_kv.shape[-1]) == FP4_REC_BYTES
-                and 0 < q.shape[0] <= _BATCHED_CSA_MAX_Q_ROWS
+                and 0 < int(q.numel()) // (Q_ROWS * HEAD_DIM) <= _BATCHED_CSA_MAX_Q_ROWS
             )
-            or _FUSED_MAX_Q_ROWS < q.shape[0] <= _BATCHED_CSA_MAX_Q_ROWS
+            or _FUSED_MAX_Q_ROWS < int(q.numel()) // (Q_ROWS * HEAD_DIM) <= _BATCHED_CSA_MAX_Q_ROWS
         )
-        or (
-            (ori_mask, cmp_mask, win_left, win_right) != (4, 0, KV_BLOCK - 1, 0)
-            and (ori_mask != 3 or cmp_mask not in (0, 3))
-            and not (ori_mask == 0 and cmp_mask == 0)
+        or not (
+            ori_mask in (0, 3, 4)
+            and (
+                (ori_mask, cmp_mask, win_left, win_right) == (4, 0, KV_BLOCK - 1, 0)
+                or (ori_mask == 4 and cmp_mask == 0 and win_right == 0
+                    and 0 <= win_left < KV_BLOCK)
+                or (ori_mask == 3 and cmp_mask in (0, 3))
+                or (ori_mask == 0 and cmp_mask == 0)
+            )
         )
         or ori_kv is None
         or cmp_kv is None
         or cmp_idx is None
-        or cu_q is None
         or ori_used is None
         or cmp_idx.ndim < 1
         or cmp_idx.shape[-1] % KV_BLOCK != 0
@@ -13646,11 +13666,28 @@ def _batched_csa_decode(
         or not cmp_kv.is_contiguous()
     ):
         return False
-    batch = cu_q.numel() - 1
-    if batch < 1 or q.shape[0] % batch:
+    if layout_q == "TND":
+        if q.ndim != 3 or cu_q is None:
+            return False
+        batch = int(cu_q.numel()) - 1
+        if batch < 1 or int(q.shape[0]) % batch:
+            return False
+        q_span = int(q.shape[0]) // batch
+        rows_total = int(q.shape[0])
+    else:
+        # BSND：q [B,S,N,D]，run() 会按 seqused_q 把有效行 pack 成连续行。
+        if q.ndim != 4 or q_used is None:
+            return False
+        batch = int(q.shape[0])
+        used = [int(v) for v in q_used.reshape(-1).tolist()]
+        if batch < 1 or len(used) != batch or len(set(used)) != 1:
+            return False
+        q_span = used[0]
+        if q_span < 1 or q_span > int(q.shape[1]):
+            return False
+        rows_total = batch * q_span
+    if rows_total <= 0 or rows_total > _BATCHED_CSA_MAX_Q_ROWS:
         return False
-    q_span = q.shape[0] // batch
-    # 每个序列 1.._FUSED_MAX_Q_SPAN 行的 decode（含 MTP draft 的 1 行）都走批量内联反量化。
     if q_span < 1 or q_span > _FUSED_MAX_Q_SPAN:
         return False
     _, query_offsets = _build_cu(cu_q, q_used, batch, None, q.device)
