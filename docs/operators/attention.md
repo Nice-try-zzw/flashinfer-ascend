@@ -13,7 +13,6 @@
 | MLA sparse | `sparse_flash_attention` | Ascend910B/Ascend910C 共用 arch22、本仓 AOT-only；没有同 op 的 CANN/Triton 生产实现 |
 | C4A4 分页 GQA | `quant_flash_attn_metadata`、`quant_flash_attn` | 面向 Ascend950 的 AICPU 调度与 Ascend C AOT 实现 |
 | 分组 QKV 重排 | `permute_qkv(q, k, v, split_size)` | Ascend910B/Ascend910C，arch22 向量核 AOT |
-| MLA QKV Prolog | `mla_qkv_prolog` | arch22 CATLASS Ascend C，支持 Ascend910B 和 Ascend910C |
 
 普通 single 的 auto 会读取全局默认，普通 batch Tensor 的非 reference plan 分支固定请求 cann；它们不是任意后端的统一占位接口。完整规则见 [后端路由](../concepts/backend-routing.md)。
 
@@ -26,36 +25,6 @@ output = flashinfer.single_prefill_with_kv_cache_catlass(q, k, v, backend="ascen
 ```
 
 该入口与普通 `attention.single_prefill` 是不同逻辑 op，不会仅因数学相似就自动混选 CANN。实验 Triton FA 需要独立 registry 作用域；默认生产集合不因此变化。
-
-## MLA QKV Prolog
-
-`flashinfer.attention.mla_qkv_prolog` 返回 FlashAttention 所需的有效 Q/K/V 行。AR 调用同时提供 `residual` 和 `gamma_input`，先做 FP32 残差加法与输入 RMSNorm。归一化结果舍入为 BF16 后乘 `gamma_input`。调用已归一化的 hidden 时省略这两个参数。
-
-| 参数 | 形状 | dtype 和布局 |
-| --- | --- | --- |
-| `hidden`、可选 `residual` | `[T,2048]` | BF16 |
-| `weight_a` | `[1344,2048]` | BF16，顺序拼接 `q_a_proj` 和 `kv_a_proj_with_mqa` |
-| `weight_q_b` | `[H*256,768]` | BF16，逐头 256 行 |
-| `weight_kv_b` | `[H*448,512]` | BF16，每头连续存储 192 行 K 内容、256 行 V |
-| `gamma_q`、`gamma_kv`、可选 `gamma_input` | `[768]`、`[512]`、`[2048]` | BF16 |
-| `cos`、`sin` | 各 `[T,32]` 或各 `[T,64]` | FP32。64 列时取偶数列作为对应通道对的频率 |
-| `prefix_k`、`prefix_v` | `[P,H,256]` | BF16。历史 K 已应用 RoPE |
-
-T 的范围为 1 至 16384，P 为 0 至 16384。每个 rank 的本地 head 数 H 从 `weight_q_b` 的行数推导，支持 `1/2/4/5/10/20`。P 为 0 时传入两个 `[0,H,256]` 张量。输出 Q 为 `[T,H,256]`，K 和 V 为 `[P+T,H,256]`，前 P 行保持历史值。所有张量在当前 rank 的 NPU 上使用连续物理 ND。RMSNorm 默认值为 `eps_input=1e-5`、`eps_q=1e-6`、`eps_kv=1e-6`。
-
-```python
-# Prepare packed weight_a once when loading the layer.
-weight_a = torch.cat((q_a_proj, kv_a_proj_with_mqa), dim=0)
-q, k, v = flashinfer.attention.mla_qkv_prolog(
-    hidden, weight_a, q_b_proj, kv_b_proj, gamma_q, gamma_kv,
-    cos, sin, prefix_k, prefix_v, residual=residual, gamma_input=gamma_input,
-    backend="ascendc",
-)
-```
-
-总头数为 20 时，支持 TP 宽度 `1/2/4/5/10/20`，各 rank 的 `H = 20 // tp_size`。各 rank 复制 `weight_a`、gamma 和同批 token 的 `hidden`、`cos`、`sin`。按头切分 Q-B 的 `[20,256,768]`、KV-B 的 `[20,448,512]`，每个 rank 取对应的连续 H 个头后展平前两维。历史缓存也按同一头区间切分。模型层负责跨卡通信和最终输出合并。
-
-可用 `out=(q_out, k_out, v_out)` 提供三个相应大小的独立输出缓冲。接口返回历史和新 token 的有效区，静态缓存容量由调用方管理。完整部署加载同一 SoC 的投影、输入 RMSNorm、Latent MIX、KV-B MIX 和独立后处理五个 AOT 包。A 投影与两路 latent RMSNorm 共用一次启动，T>128 时按行组交叠。KV-B 直接写最终 K/V。
 
 ## arch22 PermuteQkv
 

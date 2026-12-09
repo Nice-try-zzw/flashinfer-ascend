@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from flashinfer.jit.op_package import active_op_package
 from flashinfer.jit.tensor_adapter import package_tensor_runner
 from flashinfer.runtime import SchemaError
 
@@ -125,18 +124,24 @@ class MlaQkvPrologRunner:
 
 def make_runner(module, spec, recipe):
     from flashinfer.ascendc import load_contract
+    from flashinfer.jit.discovery import AotMissingError, get_op_package_index
     from flashinfer.operators.implementation import implementation_entries
 
     project = package_tensor_runner(module, recipe, spec=spec)
     available = {record["kernel_id"] for record in implementation_entries()}
+    index = get_op_package_index()
 
     def companion(name, implementation="native"):
         kernel_id = f"ascendc/attention/mla_qkv_prolog_{name}/{implementation}/{spec.target_soc}"
         if kernel_id not in available:
             return None
-        _, stage_recipe, stage_spec = load_contract(kernel_id)
-        stage = active_op_package(stage_recipe, stage_spec)
-        return None if stage is None else package_tensor_runner(stage, stage_recipe, spec=stage_spec)
+        descriptor, stage_recipe, stage_spec = load_contract(kernel_id)
+        try:
+            match = index.find(stage_spec, descriptor=descriptor, target_soc=spec.target_soc)
+        except AotMissingError:
+            return None
+        # The normal AOT activation already registered matching peers.
+        return package_tensor_runner(match.load(), stage_recipe, spec=stage_spec)
 
     return MlaQkvPrologRunner(
         project, companion("postprocess"), companion("input_norm"),
