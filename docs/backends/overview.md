@@ -65,7 +65,7 @@ print(cap.to_dict())
 | <a id="op-attention-batch-prefill-ragged"></a>`attention.batch_prefill_ragged` | `cann` | bfloat16, float16 | Ascend950 | **Partial** — logical=NHD,HND；head_dim 为 64 或 128 | [test_attention_cann.py](../../tests/operators/test_attention_cann.py)、[test_attention_reference.py](../../tests/framework/test_attention_reference.py) |
 | <a id="op-attention-decode"></a>`attention.decode` | `reference` | 由完整组合约束 | 未按 SoC 限制（仍受执行实现约束） | **Partial** — 显式参考；Host/数值对照测试不覆盖所有登记组合 | [test_attention_cann.py](../../tests/operators/test_attention_cann.py)、[test_attention_reference.py](../../tests/framework/test_attention_reference.py) |
 | <a id="op-attention-prefill"></a>`attention.prefill` | `reference` | 由完整组合约束 | 未按 SoC 限制（仍受执行实现约束） | **Partial** — 显式参考；Host/数值对照测试不覆盖所有登记组合 | [test_attention_cann.py](../../tests/operators/test_attention_cann.py)、[test_attention_reference.py](../../tests/framework/test_attention_reference.py) |
-| <a id="op-attention-mla-qkv-prolog"></a>`attention.mla_qkv_prolog` | `ascendc` | bfloat16, float32, none | Ascend910B, Ascend910C | **Partial** — 固定投影维度、ND、连续有效 K/V，AOT-only。A3 真机待验证 | [接口](../operators/attention.md#mla-qkv-prolog)、[数值测试](../../tests/operators/test_declared_implementations.py) |
+| <a id="op-attention-mla-qkv-prolog"></a>`attention.mla_qkv_prolog` | `ascendc` | bfloat16, float32, none | Ascend910B, Ascend910C | **Partial** — 固定投影维度、ND、连续有效 K/V，AOT-only | [接口](../operators/attention.md#mla-qkv-prolog)、[数值测试](../../tests/operators/test_declared_implementations.py) |
 | <a id="op-attention-single-decode"></a>`attention.single_decode` | `cann` | bfloat16, float16 | Ascend950 | **Partial** — logical=NHD,HND；head_dim 为 64 或 128 | [test_attention_cann.py](../../tests/operators/test_attention_cann.py)、[test_attention_reference.py](../../tests/framework/test_attention_reference.py) |
 | <a id="op-attention-single-prefill"></a>`attention.single_prefill` | `cann` | bfloat16, float16 | Ascend950 | **Partial** — logical=NHD,HND；head_dim 为 64 或 128 | [test_attention_cann.py](../../tests/operators/test_attention_cann.py)、[test_attention_reference.py](../../tests/framework/test_attention_reference.py) |
 | <a id="op-attention-permute-qkv"></a>`attention.permute_qkv` | `ascendc` | bfloat16, float16 | Ascend910B | **Partial** — 连续 ND，按组重排 Q/K/V；D 为 16 的倍数，受 UB 与偏移限制；AOT-only | [数值测试](../../tests/operators/test_declared_implementations.py) |
@@ -157,7 +157,7 @@ print(cap.to_dict())
 
 ## 图与实验实现
 
-图能力按实现和目标 SoC 登记。`cann/attention/single_decode_fia_v1` 为 `needs_param_update`，Ascend910B 与 Ascend910C 的 MLA Prolog 共用固定形状 `capture_safe` 路径。MLA Prolog 图回归在 Ascend910B3 实机通过，Ascend910C 实机待验证。通过 `python -m flashinfer list-kernels --all` 查询登记。[图模式](../npu_graph_extensions.md)
+图能力枚举中，`cann/attention/single_decode_fia_v1` 为 `needs_param_update`，其余默认实现声明 `not_capturable`。类名中的 `CUDAGraph`、固定 buffer 或 FakeTensor 不增加这个范围。
 
 实验 Triton FA 的作者记录采用独立 scope；可从对应的实验 scope 查询。其支持域与默认 CATLASS FA 的同名公共入口仍须分别核对。代码：[IMPLEMENTATION](../../flashinfer/triton/attention/single_prefill_catlass/implementation.py)、[tests/framework/test_single_decode_graph_real.py](../../tests/framework/test_single_decode_graph_real.py)。
 

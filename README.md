@@ -196,7 +196,7 @@ python -B -m flashinfer selftest
 
 | 方向 | 当前基础 | 扩展目标 |
 | --- | --- | --- |
-| 图模式 | 受限 CANN single-decode 参数更新接口、A2/A3 MLA Prolog 固定形状图重放（A2 实机验证） | 更多原生 AOT 图执行、资源准备复用、模型场景的 capture/replay 验证 |
+| 图模式 | 受限 CANN single-decode 参数更新接口；生产 Ascend C 实现保持 `NOT_CAPTURABLE` | 原生 AOT 图执行、资源准备复用、更多 Attention 场景的 capture/replay 验证 |
 | 调优 | 显式离线测量、记录存储与查询，路由复用有效结果 | 通用 AutoTuner 执行上下文、tactic 搜索及完整执行身份失效管理 |
 | 接口与后端一致性 | 部分 FlashInfer API 适配、统一逻辑 op 与多后端路由 | 补齐模型工作负载所需的参数与量化组合、等价后端及框架集成验证 |
 
