@@ -10,7 +10,7 @@
 #include "tiling/platform/platform_ascendc.h"
 #include "flashinfer_ascend/arch22/mla_qkv_prolog_fused_tiling.h"
 #include "flashinfer_ascend/arch22/mla_qkv_prolog_project_tiling.h"
-#include "../../mla_qkv_prolog_latent/include/flashinfer_ascend/arch22/mla_qkv_prolog_latent_tiling.h"
+#include "flashinfer_ascend/arch22/mla_qkv_prolog_latent_tiling.h"
 
 #define FI_STRING_INNER(value) #value
 #define FI_STRING(value) FI_STRING_INNER(value)

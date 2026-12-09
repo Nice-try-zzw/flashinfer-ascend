@@ -30,7 +30,6 @@ def _admit(_recipe, signature):
     return ()
 
 
-_SHARED_STAGES = ("input_norm", "latent", "kv_epilogue")
 _NATIVE_SYSTEM_WORKSPACE = 32 * 1024 * 1024
 _NATIVE_USER_WORKSPACE = 2 * MAX_TOKENS * (2048 + 1344 + 768 + 512)
 
@@ -44,11 +43,6 @@ _IMPLEMENTATION_OPTIONS = dict(
         op_type="FiMlaQkvPrologFused",
         tiling="FiMlaQkvPrologFusedTiling",
         includes=("include", "op_kernel"),
-        cmake="CMakeLists.txt",
-        shared_header_dirs=tuple(
-            f"csrc/kernels/attention/mla_qkv_prolog_{stage}/{directory}"
-            for stage in _SHARED_STAGES for directory in ("include", "op_kernel")
-        ),
         implementation="catlass",
         dependencies=(BuildDependency("catlass", CATLASS_REVISION),),
         definitions=("CATLASS_ARCH=2201",),
