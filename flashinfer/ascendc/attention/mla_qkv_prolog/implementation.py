@@ -6,7 +6,8 @@ from flashinfer.operators.attention.mla_qkv_prolog.operator import (
     DTYPE_SIGNATURES, MAX_TOKENS, OPERATOR, shape_contract,
 )
 from flashinfer.operators.author_api import Support
-from flashinfer.runtime import ShapeRange
+from flashinfer.runtime import GraphCapability, ShapeRange
+from flashinfer.runtime.schema import GraphReplaySpec
 from flashinfer.runtime.targets import ARCH22_SOCS
 
 from .runner import make_runner
@@ -28,17 +29,9 @@ def _admit(_recipe, signature):
     return ()
 
 
-IMPLEMENTATIONS = AscendCImplementation.for_targets(
+_IMPLEMENTATION_OPTIONS = dict(
     operator=OPERATOR,
     name="catlass",
-    default_target="Ascend910B",
-    support=Support(
-        soc_models=ARCH22_SOCS,
-        dtypes=("bfloat16", "float32", "none"),
-        dtype_signatures=DTYPE_SIGNATURES,
-        specializations=(("tensor_contract", ("supported",)),),
-        shape_ranges=tuple(ShapeRange("T", index, 0, 1, MAX_TOKENS) for index in (0, 6, 7, 12)),
-    ),
     build=BuildConfig(
         device="op_kernel/project.cpp",
         host=("op_host/project.cpp",),
@@ -68,4 +61,33 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
     runner_factory=make_runner,
 )
 
+
+def _implementation(target):
+    implementation, = AscendCImplementation.for_targets(
+        default_target="Ascend910B" if target == "Ascend910B" else None,
+        support=Support(
+            soc_models=(target,),
+            dtypes=("bfloat16", "float32", "none"),
+            dtype_signatures=DTYPE_SIGNATURES,
+            specializations=(("tensor_contract", ("supported",)),),
+            shape_ranges=tuple(ShapeRange("T", index, 0, 1, MAX_TOKENS) for index in (0, 6, 7, 12)),
+        ),
+        graph_capability=GraphCapability.CAPTURE_SAFE,
+        graph_replay=GraphReplaySpec(
+            validated_kernel_id=f"ascendc/attention/mla_qkv_prolog/catlass/{target}",
+            validation_tests=(
+                "tests/operators/test_mla_qkv_prolog.py::test_public_fixed_shape_graph_replay",
+            ),
+            validated_environment=(
+                "Shared arch22 capture path. Device replay tested on Ascend910B3 "
+                "with CANN 9.3.0 and TorchNPU 2.10.0. Ascend910C builds verified."
+            ),
+            strategy="none",
+        ),
+        **_IMPLEMENTATION_OPTIONS,
+    )
+    return implementation
+
+
+IMPLEMENTATIONS = tuple(_implementation(target) for target in ARCH22_SOCS)
 IMPLEMENTATION = IMPLEMENTATIONS[0]

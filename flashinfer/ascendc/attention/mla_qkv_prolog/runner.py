@@ -1,9 +1,10 @@
-"""Assemble the single-card prolog from CATLASS and Ascend C stages."""
+"""Assemble the rank-local prolog from CATLASS and Ascend C stages."""
 
 from dataclasses import dataclass
 
 from flashinfer.jit.op_package import active_op_package
 from flashinfer.jit.tensor_adapter import package_tensor_runner
+from flashinfer.runtime import SchemaError
 
 
 def _input_norm(hidden, residual, gamma, eps):
@@ -72,6 +73,14 @@ class MlaQkvPrologRunner:
         prefix_k, prefix_v, residual, gamma_input, q, k, v, *, eps_input, eps_q, eps_kv,
     ):
         import torch_npu
+
+        if (self.latent is None or self.kv_epilogue is None
+                or (residual is not None and self.input_norm is None)):
+            if torch_npu.npu.is_current_stream_capturing():
+                raise SchemaError(
+                    "MLA Prolog capture requires the Latent and KV-B MIX AOT packages "
+                    "and the Input RMSNorm AOT package when residual is supplied"
+                )
 
         if residual is not None:
             if self.input_norm is None:

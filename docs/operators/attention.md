@@ -13,7 +13,7 @@
 | MLA sparse | `sparse_flash_attention` | Ascend910B/Ascend910C 共用 arch22、本仓 AOT-only；没有同 op 的 CANN/Triton 生产实现 |
 | C4A4 分页 GQA | `quant_flash_attn_metadata`、`quant_flash_attn` | 面向 Ascend950 的 AICPU 调度与 Ascend C AOT 实现 |
 | 分组 QKV 重排 | `permute_qkv(q, k, v, split_size)` | Ascend910B/Ascend910C，arch22 向量核 AOT |
-| 单卡 MLA QKV Prolog | `mla_qkv_prolog` | arch22 CATLASS Ascend C，Ascend910B3 实机验证，Ascend910C 交叉编译 |
+| MLA QKV Prolog | `mla_qkv_prolog` | arch22 CATLASS Ascend C，Ascend910B3 实机验证，Ascend910C 交叉编译 |
 
 普通 single 的 auto 会读取全局默认，普通 batch Tensor 的非 reference plan 分支固定请求 cann；它们不是任意后端的统一占位接口。完整规则见 [后端路由](../concepts/backend-routing.md)。
 
@@ -27,7 +27,7 @@ output = flashinfer.single_prefill_with_kv_cache_catlass(q, k, v, backend="ascen
 
 该入口与普通 `attention.single_prefill` 是不同逻辑 op，不会仅因数学相似就自动混选 CANN。实验 Triton FA 需要独立 registry 作用域；默认生产集合不因此变化。
 
-## 单卡 MLA QKV Prolog
+## MLA QKV Prolog
 
 `flashinfer.attention.mla_qkv_prolog` 返回 FlashAttention 所需的有效 Q/K/V 行。AR 调用同时提供 `residual` 和 `gamma_input`，先做 FP32 残差加法与输入 RMSNorm。归一化结果舍入为 BF16 后乘 `gamma_input`。调用已归一化的 hidden 时省略这两个参数。
 
@@ -53,9 +53,9 @@ q, k, v = flashinfer.attention.mla_qkv_prolog(
 )
 ```
 
-对总头数为 20 的模型做张量并行时，`H = 20 // tp_size`。各 rank 复制 `weight_a`、gamma 和同批 token 的 `hidden`、`cos`、`sin`。按头切分 Q-B 的 `[20,256,768]`、KV-B 的 `[20,448,512]`，每个 rank 取对应的连续 H 个头后展平前两维。历史缓存也按同一头区间切分。每个 rank 调用并消费自己的 Q/K/V，模型层负责跨卡通信和最终输出合并。
+总头数为 20 时，支持 TP 宽度 `1/2/4/5/10/20`，各 rank 的 `H = 20 // tp_size`。各 rank 复制 `weight_a`、gamma 和同批 token 的 `hidden`、`cos`、`sin`。按头切分 Q-B 的 `[20,256,768]`、KV-B 的 `[20,448,512]`，每个 rank 取对应的连续 H 个头后展平前两维。历史缓存也按同一头区间切分。模型层负责跨卡通信和最终输出合并。
 
-可用 `out=(q_out, k_out, v_out)` 提供三个相应大小的独立输出缓冲。接口返回历史和新 token 的有效区，静态缓存容量由调用方管理。完整部署加载同一 SoC 的投影、输入 RMSNorm、Latent MIX、KV-B MIX 和独立后处理五个 AOT 包。A 投影与两路 latent RMSNorm 共用一次启动，T>128 时按行组交叠。KV-B 直接写最终 K/V。图能力声明为 `NOT_CAPTURABLE`。[设计和回放命令](../../tools/mla_qkv_prolog/DESIGN.md) · [实机验收](../../tools/mla_qkv_prolog/RESULTS.md)
+可用 `out=(q_out, k_out, v_out)` 提供三个相应大小的独立输出缓冲。接口返回历史和新 token 的有效区，静态缓存容量由调用方管理。完整部署加载同一 SoC 的投影、输入 RMSNorm、Latent MIX、KV-B MIX 和独立后处理五个 AOT 包。A 投影与两路 latent RMSNorm 共用一次启动，T>128 时按行组交叠。KV-B 直接写最终 K/V。A2/A3 共用固定形状 ACLGraph 路径。A2 实机验证通过，A3 已交叉编译，真机图回归待完成。[设计和回放命令](../../tools/mla_qkv_prolog/DESIGN.md) · [实机验收](../../tools/mla_qkv_prolog/RESULTS.md)
 
 ## arch22 PermuteQkv
 

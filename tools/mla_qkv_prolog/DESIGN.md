@@ -1,13 +1,14 @@
-# 单卡 MLA QKV Prolog
+# MLA QKV Prolog
 
 目标为 Ascend910B 与 Ascend910C，Cube kernel 使用 CATLASS Ascend C `Arch::AtlasA2`，
-输入、归一化 latent 和输出为 BF16。Ascend910B3 已实机验证，Ascend910C 已完成交叉编译。
+输入、归一化 latent 和输出为 BF16。支持 TP 头分片，每次调用处理当前 rank 的 Q/K/V。
+Ascend910B3 已实机验证，Ascend910C 已完成交叉编译。
 调用入口和边界见
-[Attention 接口](../../docs/operators/attention.md#单卡-mla-qkv-prolog)。
+[Attention 接口](../../docs/operators/attention.md#mla-qkv-prolog)。
 
 ## 样本与计算边界
 
-回放 `glm-image2-ar-mla-prolog-case1-samples.zip` 中 decoder block 1 的真实激活。
+回放 `glm-image2-ar-mla-prolog-case1-samples.zip` 中 decoder block 1 的真实激活，样本为 TP1（H=20）。
 回放器校验样本文件摘要，并以样本 `golden.py` 的计算顺序独立在 CPU 上生成期望输出。
 
 | 场景 | T / P | RoPE cos、sin | 输出 Q / K / V |
@@ -15,7 +16,7 @@
 | Prefill | 91 / 0 | 各 [91,32] | 各 [91,20,256] |
 | 首步 decode | 1 / 91 | 各 [1,64] | [1,20,256] / [92,20,256] / [92,20,256] |
 
-两路 A 权重按出通道拼接，B 使用原始 `kv_b_proj[8960,512]`。Q、KV latent 分别按
+两路 A 权重按出通道拼接，样本的 KV-B 使用原始 `kv_b_proj[8960,512]`。Q、KV latent 分别按
 768 和 512 维归一化。Q 和 K 的 64 维尾部按相邻偶奇维以 FP32 旋转，回写 BF16。
 输入 RMSNorm 在乘 gamma 前舍入为 BF16，latent RMSNorm 在乘 gamma 后舍入。
 已有 K/V 按 BF16 原样复制到输出头部。样本的 decode position=91 与历史长度一致。
@@ -31,7 +32,7 @@ decode 新增的 K、V 行独立检查，历史行做逐位比较。
 每次 Prolog 调用在一个 rank 的 NPU 上执行。对于总计 20 个头的均匀 TP 切分，
 第 `rank` 份投影和缓存使用头区间 `[rank*H,(rank+1)*H)`。
 
-| TP 卡数 | 每卡 H | Q-B 权重 | KV-B 权重 |
+| TP 宽度 | 每 rank H | Q-B 权重 | KV-B 权重 |
 | ---: | ---: | --- | --- |
 | 1 | 20 | `[5120,768]` | `[8960,512]` |
 | 2 | 10 | `[2560,768]` | `[4480,512]` |
@@ -140,3 +141,11 @@ python -B -m tools.mla_qkv_prolog.profile_zip \
 ```
 
 运行结果见 [验证报告](RESULTS.md)。
+
+## 固定形状 ACLGraph
+
+Ascend910B 和 Ascend910C 的公开接口共用 `CAPTURE_SAFE` 路径。捕获使用当前 SoC 的投影、Latent MIX 和 KV-B MIX AOT，启用残差相加和输入归一化时还使用输入 RMSNorm AOT。独立后处理包用于 eager 回退。Ascend910B3 已进行实机捕获和重放，Ascend910C 已交叉编译，真机图回归待完成。
+
+每个 rank 在图外用最终参数完成一次 eager 预热，再在该 rank 的 NPU 上 capture。图支持功能式返回和预分配 `out`。重放沿用捕获时的输入和输出地址、T/P/H、dtype、布局和 host 侧 epsilon。每次重放前可在相同地址原位更新输入、RoPE 或历史 K/V 张量的数据。形状、缓冲区绑定或标量参数改变时重新捕获。固定容量 KV 缓存若切换新行输出切片，也要为新的输出地址重新捕获。模型负责跨 rank 通信和图调度。[图测试](../../tests/operators/test_mla_qkv_prolog.py)
+
+双卡验收采用每 rank 一个进程。进程内切换设备时，TorchNPU 的默认 capture stream 会复用首次创建的 stream。单进程管理多张卡时，为每张卡创建自己的 capture stream，并在对应设备上下文中重放。

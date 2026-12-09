@@ -1,6 +1,6 @@
-# 单卡 MLA QKV Prolog 验收
+# MLA QKV Prolog 验收
 
-Ascend910B3 实机使用 CANN 9.3.0、Torch/TorchNPU 2.10.0 和 CATLASS v2.2.0。单卡自检返回 `True 1 Ascend910B3`。最终 AOT 共构建 10 份，Ascend910B 和 Ascend910C 各 5 份。Ascend910C 仅完成交叉编译，设备精度和性能证据均来自 Ascend910B3。[构建与回放](DESIGN.md#构建与回放)
+Ascend910B3 实机使用 CANN 9.3.0、Torch/TorchNPU 2.10.0 和 CATLASS v2.2.0。设备自检返回 `True 1 Ascend910B3`，该自检进程可见一张卡。最终 AOT 共构建 10 份，Ascend910B 和 Ascend910C 各 5 份。Ascend910C 仅完成交叉编译，设备精度和性能证据均来自 Ascend910B3。[构建与回放](DESIGN.md#构建与回放)
 
 ## 数值验收
 
@@ -63,7 +63,7 @@ python -B tools/run_regression.py --profile full --soc A2 \
   tests/packaging/test_operator_packages_real.py
 ```
 
-最终版 A2 定向回归 37 项通过，0 失败、0 跳过，其中 32 项为 `real_compile`。覆盖独立 golden、公开接口与 AOT 路由、`out` 身份、非默认流、队列模式 0/1/2，以及 AOT 的缺失和损坏处理。最终组合包的全仓回归、公共入口 ACLGraph capture/replay、原始训练权重下的捕获对拍和 Ascend910C 实机运行均未验证。[算子专项测试](../../tests/operators/test_mla_qkv_prolog.py) · [AOT 通用测试](../../tests/packaging/test_operator_packages_real.py)
+最终版 A2 定向回归 37 项通过，0 失败、0 跳过，其中 32 项为 `real_compile`。覆盖独立 golden、公开接口与 AOT 路由、`out` 身份、非默认流、队列模式 0/1/2，以及 AOT 的缺失和损坏处理。最终组合包的全仓回归、该轮公共入口 ACLGraph capture/replay、原始训练权重下的捕获对拍和 Ascend910C 实机运行均未验证。[算子专项测试](../../tests/operators/test_mla_qkv_prolog.py) · [AOT 通用测试](../../tests/packaging/test_operator_packages_real.py)
 
 ## TP 本地头数验收
 
@@ -84,9 +84,9 @@ RoPE 输入和预分配输出。另一组是 `T=257,P=0`、已归一化的 prefi
 RoPE 输入。每组都对拍独立 CPU golden 和同输入的 H=20 算子输出，历史 K/V 逐位检查。
 验证脚本在 CPU 上拼接各 rank 的输出。
 
-| TP | 每 rank H | A2 单卡逐 rank 回归 | A2 多卡验证 |
+| TP | 每 rank H | A2 同一设备逐 rank 回归 | A2 多设备逐 rank 对拍 |
 | ---: | ---: | --- | --- |
-| 1 | 20 | 通过 | 单卡场景 |
+| 1 | 20 | 通过 | 单 rank 场景 |
 | 2 | 10 | 通过 | 2 卡，逐位一致 |
 | 4 | 5 | 通过 | 4 卡，逐位一致 |
 | 5 | 4 | 通过 | 5 卡，逐位一致 |
@@ -112,3 +112,37 @@ T=1 和 T=129 的 BF16 midpoint 用例逐项对比 CPU golden，packed A、Q lat
 单例 60 秒上限，未生成精度结果。宿主专项通过 30 项。
 A3 原生 RMSNorm 和 MatMulV2 的仿真环境缺少
 相应原生算子产物，原生逐位对拍和 Ascend910C 真机验证仍待完成。
+
+## ACLGraph 验收
+
+Ascend910B 和 Ascend910C 的公开入口共用 `CAPTURE_SAFE` 声明和固定形状图路径，分别加载对应
+SoC 的 AOT。统一声明后重新冻结并导出 A2/A3 各 5 个 AOT 包。实机回归使用 Ascend910B3、
+CANN 9.3.0、TorchNPU 2.10.0，设备自检返回 `True 1 Ascend910B3`。
+
+| 环境 | 结果 |
+| --- | --- |
+| 默认队列，A2 MLA 专项 | 112 项通过，0 失败、0 跳过，含 26 个图用例 |
+| `TASK_QUEUE_ENABLE=0`，A2 图专项 | 26 项通过，0 失败、0 跳过 |
+| Ascend910C 交叉编译和用例收集 | 5 个 AOT 包构建通过，同一组 26 个图用例可收集 |
+| 此前 A2 双卡 TP2，每卡一个进程、H=10 | 32 次 rank 重放与各自 eager 逐位一致，按头拼接的 Q/K/V 与 H=20 eager 逐位一致 |
+| 独立环境安装统一 A2/A3 wheel | 两个目标的图声明一致，内置 AOT 在 A2 上的 `T=1,P=91,H=4` 和 `T=257,P=0,H=10` 重放通过 |
+
+合入算子重命名和 A3 归一化修复后，重新构建 A2/A3 各 5 个 AOT 包及 wheel。A2 默认队列
+专项回归 113 项通过，0 失败、0 跳过。`TASK_QUEUE_ENABLE=0` 的 26 项图回放全部通过。
+
+覆盖全部 6 种本地头数的 `T=1/P=91` decode 和 `T=257/P=0` prefill，另含
+`H=5,T=1025,P=17` 的长 prefill。每种用例测试功能式和预分配 `out` 两种入口。
+每张图原位交替更新输入、RoPE 和历史数据，清空输出后重放 4 次。结果与对应 eager Q/K/V
+逐位一致，eager 输出通过独立 CPU golden 精度校验，历史 K/V 逐位保留。
+
+```bash
+python -B tools/run_regression.py --profile full --soc A2 \
+  -k 'mla_qkv_prolog' tests/operators/test_mla_qkv_prolog.py \
+  tests/operators/test_declared_implementations.py
+TASK_QUEUE_ENABLE=0 python -B tools/run_regression.py --profile full --soc A2 \
+  -k 'public_fixed_shape_graph_replay' tests/operators/test_mla_qkv_prolog.py
+```
+
+Ascend910C 实机重放使用同一个图专项入口，将 `--soc A2` 改为 `--soc A3`。Ascend910C
+ACLGraph、模型端到端入图和原始训练权重对拍仍待实机验证。
+[调用约束](DESIGN.md#固定形状-aclgraph) · [专项测试](../../tests/operators/test_mla_qkv_prolog.py)

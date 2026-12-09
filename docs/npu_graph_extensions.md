@@ -4,13 +4,15 @@
 
 ## 当前范围
 
-源码全局只有 `cann/attention/single_decode_fia_v1` 声明 `needs_param_update`；其余默认实现均声明 `not_capturable`。运行 `python -m flashinfer list-kernels --all` 可查看当前每个实现的图能力。类名带 CUDAGraph、FakeTensor 或“固定尺寸”不构成图证据。
+图能力按具体实现和目标 SoC 声明。运行 `python -m flashinfer list-kernels --all` 可查看当前每个实现的图能力。
 
-该 single-decode 声明限定 Ascend950、BSND `.out`、固定 workspace/out、无 mask；query 为 `[1,1,8,64]`，K/V 为 `[1,1024,2,64]`、FP16/BF16、8/2 heads、scale=0.125、返回 LSE。更新的逻辑 KV 长度是长度为 1 的 host list，元素范围 1..1024。
+`cann/attention/single_decode_fia_v1` 声明 `needs_param_update`，限定 Ascend950、BSND `.out`、固定 workspace/out、无 mask。query 为 `[1,1,8,64]`，K/V 为 `[1,1024,2,64]`，使用 FP16/BF16、8/2 heads、scale=0.125 并返回 LSE。更新的逻辑 KV 长度是长度为 1 的 host list，元素范围 1..1024。
 
 这不是通用 single/batch/paged 动态图支持；公共入口是否能提供该声明所需资源也要核对。真实证据入口是 [图验证测试](../tests/framework/test_single_decode_graph_real.py)，完整模型与其他输入不能由此推断。
 
 公共 `flashinfer.decode.SingleDecodeWithKVCacheWrapper` 在捕获外执行 `plan()`、`warmup()`，在调用方 capture 内执行 `recording(graph)` 与恰好一次 `run()`。一张图只绑定一个此类 wrapper；每次重放均调用 `before_replay(kv_seq_len, stream=...)` 后再调用 wrapper 的 `replay()`，不能绕过更新检查直接重放底层图。捕获后不能再次 `plan()` 或替换固定资源。通用 prepared、多 wrapper 协调和动态 batch 图仍是 [设计目标](features/wrapper-and-aclgraph-design.md)。
+
+Ascend910B 和 Ascend910C 的 MLA Prolog 共用 `capture_safe` 路径，覆盖固定 rank、本地头数、序列形状和缓冲区的重放。先在图外完成 eager 预热，在同一地址原位更新张量内容后可直接重放。epsilon 等 host 标量沿用捕获值。当前实机图证据来自 Ascend910B3。[MLA Prolog 图接入](../tools/mla_qkv_prolog/DESIGN.md#固定形状-aclgraph)
 
 ## NPU 扩展接口
 
@@ -32,6 +34,6 @@
 2. 通过实际公开/所选 runner 路径验证 eager、capture 和多次 replay 的数值一致。
 3. 补地址、shape、范围、漏更新、重绑、stream 与失败恢复的负例。
 4. 声明 GraphReplaySpec：kernel 绑定、策略、逻辑到原生字段映射、固定条件、参数范围、测试与环境证据。
-5. 在对应目标环境完成真实验收后才提升 graph_capability，不能用模拟调用或能编译替代。
+5. 通过真实设备验证图路径。共用图路径时按目标 SoC 记录实际运行和交叉编译的范围。
 
 图扩展仍需解决原生 tiling/executor、workspace、同步和资源寿命问题，目标与验收条件见 [规划](roadmap.md)。源码：[NPU 接口](../flashinfer/npu.py)、[参数更新](../flashinfer/runtime/_graph_params.py)、[CANN Attention](../flashinfer/cann/attention/_shared.py)。
