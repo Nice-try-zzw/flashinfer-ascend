@@ -4643,13 +4643,9 @@ def lse_copy_out(sync, bufs, lse_tensor, task, m, rows, slot=0, row_base=None, v
         _signal_pipe(sync.lse_mte3_v)
 
 
-PHY_ELEMS_PER_LOOP = 128
-PHY_ELEMS_PER_REG = 64
-PHY_ADDR_PER_LOOP = 256
-PHY_ADDR_PER_REG = 128
-PHY_INVALID = -1
 _PAIR_ELEM_BYTES = 2
-_SPARSE_BLOCK_SIZE = 1
+# Paired-address sentinel: two row offsets are packed as lo | hi << 30.
+_PAIR_ADDR_HI = 1073741824
 
 
 class TraceFidelityError(RuntimeError):
@@ -4832,7 +4828,6 @@ def _stage_indexed_kv_chunk(
         if pa_block_size > 0:
             blk = src // pa_block_size
             off = src - blk * pa_block_size
-            phys = blk
             phys = block_table[bt_seq * bt_max + blk]
             if phys < 0:
                 phys = 0
@@ -4949,7 +4944,7 @@ def _stage_ring_kv_chunk(
                 v = 0
             addr_t = addr_t + ((row_base + v).to(tla.Int64) * tla.Int64(HEAD_DIM),)
         pair_lo = tla.Int64(HEAD_DIM)
-        pair_hi = tla.Int64(1073741824)
+        pair_hi = tla.Int64(_PAIR_ADDR_HI)
         pair_zero = tla.Int64(0)
         for p in static_range(4):
             row_a = blk_base + 2 * p
@@ -5031,7 +5026,6 @@ def gather_kv_rows(
     slot,
     slot_stride,
     ws_base=0,
-    announce: bool = True,
     block_table=None,
     bt_seq=0,
     bt_max=0,
@@ -5117,7 +5111,6 @@ def gather_kv_rows_pa_pairwise(
     slot,
     slot_stride,
     ws_base=0,
-    announce: bool = True,
     block_table=None,
     bt_seq=0,
     bt_max=0,
@@ -5133,7 +5126,7 @@ def gather_kv_rows_pa_pairwise(
         n_chunks = (my_rows + KV_UNIT - 1) // KV_UNIT
         pair_zero = tla.Int64(0)
         pair_one = tla.Int64(1)
-        pair_hi = tla.Int64(1073741824)
+        pair_hi = tla.Int64(_PAIR_ADDR_HI)
         for c in tla.range(n_chunks):
             line0 = my_start + c * KV_UNIT
             rows_out = my_rows - c * KV_UNIT
@@ -5302,11 +5295,10 @@ def gather_kv_rows_ring(
     slot_stride,
     idx_slot,
     ws_base=0,
-    announce: bool = True,
 ):
-    require_configured("gather_kv_rows_vec")
+    require_configured("gather_kv_rows_ring")
     if _TRACE_STAGE:
-        require_share("gather_kv_rows_vec")
+        require_share("gather_kv_rows_ring")
     with tla.vector():
         my_start, my_rows = _gather_partition(n_rows)
         n_chunks = (my_rows + KV_UNIT - 1) // KV_UNIT
@@ -10399,8 +10391,7 @@ def _original_sparse_pipeline(
             n_steps_g = (total_tasks + q_bn - 1) // q_bn
             if n_steps_g < 0:
                 n_steps_g = tla.as_numeric(0)
-            if _PAIRED:
-                s2_budget = tiling[c_one] * n_steps_g
+            s2_budget = tiling[c_one] * n_steps_g
     for step in tla.range(n_steps + 1):
         task = task0 + step * q_bn
         n_tiles = tla.as_numeric(0)
@@ -10893,10 +10884,7 @@ def _original_sparse_pipeline(
     else:
         if _PAIRED:
             for _k in tla.range(s2_budget):
-                if _PAIRED:
-                    pair_rendezvous(sync)
-                else:
-                    split_g_mte2_pair(sync)
+                pair_rendezvous(sync)
         with tla.vector():
             _signal_pipe(sync.init_mte3_v)
         verify_trace_closed("ocs")
@@ -11877,8 +11865,6 @@ def _rolling_hca_pv(buf, out, token, slot, cmp_width, sync, inline_records: tla.
             pa = _matrix_tile(pc, 0, part * KV_BLOCK, m, width)
             # The compressed part is only a few keys wide, so fold as many
             # output dim panels into one mmad as a single L0B slot can hold.
-            # The compressed part is only a few keys wide, so fold as many
-            # output dim panels into one mmad as a single L0B slot can hold.
             tight = ((D_CHUNK * KV_BLOCK) // cmp_width) // D_CHUNK * D_CHUNK
             panel = D_CHUNK + part * (tight - D_CHUNK)
             panels = HEAD_DIM // panel
@@ -12138,6 +12124,7 @@ def _cube_cores(device):
 
 def _tla_tensor(value, layout_tag=None, element_type=None):
     key = (
+        value.device,
         value.data_ptr(),
         tuple(value.shape),
         value.dtype,
@@ -13440,6 +13427,8 @@ def attention_run(
         id(kernel_fn),
         str(device),
         str(dtype),
+        kv2.dtype,
+        None if cmp2 is None else cmp2.dtype,
         tuple(tensor_shapes),
         tuple((int(v) for v in const_args)),
     )
