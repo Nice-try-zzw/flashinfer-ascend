@@ -9650,6 +9650,26 @@ def _swa_load_tile(
             ori_pa_block_size,
             ori_pa_stride,
         )
+    elif rolling_records:
+        # 544B 记录：按块表把本 tile 的逻辑窗口 gather 到 UB（MTE2），就地反量化
+        # 成 nZ 布局后写入 L1（MTE3）。同步沿用 CSA decode 的 kv_l1_free /
+        # kv_stage_ready，省掉整段 bf16 物化与 page gather。
+        gather_decode_kv_to_l1(
+            sync,
+            bufs,
+            kv,
+            ori_bt,
+            0,
+            ori_bt,
+            seq,
+            ori_pa_max_blocks,
+            ori_pa_block_size,
+            start_idx + i * KV_BLOCK,
+            n_load0,
+            slot_k0,
+            False,
+            record_bytes=REC_BYTES,
+        )
     elif ori_pa_block_size > 0:
         ft = 1
         if i > 0:
@@ -9787,7 +9807,7 @@ def sparse_flash_mla_swa_kernel(
         need_lse_war=enable_lse == 1,
         two_q_slots=rolling,
         vector_query=rolling,
-        need_fused_dequant=rolling,
+        need_fused_dequant=rolling or rolling_records,
         direct_kv=rolling_records,
     )
     ub_storage = None
@@ -9800,6 +9820,7 @@ def sparse_flash_mla_swa_kernel(
         preload=True,
         rolling=rolling,
         kv_pad=1 if rolling_records else 0,
+        kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT if rolling_records else 0,
         stat_pad=VL if rolling_records else 0,
         ub_arena=_phase_view(ub_storage),
         reuse_initial_window=reuse_initial_window,
@@ -12988,7 +13009,8 @@ def attention_run(
             and (ori_win_right == 0)
             and (pa_o_bs >= KV_BLOCK)
             and (pa_o_bs % KV_BLOCK == 0)
-            and (cu_kv[-1] >= KV_BLOCK),
+            and (cu_kv[-1] >= KV_BLOCK)
+            and (not rolling_records),
             rolling_records,
             balance_task_ranges,
             rolling_records and block_num == 28,
@@ -13572,6 +13594,9 @@ _FUSED_MAX_Q_ROWS = 128
 _BATCHED_CSA_MAX_Q_ROWS = 16384
 _FUSED_MAX_Q_SPAN = _BATCHED_CSA_MAX_Q_ROWS
 _FUSED_MAX_WIN = 512
+# 纯 SWA 窗口内联反量化在 40 核上约 256 行内优于稠密回退（384 行持平、更大更慢）：
+# 稠密反量化 kernel 可跨核并行，而窗口反量化落在 attention 的 AIV 关键路径上。
+_SWA_RECORDS_MAX_ROWS = 256
 
 
 def _fused_dequant_ok(
@@ -13963,8 +13988,12 @@ def run(
     return_plan=False,
 ):
     """Run mixed-quantized MLA on the current NPU stream."""
-    # 记录路径固定为 544B/320B。
-    rolling_records = False
+    # 记录路径固定为 544B/320B：纯 SWA 窗口（无 cmp）也可直供 swa kernel 内联反量化。
+    rolling_records = _swa_records_ok(
+        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+        layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
+        ori_win_left, ori_win_right, topk_value_mode,
+    )
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
     if rope_head_dim is not None and int(rope_head_dim) != ROPE_DIM:
@@ -14798,6 +14827,55 @@ def _compact_records(kv, pages, fp4):
     return dense, index is not None
 
 
+def _swa_records_ok(
+    q,
+    ori_kv,
+    cmp_kv,
+    ori_sparse_indices,
+    cmp_sparse_indices,
+    layout_q,
+    layout_kv,
+    ori_mask_mode,
+    cmp_mask_mode,
+    ori_win_left,
+    ori_win_right,
+    topk_value_mode,
+):
+    """纯 SWA（无 cmp）能否把 544B 记录直接喂给 swa kernel 的窗口内联反量化。
+
+    swa kernel 的归一化向量段按 m=64（每 AIV 32 行）展开，且一次 softmax 只覆盖
+    一个 KV tile，因此这里只放行 heads=64、单 tile 可见窗口的形态；其余仍走稠密
+    反量化路径，保证任意场景都能算。
+    """
+    if not _FUSED_DEQUANT:
+        return False
+    if cmp_kv is not None or cmp_sparse_indices is not None:
+        return False
+    if ori_kv is None or ori_kv.dtype != torch.uint8 or not ori_kv.is_contiguous():
+        return False
+    if (
+        layout_q not in ("TND", "BSND")
+        or layout_kv != "PA_BBND"
+        or ori_sparse_indices is not None
+        or int(topk_value_mode) != 1
+        or int(cmp_mask_mode) != 0
+    ):
+        return False
+    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
+        return False
+    if int(ori_mask_mode) != 4:
+        return False
+    heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
+    if heads != 64:
+        return False
+    rows = int(q.shape[0]) if layout_q == "TND" else int(q.shape[0]) * int(q.shape[1])
+    # rows==1 时 run() 会把 g_split 提到 4，m 不再是 64。
+    if rows <= 1 or rows > _SWA_RECORDS_MAX_ROWS:
+        return False
+    # 单 tile 窗口：right==0 且窗口不超过一个 KV tile，softmax 才只覆盖一次。
+    return int(ori_win_right) == 0 and 0 <= int(ori_win_left) <= KV_BLOCK - 1
+
+
 def _fused_records_ok(
     q,
     ori_kv,
@@ -14822,6 +14900,12 @@ def _fused_records_ok(
     （decode / MTP draft / 短 prefill 块）的形态下支持 544B/320B 记录；
     其他形态仍走本文件的稠密反量化路径，避免错误复用专用 kernel。
     """
+    if cmp_kv is None:
+        return _swa_records_ok(
+            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+            layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
+            ori_win_left, ori_win_right, topk_value_mode,
+        )
     if layout_kv != "PA_BBND" or cmp_kv is None or cmp_sparse_indices is None:
         return False
     if ori_sparse_indices is not None:
@@ -14989,7 +15073,9 @@ def run_records(
     ori_dense = None
     ori_compact = False
     ori_bt_use = ori_block_table
-    if ori_sparse_indices is not None and int(ori_mask_mode) != 4:
+    # 只要给了 ori 稀疏索引，就按“索引实际命中的页”紧凑反量化；mask4 窗口此时
+    # 不参与寻址（OS 路由用索引），否则会退化成整表物化。
+    if ori_sparse_indices is not None:
         batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
         ori_pages = (
             None
