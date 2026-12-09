@@ -28,7 +28,7 @@ _GRAPH_REPLAY = GraphReplaySpec(
     strategy="none",
     tensor_metadata=(
         ("q", (32, 64, 512), ("bfloat16",)),
-        ("ori_kv", (16, 128, 1, 608), ("uint8",)),
+        ("ori_kv", (16, 128, 1, 544), ("uint8",)),
         ("cmp_kv", (8, 128, 1, 320), ("uint8",)),
         ("cmp_sparse_indices", (32, 512), ("int32",)),
         ("ori_block_table", (8, 64), ("int32",)),
@@ -48,8 +48,8 @@ IMPLEMENTATION = CatlassDslImplementation(
     target_soc="Ascend950",
     support=Support(
         dimensions={
-            "Tokens": DimRange(32, 1024, 32),
-            "Heads": DimRange(64, 64),
+            "Tokens": DimRange(1, 8192),
+            "Heads": DimRange(1, 128),
             "D": DimRange(512, 512),
         },
         dtypes=("bfloat16", "uint8", "int32", "float32", "none"),
