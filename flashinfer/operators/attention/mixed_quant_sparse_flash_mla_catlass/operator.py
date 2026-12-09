@@ -144,14 +144,26 @@ def _contract(q, ori_kv, cmp_kv, cmp_sparse_indices, ori_block_table,
         return "ori_mask_mode=4 requires non-negative window bounds"
     if attributes["topk_value_mode"] not in (1, 2):
         return "mixed-quant sparse MLA implements topk_value_mode=1/2"
-    if attributes["topk_value_mode"] == 2 and attributes["layout_kv"] == "PA_BBND":
-        return "topk_value_mode=2 with PA_BBND needs a physical->logical remap"
     if attributes["rope_head_dim"] != 64:
         return "mixed-quant sparse MLA implements rope_head_dim=64"
     scale = attributes["softmax_scale"]
     if scale is not None and not scale > 0:
         return "softmax_scale must be positive"
     return "supported"
+
+
+def _query_rows(q, layout_q):
+    """有效 query 行数：TND 为 T，BSND 为 B*S1。"""
+    if str(layout_q) == "TND":
+        return int(q.shape[0])
+    return int(q.shape[0]) * int(q.shape[1])
+
+
+def _flatten_query_indices(indices, total_rows):
+    """BSND 的稀疏索引常按 [B,S1,1,topk] 给出；统一压成 [B*S1, topk]。"""
+    if indices is None or indices.dim() <= 2:
+        return indices
+    return indices.reshape(total_rows, int(indices.shape[-1]))
 
 
 def _arguments(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
@@ -212,6 +224,9 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
         rope_head_dim=int(rope_head_dim),
         topk_value_mode=int(topk_value_mode),
     )
+    total_rows = _query_rows(q, attributes["layout_q"])
+    ori_sparse_indices = _flatten_query_indices(ori_sparse_indices, total_rows)
+    cmp_sparse_indices = _flatten_query_indices(cmp_sparse_indices, total_rows)
     tensors = _arguments(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
@@ -257,6 +272,9 @@ def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
     """Allocate the query-shaped output from metadata only."""
     import torch
 
+    total_rows = _query_rows(q, layout_q)
+    ori_sparse_indices = _flatten_query_indices(ori_sparse_indices, total_rows)
+    cmp_sparse_indices = _flatten_query_indices(cmp_sparse_indices, total_rows)
     reason = metadata_reason(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,

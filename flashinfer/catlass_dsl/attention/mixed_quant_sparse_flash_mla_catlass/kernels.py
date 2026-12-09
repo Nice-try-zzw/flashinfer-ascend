@@ -12784,7 +12784,7 @@ def attention_run(
         and (cmp_w % (2 * KV_BLOCK) == 0)
         and all((0 <= cu_q[i + 1] - cu_q[i] <= cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs)))
     )
-    bounded_decode = split_decode and g_split == 1 and (cmp_w <= 1024)
+    split_records = split_decode and g_split == 1 and (cmp_w <= 1024)
     cmp_fp4_in = (
         has_cmp
         and layout_kv == "PA_BBND"
@@ -12805,7 +12805,7 @@ def attention_run(
     bounded_q_span = cu_q[1]
     if not all(value == i * bounded_q_span for i, value in enumerate(cu_q)):
         bounded_q_span = 0
-    bounded_batch = (
+    batched_records = (
         direct_kv
         and not compile_only
         and g_split == 1
@@ -12869,7 +12869,7 @@ def attention_run(
         cmp_w,
     )
     tiling = _scratch(device, 4, i32, zero=True)
-    if not (bounded_decode or bounded_batch):
+    if not (split_records or batched_records):
         tiling.zero_()
     if route in ("csa", "os", "ocs") and g_split == 2:
         ori_topk = [int(v) for v in ori_topk_length.reshape(-1).tolist()] if ori_topk_length is not None else None
@@ -13173,7 +13173,7 @@ def attention_run(
         center_pair_tail = (
             contiguous_pairs and (not linear_pairs) and (tail_queries == 2) and (132 * block_num < run_rows)
         )
-        if bounded_batch:
+        if batched_records:
             ws = _dummy(device, f32)
         elif not split_decode:
             stage_slots = KV_SLOTS + int(linear_pairs and run_rows % KV_BLOCK == 0)
@@ -13204,9 +13204,9 @@ def attention_run(
         elif split_decode:
             splits = run_rows - block_num
             ws = torch.empty(splits * Q_ROWS * HEAD_DIM, dtype=torch.float32, device=device)
-            stats_size = splits * 2 * Q_ROWS + (block_num * 16 if bounded_decode else 0)
+            stats_size = splits * 2 * Q_ROWS + (block_num * 16 if split_records else 0)
             cmp_phy = torch.empty(stats_size, dtype=torch.float32, device=device)
-        elif bounded_batch:
+        elif batched_records:
             cmp_phy = torch.empty(block_num * 16, dtype=torch.float32, device=device)
         else:
             cmp_phy = torch.zeros(run_rows * phy_w, dtype=torch.int64, device=device)
@@ -13261,7 +13261,7 @@ def attention_run(
         if not all(value == i * q_span for i, value in enumerate(cu_q)):
             q_span = 0
         if cmp_fp4 and not (
-            bounded_batch or num_seqs >= 128 or (num_seqs == 64 and q_span == 4)
+            batched_records or num_seqs >= 128 or (num_seqs == 64 and q_span == 4)
         ):
             raise ValueError("FP4 compressed records need the bulk prefetch schedule")
         const_args = (
@@ -13317,7 +13317,7 @@ def attention_run(
         )
 
         kernel_fn = sparse_flash_mla_csa_kernel
-        if bounded_decode or bounded_batch:
+        if split_records or batched_records:
             uniform_ori = all((value == i * cu_kv[1] for i, value in enumerate(cu_kv)))
             uniform_cmp = all((value == i * cu_cmp[1] for i, value in enumerate(cu_cmp)))
             tensor_args = tensor_args[:10] + tensor_args[11:14] + tensor_args[15:]
@@ -13334,7 +13334,7 @@ def attention_run(
                 q_span,
                 uniform_ori,
                 uniform_cmp,
-                bounded_batch,
+                batched_records,
                 cmp_fp4,
                 full_ori,
                 dense_cmp,
@@ -13614,7 +13614,7 @@ def _fused_dequant_ok(
     return 3 if _FUSED_ORI else 1
 
 
-def _batched_csa_decode(
+def _batched_csa_ok(
     q,
     ori_kv,
     cmp_kv,
@@ -14086,7 +14086,7 @@ def run(
         ori_mask_mode,
         ori_win_left,
         topk_value_mode,
-        batched_decode=_batched_csa_decode(
+        batched_decode=_batched_csa_ok(
             q,
             ori_kv,
             cmp_kv,
@@ -14596,6 +14596,35 @@ def _kv_offsets(cu_seqlens_kv, seqused_kv, layout_kv, device):
     return base
 
 
+def _logical_from_physical(indices, batch_ids, block_table, page, n_pages):
+    """物理 KV 行号 -> 逻辑位置（PA_BBND）。无效/未映射项写 -1。
+
+    topk_value_mode=2 直接给物理行号；把 block table 求逆后即可回到逻辑位置，
+    从而复用既有的“逻辑索引”读取路径（融合/稠密一致）。
+    """
+    if block_table is None or int(page) <= 0 or int(n_pages) <= 0:
+        return indices
+    rows = int(indices.shape[0])
+    idx = indices.reshape(rows, -1).to(torch.int64)
+    valid = idx >= 0
+    base = idx.clamp(min=0)
+    ppage = torch.div(base, int(page), rounding_mode="floor")
+    off = torch.remainder(base, int(page))
+    bt = block_table.to(torch.int64)
+    nb, bt_w = int(bt.shape[0]), int(bt.shape[1])
+    inv = torch.full((nb, int(n_pages)), -1, dtype=torch.int64, device=indices.device)
+    inside = (bt >= 0) & (bt < int(n_pages))
+    if bool(inside.any()):
+        bpos = torch.arange(nb, dtype=torch.int64, device=indices.device).unsqueeze(1).expand(nb, bt_w)
+        lpos = torch.arange(bt_w, dtype=torch.int64, device=indices.device).unsqueeze(0).expand(nb, bt_w)
+        inv[bpos[inside], bt[inside]] = lpos[inside]
+    batch = batch_ids[:rows].unsqueeze(1).expand_as(idx)
+    lp = inv[batch.clamp(min=0), ppage.clamp(max=int(n_pages) - 1)]
+    keep = valid & (ppage < int(n_pages)) & (lp >= 0)
+    out = torch.where(keep, lp * int(page) + off, torch.full_like(idx, -1))
+    return out.reshape(indices.shape).to(torch.int32)
+
+
 def _indexed_rows(indices, batch_ids, kv, block_table, layout_kv, page, cu_kv,
                   physical=False):
     """逻辑稀疏索引 -> 记录行号（无效项剔除）。"""
@@ -14801,7 +14830,7 @@ def _fused_records_ok(
         return False
     if int(topk_value_mode) != 1:
         return False
-    batched = _batched_csa_decode(
+    batched = _batched_csa_ok(
         q,
         ori_kv,
         cmp_kv,
@@ -14886,6 +14915,25 @@ def run_records(
     if ori_kv is None:
         raise ValueError("ori_kv is required")
     validate_records(ori_kv, cmp_kv)
+    # topk_value_mode=2：索引是物理 KV 行号。PA_BBND + TND 下先按 block table
+    # 反查回逻辑位置，随后按 mode=1 走统一读取路径（融合与稠密都受益）。
+    topk_value_mode = int(topk_value_mode)
+    if (
+        topk_value_mode == 2
+        and layout_kv == "PA_BBND"
+        and layout_q == "TND"
+        and (ori_sparse_indices is not None or cmp_sparse_indices is not None)
+    ):
+        batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
+        if ori_sparse_indices is not None and ori_block_table is not None:
+            ori_sparse_indices = _logical_from_physical(
+                ori_sparse_indices, batch_ids, ori_block_table,
+                int(ori_kv.shape[1]), int(ori_kv.shape[0]))
+        if cmp_sparse_indices is not None and cmp_block_table is not None:
+            cmp_sparse_indices = _logical_from_physical(
+                cmp_sparse_indices, batch_ids, cmp_block_table,
+                int(cmp_kv.shape[1]), int(cmp_kv.shape[0]))
+        topk_value_mode = 1
     # 融合路径：544B/320B 记录直供 attention kernel 的 L1（组内反量化），
     # 省掉整段 bf16 物化。CSA + PA_BBND 下，每序列 1.._FUSED_MAX_Q_SPAN 行
     # （decode / MTP draft / 短 prefill 块）都可用；
@@ -15019,6 +15067,12 @@ def run_records(
             if cmp_compact and cmp_block_table is not None:
                 cmp_bt_use = _remap_block_table(
                     cmp_block_table, cmp_pages, q.device)
+    # 反量化 kernel 固定输出 bf16；q 为 fp16 时把稠密 KV 转成同 dtype 再进通用 kernel。
+    if q.dtype != torch.bfloat16:
+        if ori_dense is not None and ori_dense.dtype != q.dtype:
+            ori_dense = ori_dense.to(q.dtype)
+        if cmp_dense is not None and cmp_dense.dtype != q.dtype:
+            cmp_dense = cmp_dense.to(q.dtype)
     return run(
         q,
         quant_mode,
@@ -15081,6 +15135,27 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
     validate_records(ori_kv, cmp_kv)
     layout_q = kwargs.get("layout_q", "BSND")
     layout_kv = kwargs.get("layout_kv", "BSND")
+    # topk_value_mode=2：PA_BBND + TND 下把物理行号反查回逻辑位置，再按 mode=1 走。
+    if (
+        int(kwargs.get("topk_value_mode", 1)) == 2
+        and layout_kv == "PA_BBND"
+        and layout_q == "TND"
+        and (kwargs.get("ori_sparse_indices") is not None
+             or kwargs.get("cmp_sparse_indices") is not None)
+    ):
+        batch_ids = _query_batch_ids(
+            q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
+        if (kwargs.get("ori_sparse_indices") is not None
+                and kwargs.get("ori_block_table") is not None):
+            kwargs["ori_sparse_indices"] = _logical_from_physical(
+                kwargs["ori_sparse_indices"], batch_ids, kwargs["ori_block_table"],
+                int(ori_kv.shape[1]), int(ori_kv.shape[0]))
+        if (kwargs.get("cmp_sparse_indices") is not None
+                and kwargs.get("cmp_block_table") is not None):
+            kwargs["cmp_sparse_indices"] = _logical_from_physical(
+                kwargs["cmp_sparse_indices"], batch_ids, kwargs["cmp_block_table"],
+                int(cmp_kv.shape[1]), int(cmp_kv.shape[0]))
+        kwargs["topk_value_mode"] = 1
     mask = int(kwargs.get("ori_mask_mode", 0))
     if _fused_records_ok(
         q, ori_kv, cmp_kv,
@@ -15140,6 +15215,18 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
                 kwargs["cmp_block_table"], cmp_pages, q.device)
     for launch in launches:
         launch()
+    # 反量化固定 bf16；fp16 q 时追加一个 bf16->fp16 的拷贝步骤，随重放一起执行。
+    if q.dtype != torch.bfloat16:
+        if ori_dense is not None and ori_dense.dtype != q.dtype:
+            ori_fp = ori_dense.to(q.dtype)
+            _src = ori_dense
+            launches.append(lambda _s=_src, _d=ori_fp: _d.copy_(_s))
+            ori_dense = ori_fp
+        if cmp_dense is not None and cmp_dense.dtype != q.dtype:
+            cmp_fp = cmp_dense.to(q.dtype)
+            _src = cmp_dense
+            launches.append(lambda _s=_src, _d=cmp_fp: _d.copy_(_s))
+            cmp_dense = cmp_fp
     inner = prepare_run(
         q, quant_mode, ori_kv=ori_dense, cmp_kv=cmp_dense, **kwargs)
     return _PreparedMixedQuantSparseFlashMlaRecords(launches, inner)

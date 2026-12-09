@@ -5,12 +5,11 @@ from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operato
 )
 from flashinfer.operators.author_api import (
     CatlassDslImplementation,
-    DimRange,
     PythonKernel,
     Support,
 )
 from flashinfer.runtime import GraphCapability
-from flashinfer.runtime.schema import GraphReplaySpec
+from flashinfer.runtime.schema import GraphReplaySpec, ShapeRange
 
 from .runner import CatlassMixedQuantSparseFlashMlaRunner
 
@@ -47,11 +46,13 @@ IMPLEMENTATION = CatlassDslImplementation(
     kernel_id=_KERNEL_ID,
     target_soc="Ascend950",
     support=Support(
-        dimensions={
-            "Tokens": DimRange(1, 8192),
-            "Heads": DimRange(1, 128),
-            "D": DimRange(512, 512),
-        },
+        # q 同时支持 TND [T,N1,D] 与 BSND [B,S1,N1,D]，用负轴定位 N1/D，
+        # 避免按 TND 的正轴把 BSND 的 S1 当 Heads、N1 当 D 而误拒。
+        shape_ranges=(
+            ShapeRange("Tokens", 0, -3, 1, 16384),
+            ShapeRange("Heads", 0, -2, 1, 128),
+            ShapeRange("D", 0, -1, 512, 512),
+        ),
         dtypes=("bfloat16", "float16", "uint8", "int32", "float32", "none"),
         soc_models=("Ascend950",),
         specializations=(("tensor_contract", ("supported",)),),
