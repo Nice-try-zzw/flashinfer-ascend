@@ -12830,7 +12830,9 @@ def attention_run(
         direct_kv
         and not compile_only
         and g_split == 1
-        and (cmp_mask_mode == 0 or (ori_mask_mode == 3 and cmp_mask_mode == 3))
+        and (cmp_mask_mode == 0
+             or (ori_mask_mode == 3 and cmp_mask_mode == 3)
+             or (ori_mask_mode == 4 and cmp_mask_mode == 3))
         and (cmp_fp4_in or _FUSED_MAX_Q_ROWS < run_rows)
         and 1 <= bounded_q_span <= _FUSED_MAX_Q_SPAN
         and run_rows == num_seqs * bounded_q_span
@@ -13674,6 +13676,10 @@ def _batched_csa_ok(
             and (
                 (ori_mask, cmp_mask, win_left, win_right) == (4, 0, KV_BLOCK - 1, 0)
                 or (ori_mask == 4 and cmp_mask == 0 and win_right == 0
+                    and 0 <= win_left < KV_BLOCK)
+                # 真实 CSA：原始侧滑窗 + 压缩侧 causal(3)。稀疏 topk 已决定参与列，
+                # 批量记录 kernel 不使用 cmp_mask，故与 mask=0 口径等价。
+                or (ori_mask == 4 and cmp_mask == 3 and win_right == 0
                     and 0 <= win_left < KV_BLOCK)
                 or (ori_mask == 3 and cmp_mask in (0, 3))
                 or (ori_mask == 0 and cmp_mask == 0)

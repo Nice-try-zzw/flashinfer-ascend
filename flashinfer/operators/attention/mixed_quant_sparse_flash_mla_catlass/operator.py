@@ -136,8 +136,10 @@ def _contract(q, ori_kv, cmp_kv, cmp_sparse_indices, ori_block_table,
         or attributes["cmp_mask_mode"] not in (0, 3)
     ):
         return "unsupported original/compressed mask mode"
-    if attributes["cmp_mask_mode"] == 3 and attributes["ori_mask_mode"] != 3:
-        return "cmp_mask_mode=3 requires ori_mask_mode=3"
+    # 压缩侧 causal(3) 同时适用于全量/causal 原始侧(3)与滑窗原始侧(4)：稀疏 topk
+    # 已决定参与列，kernel 的批量记录路径对两者等价。
+    if attributes["cmp_mask_mode"] == 3 and attributes["ori_mask_mode"] not in (3, 4):
+        return "cmp_mask_mode=3 requires ori_mask_mode=3 or 4"
     if attributes["ori_mask_mode"] == 4 and (
         attributes["ori_win_left"] < 0 or attributes["ori_win_right"] < 0
     ):
