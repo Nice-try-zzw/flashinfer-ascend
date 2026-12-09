@@ -12793,7 +12793,7 @@ def attention_run(
         and g_split == 1
         and (cmp_mask_mode == 0 or (ori_mask_mode == 3 and cmp_mask_mode == 3))
         and (cmp_fp4_in or _FUSED_MAX_Q_ROWS < run_rows)
-        and 1 <= bounded_q_span <= 4
+        and 1 <= bounded_q_span <= _FUSED_MAX_Q_SPAN
         and run_rows == num_seqs * bounded_q_span
         and cmp_w <= 1024
     )
@@ -13544,7 +13544,11 @@ _PAGES_T = {}
 _FUSED_DEQUANT = True
 _FUSED_ORI = True
 _FUSED_MAX_Q_ROWS = 128
-_BATCHED_CSA_MAX_Q_ROWS = 2048
+# 批量内联反量化路径支持的 query 行数/每序列行数上限。放大后 prefill 与更长 q
+# 也直接走融合 kernel，不再物化 bf16 稠密 KV。q_span 恒 ≤ 总行数，故直接与总行数
+# 上限对齐，只保留总行数这一个边界。
+_BATCHED_CSA_MAX_Q_ROWS = 16384
+_FUSED_MAX_Q_SPAN = _BATCHED_CSA_MAX_Q_ROWS
 _FUSED_MAX_WIN = 512
 
 
@@ -13640,8 +13644,8 @@ def _batched_csa_decode(
     if batch < 1 or q.shape[0] % batch:
         return False
     q_span = q.shape[0] // batch
-    # 每个序列 1..4 行的 decode（含 MTP draft 的 1 行）都走批量内联反量化。
-    if q_span < 1 or q_span > 4:
+    # 每个序列 1.._FUSED_MAX_Q_SPAN 行的 decode（含 MTP draft 的 1 行）都走批量内联反量化。
+    if q_span < 1 or q_span > _FUSED_MAX_Q_SPAN:
         return False
     _, query_offsets = _build_cu(cu_q, q_used, batch, None, q.device)
     if not all(offset == q_span * i for i, offset in enumerate(query_offsets)):
@@ -14575,6 +14579,40 @@ def _indexed_rows(indices, batch_ids, kv, block_table, layout_kv, page, cu_kv,
     return phys[phys >= 0].to(torch.int32)
 
 
+def _sparse_used_pages(indices, batch_ids, layout_kv, kv, block_table, page):
+    """稀疏逻辑索引实际命中的物理页（PA_BBND）；其它布局返回 None。
+
+    只做页级去重，让反量化按页紧凑进行；逻辑索引本身无需改写，因为稠密 kernel
+    仍通过（重映射后的）block table 把逻辑页翻译成紧凑页。用页位图代替 sort，
+    避免大索引上的 unique 排序开销。
+    """
+    if layout_kv != "PA_BBND" or block_table is None or int(page) <= 0:
+        return None
+    rows = int(indices.shape[0])
+    # 只有稀疏索引的行维与 query 行一一对应时（TND）才能安全地按行取 batch。
+    # BSND 下 indices.shape[0] 是 batch 而非 batch*seqlen，交给 _indexed_rows 处理。
+    if rows != int(batch_ids.numel()):
+        return None
+    idx = indices.reshape(rows, -1).to(torch.int64)
+    valid = idx >= 0
+    logical = torch.where(valid, idx, torch.zeros_like(idx))
+    lp = torch.div(logical, int(page), rounding_mode="floor")
+    bt_w = int(block_table.shape[1])
+    in_range = valid & (lp < bt_w)
+    lp_safe = torch.where(in_range, lp, torch.zeros_like(lp))
+    batch = batch_ids[:rows].unsqueeze(1).expand_as(idx)
+    phys = block_table.to(torch.int64)[batch.clamp(min=0), lp_safe]
+    n_pages = int(kv.shape[0])
+    keep = in_range & (phys >= 0) & (phys < n_pages)
+    phys = phys[keep]
+    if phys.numel() == 0:
+        return []
+    mask = torch.zeros(n_pages, dtype=torch.bool, device=kv.device)
+    mask[phys] = True
+    pages = torch.nonzero(mask, as_tuple=False).flatten().to(torch.int32).cpu().tolist()
+    return [int(p) for p in pages]
+
+
 def _decode_indexed(kv, rows, fp4):
     """只 decode rows（记录行号）：整表 gather + 顺序反量化 + 一次性 scatter 回逻辑行。"""
     rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
@@ -14708,9 +14746,9 @@ def _fused_records_ok(
 ):
     """544B 记录能否直接喂给 kernels.run 的融合路径（不物化 bf16）。
 
-    融合路径只在 CSA（压缩稀疏）+ 每序列 1..4 行的 decode 形态下支持 544B/320B
-    记录；其他形态仍走本文件的稠密反量化路径，避免错误复用专用
-    kernel。
+    融合路径在 CSA（压缩稀疏）+ PA_BBND + 每序列 1.._FUSED_MAX_Q_SPAN 行
+    （decode / MTP draft / 短 prefill 块）的形态下支持 544B/320B 记录；
+    其他形态仍走本文件的稠密反量化路径，避免错误复用专用 kernel。
     """
     if layout_kv != "PA_BBND" or cmp_kv is None or cmp_sparse_indices is None:
         return False
@@ -14806,8 +14844,9 @@ def run_records(
         raise ValueError("ori_kv is required")
     validate_records(ori_kv, cmp_kv)
     # 融合路径：544B/320B 记录直供 attention kernel 的 L1（组内反量化），
-    # 省掉整段 bf16 物化。仅 CSA decode（每序列 1..4 行，含 MTP draft）可用；
-    # 其余形态（prefill、SWA/HCA/ORI_SPARSE 等）仍走下面的稠密反量化路径。
+    # 省掉整段 bf16 物化。CSA + PA_BBND 下，每序列 1.._FUSED_MAX_Q_SPAN 行
+    # （decode / MTP draft / 短 prefill 块）都可用；
+    # 其余形态（非 PA_BBND、无压缩侧、超长 q 等）仍走下面的稠密反量化路径。
     if _fused_records_ok(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
@@ -14861,12 +14900,24 @@ def run_records(
     ori_bt_use = ori_block_table
     if ori_sparse_indices is not None and int(ori_mask_mode) != 4:
         batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
-        cu_ori = _kv_offsets(cu_seqlens_ori_kv, seqused_ori_kv, layout_kv, q.device)
-        ori_rows = _indexed_rows(
-            ori_sparse_indices, batch_ids, ori_kv, ori_block_table, layout_kv,
-            int(ori_kv.shape[1]), cu_ori,
-            physical=int(topk_value_mode) == 2)
-        ori_dense = _decode_indexed(ori_kv, ori_rows, fp4=False)
+        ori_pages = (
+            None
+            if int(topk_value_mode) == 2
+            else _sparse_used_pages(
+                ori_sparse_indices, batch_ids, layout_kv, ori_kv,
+                ori_block_table, int(ori_kv.shape[1]))
+        )
+        if ori_pages is not None:
+            ori_dense, ori_compact = _compact_records(ori_kv, ori_pages, fp4=False)
+            if ori_compact and ori_block_table is not None:
+                ori_bt_use = _remap_block_table(ori_block_table, ori_pages, q.device)
+        else:
+            cu_ori = _kv_offsets(cu_seqlens_ori_kv, seqused_ori_kv, layout_kv, q.device)
+            ori_rows = _indexed_rows(
+                ori_sparse_indices, batch_ids, ori_kv, ori_block_table, layout_kv,
+                int(ori_kv.shape[1]), cu_ori,
+                physical=int(topk_value_mode) == 2)
+            ori_dense = _decode_indexed(ori_kv, ori_rows, fp4=False)
     else:
         ori_pages = _used_pages(
             ori_kv,
@@ -14892,12 +14943,25 @@ def run_records(
         if cmp_sparse_indices is not None:
             if batch_ids is None:
                 batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
-            cu_cmp = _kv_offsets(cu_seqlens_cmp_kv, seqused_cmp_kv, layout_kv, q.device)
-            cmp_rows = _indexed_rows(
-                cmp_sparse_indices, batch_ids, cmp_kv, cmp_block_table, layout_kv,
-                int(cmp_kv.shape[1]), cu_cmp,
-                physical=int(topk_value_mode) == 2)
-            cmp_dense = _decode_indexed(cmp_kv, cmp_rows, fp4=True)
+            cmp_pages = (
+                None
+                if int(topk_value_mode) == 2
+                else _sparse_used_pages(
+                    cmp_sparse_indices, batch_ids, layout_kv, cmp_kv,
+                    cmp_block_table, int(cmp_kv.shape[1]))
+            )
+            if cmp_pages is not None:
+                cmp_dense, cmp_compact = _compact_records(cmp_kv, cmp_pages, fp4=True)
+                if cmp_compact and cmp_block_table is not None:
+                    cmp_bt_use = _remap_block_table(
+                        cmp_block_table, cmp_pages, q.device)
+            else:
+                cu_cmp = _kv_offsets(cu_seqlens_cmp_kv, seqused_cmp_kv, layout_kv, q.device)
+                cmp_rows = _indexed_rows(
+                    cmp_sparse_indices, batch_ids, cmp_kv, cmp_block_table, layout_kv,
+                    int(cmp_kv.shape[1]), cu_cmp,
+                    physical=int(topk_value_mode) == 2)
+                cmp_dense = _decode_indexed(cmp_kv, cmp_rows, fp4=True)
         else:
             cmp_pages = _used_pages(
                 cmp_kv,
