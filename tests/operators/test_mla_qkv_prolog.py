@@ -1,35 +1,46 @@
 """Fixed-shape graph capture and replay checks for MLA QKV Prolog."""
 
-from dataclasses import replace
-import sys
 from types import SimpleNamespace
 
 import pytest
 import flashinfer
 
-from flashinfer.ascendc.attention.mla_qkv_prolog.runner import MlaQkvPrologRunner
+from flashinfer.ascendc.attention.mla_qkv_prolog import runner as runner_module
 from flashinfer.npu import graph_requirements
 from flashinfer.operators.attention.mla_qkv_prolog.cases import TOLERANCES, cpu_inputs, golden, verify_effect
-from flashinfer.runtime import GraphCapability, SchemaError, current_hardware, get_global_registry
+from flashinfer.runtime import GraphCapability, current_hardware, get_global_registry
 from tests.inventory.mla_qkv_prolog import KERNELS
 
 LOCAL_HEAD_COUNTS = (1, 2, 4, 5, 10, 20)
 TP_CASES = ((1, 91, True, 64), (257, 0, False, 32))
 
 
-@pytest.mark.parametrize("missing", ("input_norm", "latent", "kv_epilogue"))
-def test_capture_rejects_missing_fused_stage_before_launch(monkeypatch, missing):
-    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace(
-        npu=SimpleNamespace(is_current_stream_capturing=lambda: True),
-    ))
+@pytest.mark.parametrize("prefix", (0, 91))
+@pytest.mark.parametrize("raw", (False, True))
+def test_runner_submits_complete_prolog_once(monkeypatch, prefix, raw):
+    calls = []
+    module, expected_spec, recipe = object(), object(), object()
 
-    def launch(*_args, **_kwargs):
-        pytest.fail("an unverified capture must not launch any stage")
+    def bind(got_module, got_recipe, *, spec):
+        assert (got_module, got_recipe, spec) == (module, recipe, expected_spec)
 
-    runner = MlaQkvPrologRunner(project=launch, input_norm=launch, latent=launch, kv_epilogue=launch)
-    runner = replace(runner, **{missing: None})
-    with pytest.raises(SchemaError, match="capture requires the Latent and KV-B MIX AOT packages"):
-        runner(*(object() for _ in range(15)), eps_input=1e-5, eps_q=1e-6, eps_kv=1e-6)
+        def launch(*args, **attributes):
+            calls.append((args, attributes))
+
+        return launch
+
+    monkeypatch.setattr(runner_module, "package_tensor_runner", bind)
+    runner = runner_module.make_runner(module, expected_spec, recipe)
+    args = tuple(object() for _ in range(8))
+    history = tuple(SimpleNamespace(shape=(prefix, 20, 256)) for _ in range(2))
+    normalization = (object(), object()) if raw else (None, None)
+    outputs = tuple(object() for _ in range(3))
+    attributes = {"eps_input": 1e-5, "eps_q": 2e-6, "eps_kv": 3e-6}
+
+    runner(*args, *history, *normalization, *outputs, **attributes)
+
+    expected_history = history if prefix else (None, None)
+    assert calls == [(args + expected_history + normalization + outputs, attributes)]
 
 
 @pytest.mark.real_compile
@@ -74,9 +85,6 @@ def test_public_fixed_shape_graph_replay(npu_runtime, aot_runtime, heads, tokens
     soc = current_hardware().soc_model
     reviewed = next(kernel for kernel in KERNELS if soc in kernel.capability.soc_models)
     descriptor = get_global_registry().get(reviewed.kernel_id)
-    runner = descriptor.runner.resolve()
-    stages = (runner.project, runner.input_norm, runner.latent, runner.kv_epilogue, runner.postprocess)
-    assert all(stage is not None for stage in stages), "graph replay needs the full AOT package"
     assert graph_requirements(descriptor.kernel_id) == (GraphCapability.CAPTURE_SAFE, ())
 
     call = flashinfer.attention.mla_qkv_prolog
