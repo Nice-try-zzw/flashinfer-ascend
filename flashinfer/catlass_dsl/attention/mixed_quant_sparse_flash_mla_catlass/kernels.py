@@ -7052,7 +7052,7 @@ def _csa_decode_schedule(
 
 
 @tla.kernel
-def sparse_flash_mla_csa_bounded_decode_kernel(
+def sparse_flash_mla_csa_batched_kernel(
     q: tla.Tensor,
     ori_kv: tla.Tensor,
     cmp_kv: tla.Tensor,
@@ -7088,6 +7088,12 @@ def sparse_flash_mla_csa_bounded_decode_kernel(
     cmp_ratio: tla.Constexpr[int] = 1,
     record_bytes: tla.Constexpr[int] = REC_BYTES,
 ):
+    """CSA 记录直供 + 批量内联反量化 kernel。
+
+    直接消费 544B/320B 记录并在 L1 内联反量化，按 query 行批量调度；覆盖
+    decode、MTP draft 与 prefill / 长 q（每序列多行，总行数受上限约束），
+    不再局限于单行 decode。
+    """
     rows = Q_ROWS // 2
     dtype = q.ptr.dtype
     configure_trace(1, False, False, KV_SLOTS, "csa")
@@ -13321,7 +13327,7 @@ def attention_run(
                 cmp_ratio,
                 ori_record_bytes,
             )
-            kernel_fn = sparse_flash_mla_csa_bounded_decode_kernel
+            kernel_fn = sparse_flash_mla_csa_batched_kernel
     elif route == "os":
         idx, topk = _flatten_sparse(ori_sparse_indices, ori_topk_length, total_rows, ori_w, q_rows_idx)
         phy_w = _align128(ori_w) if is_vec == 1 else 1
@@ -13421,7 +13427,7 @@ def attention_run(
             cmp_phy_w,
         )
         kernel_fn = sparse_flash_mla_ori_cmp_sparse_kernel
-    if cmp_fp4 and kernel_fn is not sparse_flash_mla_csa_bounded_decode_kernel:
+    if cmp_fp4 and kernel_fn is not sparse_flash_mla_csa_batched_kernel:
         raise ValueError("FP4 compressed records require the batched CSA decode path")
     key = (
         id(kernel_fn),
