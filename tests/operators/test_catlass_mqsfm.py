@@ -93,6 +93,15 @@ def test_metadata_contract_accepts_reviewed_scenario():
     assert metadata_reason(**_arguments()) == "supported"
 
 
+def test_metadata_contract_accepts_causal_cmp_with_window():
+    """真实 CSA 组合：滑窗原始侧(4) + causal 压缩侧(3) 必须被公共入口放行。"""
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
+        metadata_reason,
+    )
+
+    assert metadata_reason(**_arguments(), cmp_mask_mode=3) == "supported"
+
+
 @pytest.mark.parametrize("heads", [1, 4, 64, 128])
 def test_metadata_contract_accepts_head_range(heads):
     from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
