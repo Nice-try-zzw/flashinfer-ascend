@@ -221,17 +221,12 @@ D_CHUNK = 128
 # straight from GM by the sparse gather, keeping UB footprint constant.
 BT_UB_CAP = 2048
 _DECODE_K_PREFIX = 2 * D_CHUNK
-NUM_D_CHUNKS = 4
-V_SEGS = 4
 Q_HALF = 256
 KV_SLOTS = 3
 P_SLOTS = 2
 _SWA_CACHE_WRITE_PHASES = 4
 _SWA_CACHE_ROW_BUDGET = 1824
-L0_SLOTS = 2
 KV_UNIT = 16
-KV_COPY_IN = 8
-KV_STAGE_SLOTS = KV_SLOTS
 IDX_RING_SLOTS = 2
 IDX_RING_STRIDE = 72
 MIN_F = -3.4028234663852886e38
@@ -716,9 +711,6 @@ FP4_REC_BYTES = 320
 # FP4 稀疏 gather 的 UB 行距：320B 逐行紧排会让相邻两行的 320B burst 跨越 512B
 # 缓存行边界（每行都要拆成两个部分行写），实测 MTE2 吞吐明显低于按 512B 对齐行距。
 FP4_RAW_PITCH = 512
-GROUP_SIZE = 64
-SCALE_GROUPS = NOPE_DIM // GROUP_SIZE
-SCALE_STRIDE = 8
 
 
 @dataclass(frozen=True)
@@ -1818,7 +1810,6 @@ def pair_rendezvous(sync):
 
 
 VL = 64
-VL_B16 = 128
 
 
 @tla.jit
@@ -10059,7 +10050,6 @@ def sparse_flash_mla_swa_kernel(
     g_split: tla.Constexpr[int],
     has_sinks: tla.Constexpr[int],
     enable_lse: tla.Constexpr[int],
-    is_batch_consistency: tla.Constexpr[int],
     rolling: tla.Constexpr[bool] = False,
     rolling_records: tla.Constexpr[bool] = False,
     balance_task_ranges: tla.Constexpr[bool] = False,
@@ -10074,6 +10064,9 @@ def sparse_flash_mla_swa_kernel(
     # Wide-M path: one task owns every head and exactly one KV tile per query,
     # so each PV segment can drain straight to GM without an FP32 accumulator.
     wide = g_split == 1 and head_num == 128 and not rolling and not rolling_records
+    # The plain dense SWA path keeps the Q prefix resident in L0A across the
+    # tile loop, so the QK pipeline re-reads only the Q suffix from L1 each tile.
+    keep_q_dense = (not rolling) and (not rolling_records) and (not wide)
     half_g = head_num // g_split if head_num % g_split == 0 else head_num // g_split + 1
     sync = declare_sync(
         need_lse_war=enable_lse == 1,
@@ -10099,6 +10092,7 @@ def sparse_flash_mla_swa_kernel(
         row_cap=rows if tla.const_expr(wide) else None,
         q_rows=m if tla.const_expr(wide) else Q_ROWS,
         kv_slots=2 if tla.const_expr(wide) else KV_SLOTS,
+        keep_q=keep_q_dense,
         seg_out=wide,
     )
     o_free_a = tla.cross_flag("smla_wa_o_free_a", mode=4) if tla.const_expr(wide) else None
@@ -10363,6 +10357,7 @@ def sparse_flash_mla_swa_kernel(
                         two_q_slots=rolling,
                         vector_query=rolling,
                         direct_kv=rolling_records,
+                        keep_q=keep_q_dense,
                     )
                     if not rolling and is_last1:
                         if pft_ok == 1:
@@ -12883,30 +12878,6 @@ def _bind_launch_arguments(inputs):
     return tensors, shapes
 
 
-def _record_compile_key(plan):
-    if plan is None:
-        return None
-    row_shape = () if plan.row_index is None else tuple(plan.row_index.origin_shape)
-    return (
-        plan.config,
-        str(plan.records.dtype),
-        tuple(plan.records.origin_shape),
-        tuple(plan.pages.origin_shape),
-        row_shape,
-    )
-
-
-def _paired_launch_key(plan):
-    if plan is None:
-        return None
-    inputs, _config, _blocks, compile_key = plan
-    return (id(inputs[0]), id(inputs[3]), id(inputs[5]), id(inputs[8]), compile_key)
-
-
-def _record_launch_key(plan):
-    return None if plan is None else (id(plan.records), id(plan.pages), plan.config)
-
-
 def _bind_record_destination(value, width, indices):
     matrix = value.reshape(-1, width)
     return _select_rows(matrix, indices).contiguous()
@@ -13434,7 +13405,6 @@ def attention_run(
             g_split,
             has_sinks,
             1 if want_lse else 0,
-            0,
             paged
             and num_seqs == 1
             and (heads == 64)
@@ -13975,44 +13945,8 @@ def attention_run(
     return (output, lse, plan) if return_plan else (output, lse)
 
 
-NOPE_BYTES = 448
-NOPE_OFF = 128
 SUPPORTED_QUANT_MODE = 1
 METADATA_FA_SIZE = 1024
-INPUT_ORDER = (
-    "q",
-    "quant_mode",
-    "ori_kv",
-    "cmp_kv",
-    "ori_sparse_indices",
-    "cmp_sparse_indices",
-    "ori_block_table",
-    "cmp_block_table",
-    "cu_seqlens_q",
-    "cu_seqlens_ori_kv",
-    "cu_seqlens_cmp_kv",
-    "seqused_q",
-    "seqused_ori_kv",
-    "seqused_cmp_kv",
-    "cmp_residual_kv",
-    "ori_topk_length",
-    "cmp_topk_length",
-    "sinks",
-    "metadata",
-    "rope_head_dim",
-    "softmax_scale",
-    "cmp_ratio",
-    "ori_mask_mode",
-    "cmp_mask_mode",
-    "ori_win_left",
-    "ori_win_right",
-    "layout_q",
-    "layout_kv",
-    "topk_value_mode",
-    "return_softmax_lse",
-)
-_OUT_VIEW = {}
-_BIND = {}
 _BIND_LIMIT = 64
 _META_VIEW = {}
 _META_ZERO = {}
@@ -14020,7 +13954,6 @@ _META_ZERO = {}
 _SMALL_HEAD_SCRATCH = {}
 _SMALL_HEAD_INDEX = {}
 _PAGE_CACHE = {}
-_PAGES_T = {}
 _FUSED_DEQUANT = True
 _FUSED_ORI = True
 _FUSED_MAX_Q_ROWS = 128
@@ -14162,19 +14095,6 @@ def _batched_csa_ok(
         return False
     _, kv_offsets = _build_cu(cu_ori, ori_used, batch, None, q.device)
     return all(right - left >= KV_BLOCK + 3 for left, right in zip(kv_offsets, kv_offsets[1:]))
-
-
-def _bind(tensor, role, element_type=None):
-    key = (id(tensor), role)
-    hit = _BIND.get(key)
-    if hit is not None and hit[0] is tensor:
-        return hit[1]
-    bound = from_dlpack(tensor, layout_tag=tla.arch.RowMajor, element_type=element_type)
-    bound._torch_storage = tensor
-    if len(_BIND) >= _BIND_LIMIT:
-        _BIND.clear()
-    _BIND[key] = (tensor, bound)
-    return bound
 
 
 def _flat_window_pages(src_kv, seqused, act_q, win_left, win_right, cu=None):
@@ -14320,20 +14240,6 @@ def _used_pages(
     return pages
 
 
-def _pages_tensor(pages, device):
-    cap = (len(pages) + 7) // 8 * 8
-    plist = list(pages) + [pages[-1]] * (cap - len(pages))
-    key = (str(device), tuple(plist))
-    hit = _PAGES_T.get(key)
-    if hit is not None:
-        return hit
-    tensor = torch.tensor(plist, dtype=torch.int32, device=device)
-    if len(_PAGES_T) >= 64:
-        _PAGES_T.clear()
-    _PAGES_T[key] = tensor
-    return tensor
-
-
 _REMAP_CACHE = {}
 
 
@@ -14363,18 +14269,6 @@ def _remap_block_table(bt, pages, device):
         _REMAP_CACHE.clear()
     _REMAP_CACHE[key] = (bt, mapped)
     return mapped
-
-
-def _out_view(out, shape):
-    key = (id(out), tuple(shape))
-    hit = _OUT_VIEW.get(key)
-    if hit is not None and hit[0] is out:
-        return hit[1]
-    view = out.reshape(*shape[:-1], HEAD_DIM)
-    if len(_OUT_VIEW) >= _BIND_LIMIT:
-        _OUT_VIEW.clear()
-    _OUT_VIEW[key] = (out, view)
-    return view
 
 
 _TOPK_FULL = {}
@@ -14782,19 +14676,14 @@ def prepare_run(*args, **kwargs):
 # ---------------------------------------------------------------------------
 
 D = 512
-NOPE_DIM = 448
-ROPE_DIM = 64
 
 ORI_REC_BYTES = 544
 ORI_SCALE_GROUPS = 16          # group32 over 512 dims
 ORI_GROUP = 32
 CMP_REC_BYTES = 320
 CMP_DATA_BYTES = 256           # 512 nibbles
-CMP_SCALE_BYTES = 64
 CMP_SCALE_GROUPS = 32          # group16 over 512 dims
 CMP_GROUP = 16
-
-MODES = ("swa", "hca", "csa", "os", "ocs")
 
 # FP4 E2M1 的 16 个编码值（bit3 为符号位，低 3 位为指数/尾数）。
 _FP4_TABLE = (
@@ -14811,10 +14700,6 @@ def _fp4_lut(device):
         lut = torch.tensor(_FP4_TABLE, dtype=torch.float32, device=device)
         _FP4_LUT[key] = lut
     return lut
-
-
-def _int_list(x):
-    return [int(v) for v in x]
 
 
 def validate_records(ori_kv, cmp_kv):
