@@ -168,10 +168,7 @@ def _device_variant(body, **feature):
         rendered = ast.unparse(ast.fix_missing_locations(signature)) + "\n"
         filename = f"{__file__}::{signature.name}"
         linecache.cache[filename] = (
-            len(rendered),
-            None,
-            rendered.splitlines(keepends=True),
-            filename,
+            len(rendered), None, rendered.splitlines(keepends=True), filename,
         )
         binding = {}
         exec(compile(rendered, filename, "exec"), globals(), binding)
@@ -376,23 +373,16 @@ def compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, ori_template):
 
 @tla.jit
 def declare_sync(
-    need_rendezvous: bool = False,
-    need_idx_ring: bool = False,
-    need_lse_war: bool = False,
-    need_fused_dequant: bool = False,
-    two_q_slots: bool = False,
-    direct_kv: bool = False,
+    need_rendezvous: bool = False, need_idx_ring: bool = False, need_lse_war: bool = False,
+    need_fused_dequant: bool = False, two_q_slots: bool = False, direct_kv: bool = False,
     vector_query: bool = False,
 ) -> Sync:
     def cross(name, mode=4):
         return tla.cross_flag(name, mode=mode)
 
     return Sync(
-        s_ready=cross("smla_s_ready"),
-        s_free=cross("smla_s_free"),
-        p_ready=cross("smla_p_ready"),
-        o_ready=cross("smla_o_ready"),
-        o_free=cross("smla_o_free"),
+        s_ready=cross("smla_s_ready"), s_free=cross("smla_s_free"), p_ready=cross("smla_p_ready"),
+        o_ready=cross("smla_o_ready"), o_free=cross("smla_o_free"),
         kv_stage_ready=cross("smla_kv_stage_ready"),
         kv_l1_free=cross("smla_kv_l1_free") if direct_kv else None,
         q_vector_ready=cross("smla_q_vector_ready") if vector_query else None,
@@ -454,26 +444,17 @@ def declare_sync(
         m_dq_rec1=tla.mutex("smla_dq_rec1", id=10) if need_fused_dequant else None,
         m_dq_out0=tla.mutex("smla_dq_out0", id=11) if need_fused_dequant else None,
         m_dq_out1=tla.mutex("smla_dq_out1", id=12) if need_fused_dequant else None,
-        m_l0a0=tla.mutex("smla_l0a0", id=0),
-        m_l0a1=tla.mutex("smla_l0a1", id=1),
-        m_l0b0=tla.mutex("smla_l0b0", id=2),
-        m_l0b1=tla.mutex("smla_l0b1", id=3),
-        m_o16=tla.mutex("smla_o16", id=4),
-        m_p=tla.mutex("smla_p", id=5),
-        m_sink=tla.mutex("smla_sink", id=6),
-        m_l0c_o0=tla.mutex("smla_l0c_o0", id=7),
+        m_l0a0=tla.mutex("smla_l0a0", id=0), m_l0a1=tla.mutex("smla_l0a1", id=1),
+        m_l0b0=tla.mutex("smla_l0b0", id=2), m_l0b1=tla.mutex("smla_l0b1", id=3),
+        m_o16=tla.mutex("smla_o16", id=4), m_p=tla.mutex("smla_p", id=5),
+        m_sink=tla.mutex("smla_sink", id=6), m_l0c_o0=tla.mutex("smla_l0c_o0", id=7),
         m_l0c_o1=tla.mutex("smla_l0c_o1", id=8),
     )
 
 
 @tla.jit
 def init_sync(
-    sync: Sync,
-    defer_ofree: bool = False,
-    pre_phy_vs: bool = False,
-    pre_bc: bool = False,
-    pre_l0c2: bool = False,
-    pre_idx_ring: bool = False,
+    sync: Sync, pre_phy_vs: bool = False, pre_idx_ring: bool = False,
 ) -> None:
     with tla.cube():
         tla.set_flag(sync.q_l0a_free)
@@ -534,49 +515,23 @@ def _phase_view(storage):
 
 @tla.jit
 def alloc_buffers(
-    dtype_in,
-    row_cap=None,
-    sink_cap=None,
-    phy=0,
-    phy_bt=0,
-    bt_gm_ok=False,
-    bc=0,
-    preload=False,
-    idx_ring=False,
-    rolling=False,
-    kv_pad=0,
-    kv_raw_pad=0,
-    stat_pad=0,
-    keep_q=False,
-    gather32=False,
-    records: tla.Constexpr[bool] = False,
-    cache_ori: tla.Constexpr[bool] = False,
-    ub_arena=None,
-    reuse_initial_window: tla.Constexpr[bool] = False,
-    one_ub_score: tla.Constexpr[bool] = False,
-    split_decode_k: tla.Constexpr[bool] = False,
-    single_p_l1: tla.Constexpr[bool] = False,
-    cached_ori_columns: tla.Constexpr[int] = D_CHUNK,
-    alias_query: tla.Constexpr[bool] = False,
-    query_columns: tla.Constexpr[int] = 0,
-    key_columns: tla.Constexpr[int] = HEAD_DIM,
-    q_rows: tla.Constexpr[int] = Q_ROWS,
-    kv_slots: tla.Constexpr[int] = KV_SLOTS,
+    dtype_in, row_cap=None, sink_cap=None, phy=0, phy_bt=0, bt_gm_ok=False, idx_ring=False,
+    rolling=False, kv_pad=0, kv_raw_pad=0, stat_pad=0, keep_q=False, gather32=False,
+    records: tla.Constexpr[bool] = False, cache_ori: tla.Constexpr[bool] = False, ub_arena=None,
+    reuse_initial_window: tla.Constexpr[bool] = False, one_ub_score: tla.Constexpr[bool] = False,
+    split_decode_k: tla.Constexpr[bool] = False, single_p_l1: tla.Constexpr[bool] = False,
+    cached_ori_columns: tla.Constexpr[int] = D_CHUNK, alias_query: tla.Constexpr[bool] = False,
+    query_columns: tla.Constexpr[int] = 0, key_columns: tla.Constexpr[int] = HEAD_DIM,
+    q_rows: tla.Constexpr[int] = Q_ROWS, kv_slots: tla.Constexpr[int] = KV_SLOTS,
     seg_out: tla.Constexpr[bool] = False,
 ) -> Bufs:
     l1_p = tla.allocate(
-        q_rows * KV_BLOCK * (1 if single_p_l1 else 2),
-        dtype_in,
-        tla.AddressSpace.l1,
-        512,
+        q_rows * KV_BLOCK * (1 if single_p_l1 else 2), dtype_in, tla.AddressSpace.l1, 512,
     )
     q_columns = query_columns or (D_CHUNK if alias_query else (2 if cache_ori else 4 if rolling else 3) * Q_HALF)
     l1_q = tla.allocate(q_rows * q_columns, dtype_in, tla.AddressSpace.l1, 512)
     l1_k = tla.allocate(
-        (2 if rolling else kv_slots) * key_columns * KV_BLOCK,
-        dtype_in,
-        tla.AddressSpace.l1,
-        512,
+        (2 if rolling else kv_slots) * key_columns * KV_BLOCK, dtype_in, tla.AddressSpace.l1, 512,
     )
     l1_ori = tla.allocate(cached_ori_columns * KV_BLOCK, dtype_in, tla.AddressSpace.l1, 512) if cache_ori else None
     l0a_size = q_rows * D_CHUNK * (2 if keep_q else 1)
@@ -586,10 +541,8 @@ def alloc_buffers(
     l0b1 = tla.allocate(D_CHUNK * KV_BLOCK, dtype_in, tla.AddressSpace.l0b, 512)
     l0c_s = tla.allocate(q_rows * KV_BLOCK * 2, tla.Float32, tla.AddressSpace.l0c, 1024)
     l0c_o = tla.allocate(
-        q_rows * D_CHUNK * 2 if tla.const_expr(seg_out) else q_rows * HEAD_DIM,
-        tla.Float32,
-        tla.AddressSpace.l0c,
-        1024,
+        q_rows * D_CHUNK * 2 if tla.const_expr(seg_out) else q_rows * HEAD_DIM, tla.Float32,
+        tla.AddressSpace.l0c, 1024,
     )
     half = Q_ROWS // 2 if row_cap is None else row_cap
     ub_s = _take_ub(ub_arena, half * KV_BLOCK * (1 if one_ub_score else 2), tla.Float32, 256)
@@ -610,9 +563,7 @@ def alloc_buffers(
     # Adjacent packed buffers use odd row strides.
     pack_rows = 2 * half + 1 if split_decode_k else half
     ub_o16 = _take_ub(
-        ub_arena,
-        half * D_CHUNK if tla.const_expr(seg_out) else pack_rows * HEAD_DIM,
-        dtype_in,
+        ub_arena, half * D_CHUNK if tla.const_expr(seg_out) else pack_rows * HEAD_DIM, dtype_in,
         256,
     )
     sink_len = half if sink_cap is None else sink_cap
@@ -662,44 +613,14 @@ def alloc_buffers(
     ub_bc_sum = _take_ub(ub_arena, bc_cap8, tla.Float32, 256)
     ub_bc_w = _take_ub(ub_arena, bc_cap8 * 2, tla.Float32, 256)
     return Bufs(
-        l1_p=l1_p,
-        l1_q=l1_q,
-        l1_k=l1_k,
-        l1_ori=l1_ori,
-        l0a0=l0a0,
-        l0a1=l0a1,
-        l0b0=l0b0,
-        l0b1=l0b1,
-        l0c_s=l0c_s,
-        l0c_o=l0c_o,
-        ub_s=ub_s,
-        ub_p=ub_p,
-        ub_otmp_full=ub_otmp_full,
-        ub_o=ub_o,
-        ub_o16=ub_o16,
-        ub_sink=ub_sink,
-        ub_max=ub_max,
-        ub_sum=ub_sum,
-        ub_dm=ub_dm,
-        ub_kv0=ub_kv0,
-        ub_kv1=ub_kv1,
-        ub_rec_raw=ub_rec_raw,
-        ub_init=ub_init,
-        ub_init_lse=ub_init_lse,
-        ub_pv_stats=ub_pv_stats,
-        ub_phy_idx=ub_phy_idx,
-        ub_phy_bt=ub_phy_bt,
-        bt_in_gm=bt_in_gm,
-        ub_phy_addr=ub_phy_addr,
-        ub_idx_ring=ub_idx_ring,
-        ub_bc_prev=ub_bc_prev,
-        ub_bc_max=ub_bc_max,
-        ub_bc_sum=ub_bc_sum,
-        ub_bc_w=ub_bc_w,
-        q_rows=q_rows,
-        p_stride=q_rows * KV_BLOCK,
-        kv_slots=kv_slots,
-        seg_out=seg_out,
+        l1_p=l1_p, l1_q=l1_q, l1_k=l1_k, l1_ori=l1_ori, l0a0=l0a0, l0a1=l0a1, l0b0=l0b0, l0b1=l0b1,
+        l0c_s=l0c_s, l0c_o=l0c_o, ub_s=ub_s, ub_p=ub_p, ub_otmp_full=ub_otmp_full, ub_o=ub_o,
+        ub_o16=ub_o16, ub_sink=ub_sink, ub_max=ub_max, ub_sum=ub_sum, ub_dm=ub_dm, ub_kv0=ub_kv0,
+        ub_kv1=ub_kv1, ub_rec_raw=ub_rec_raw, ub_init=ub_init, ub_init_lse=ub_init_lse,
+        ub_pv_stats=ub_pv_stats, ub_phy_idx=ub_phy_idx, ub_phy_bt=ub_phy_bt, bt_in_gm=bt_in_gm,
+        ub_phy_addr=ub_phy_addr, ub_idx_ring=ub_idx_ring, ub_bc_prev=ub_bc_prev,
+        ub_bc_max=ub_bc_max, ub_bc_sum=ub_bc_sum, ub_bc_w=ub_bc_w, q_rows=q_rows,
+        p_stride=q_rows * KV_BLOCK, kv_slots=kv_slots, seg_out=seg_out,
     )
 
 
@@ -750,8 +671,7 @@ class _KvPreparation:
 
 def _cast_slot(slot):
     return tla.params.CastParams(
-        reg_slot=slot,
-        sat_mode=tla.params.SatMode.NOSAT,
+        reg_slot=slot, sat_mode=tla.params.SatMode.NOSAT,
         round_mode=tla.params.RoundMode.CAST_ROUND,
     )
 
@@ -837,20 +757,11 @@ def l1_p_tensor(ptr, dtype, rows):
 
 @tla.jit
 def _copy_csa_query_panel(
-    dst,
-    q,
-    task,
-    column: tla.Constexpr[int],
-    rows: tla.Constexpr[int],
+    dst, q, task, column: tla.Constexpr[int], rows: tla.Constexpr[int],
     use_cache: tla.Constexpr[bool],
 ):
     gm = _matrix_tensor(
-        q.ptr + task * rows * HEAD_DIM + column,
-        rows,
-        D_CHUNK,
-        HEAD_DIM,
-        1,
-        tla.arch.RowMajor,
+        q.ptr + task * rows * HEAD_DIM + column, rows, D_CHUNK, HEAD_DIM, 1, tla.arch.RowMajor,
     )
     l1 = tla.make_tensor(dst, tla.make_layout_with_tag((rows, D_CHUNK), q.ptr.dtype, tla.arch.zN))
     if use_cache:
@@ -953,20 +864,8 @@ def load_k(sync, bufs, kv_tensor, kv_row0, tile, n_load, slot, dtype, blk=KV_BLO
 
 @tla.jit
 def load_k_pa(
-    sync,
-    bufs,
-    kv_tensor,
-    bt,
-    seq,
-    start_row,
-    n_load,
-    slot,
-    dtype,
-    pa_block_size,
-    pa_stride,
-    bt_max,
-    pages_bound,
-    fill_tail=0,
+    sync, bufs, kv_tensor, bt, seq, start_row, n_load, slot, dtype, pa_block_size, pa_stride,
+    bt_max, pages_bound, fill_tail=0,
 ):
     with tla.cube():
         _k_slot_wait(sync, slot)
@@ -989,11 +888,7 @@ def load_k_pa(
                 base = phys.to(tla.Int64) * tla.Int64(pa_stride) + rem.to(tla.Int64) * tla.Int64(HEAD_DIM)
                 for c in (0, 1, 2, 3):
                     gm_k = _matrix_tensor(
-                        kv_tensor.ptr + base + c * D_CHUNK,
-                        D_CHUNK,
-                        cnt,
-                        1,
-                        HEAD_DIM,
+                        kv_tensor.ptr + base + c * D_CHUNK, D_CHUNK, cnt, 1, HEAD_DIM,
                         tla.arch.ColumnMajor,
                     )
                     k_tile = _matrix_tile(l1k, c * D_CHUNK, done, D_CHUNK, cnt)
@@ -1010,11 +905,7 @@ def load_k_pa(
                     zbase = lphys.to(tla.Int64) * tla.Int64(pa_stride)
                     for c in (0, 1, 2, 3):
                         gm_z = _matrix_tensor(
-                            kv_tensor.ptr + zbase + c * D_CHUNK,
-                            D_CHUNK,
-                            pad,
-                            1,
-                            HEAD_DIM,
+                            kv_tensor.ptr + zbase + c * D_CHUNK, D_CHUNK, pad, 1, HEAD_DIM,
                             tla.arch.ColumnMajor,
                         )
                         tla.copy(_matrix_tile(l1k, c * D_CHUNK, n_load, D_CHUNK, pad), gm_z)
@@ -1073,8 +964,7 @@ def _swa_load_query_vector(sync, bufs, q, task, slot):
         raw_lock.lock(pipe=tla.pipes.VECTOR)
         packed_lock.lock(pipe=tla.pipes.VECTOR)
         _pack_swa_query(
-            tla.recast_ptr(packed, dtype=tla.UInt16),
-            tla.recast_ptr(raw, dtype=tla.UInt16),
+            tla.recast_ptr(packed, dtype=tla.UInt16), tla.recast_ptr(raw, dtype=tla.UInt16),
         )
         packed_lock.unlock(pipe=tla.pipes.VECTOR)
         raw_lock.unlock(pipe=tla.pipes.VECTOR)
@@ -1082,12 +972,8 @@ def _swa_load_query_vector(sync, bufs, q, task, slot):
         _wait_both_aiv(sync.q_vector_free, tla.pipes.MTE3)
         l1 = _q_slot_ptr(bufs, 2 * slot) + sub * rows * 16
         _single_query_insert_nz(
-            tla.recast_ptr(l1, dtype=tla.UInt16),
-            tla.recast_ptr(packed, dtype=tla.UInt16),
-            rows,
-            Q_ROWS,
-            rows,
-            HEAD_DIM,
+            tla.recast_ptr(l1, dtype=tla.UInt16), tla.recast_ptr(packed, dtype=tla.UInt16), rows,
+            Q_ROWS, rows, HEAD_DIM,
         )
         packed_lock.unlock(pipe=tla.pipes.MTE3)
         _set_both_aiv(sync.q_vector_ready, tla.pipes.MTE3)
@@ -1133,12 +1019,8 @@ def load_rolling_window(sync, bufs, kv, bt, window_end, window_size, slot, reuse
                 first_page = bt[0]
                 first_page = first_page if first_page >= 0 else 0
                 gm_pad = _matrix_tensor(
-                    kv.ptr + first_page.to(tla.Int64) * tla.Int64(page_stride),
-                    HEAD_DIM,
-                    KV_BLOCK,
-                    1,
-                    HEAD_DIM,
-                    tla.arch.ColumnMajor,
+                    kv.ptr + first_page.to(tla.Int64) * tla.Int64(page_stride), HEAD_DIM, KV_BLOCK,
+                    1, HEAD_DIM, tla.arch.ColumnMajor,
                 )
                 tla.copy(dst, gm_pad)
         for p in (0, 1, 2):
@@ -1215,8 +1097,7 @@ def _csa_copy_score_pieces(bufs, target, main, slot, segment, dtype, split_rows)
         address = private + segment * D_CHUNK * 16
         extra = tla.make_tensor(address, tla.make_layout_with_tag((D_CHUNK, 16), dtype, tla.arch.nZ))
         tla.copy(
-            _matrix_tile(target, 0, 0, D_CHUNK, 112),
-            _matrix_tile(main, 0, 0, D_CHUNK, 112),
+            _matrix_tile(target, 0, 0, D_CHUNK, 112), _matrix_tile(main, 0, 0, D_CHUNK, 112),
         )
         tla.copy(_matrix_tile(target, 0, 112, D_CHUNK, 16), extra)
     else:
@@ -1231,8 +1112,7 @@ def _csa_copy_value_pieces(bufs, target, main, slot, segment, dtype, split_rows,
         address = private + segment * columns * 16
         extra = tla.make_tensor(address, tla.make_layout_with_tag((16, columns), dtype, tla.arch.zN))
         tla.copy(
-            _matrix_tile(target, 0, 0, 112, columns),
-            _matrix_tile(main, 0, 0, 112, columns),
+            _matrix_tile(target, 0, 0, 112, columns), _matrix_tile(main, 0, 0, 112, columns),
         )
         tla.copy(_matrix_tile(target, 112, 0, 16, columns), extra)
     else:
@@ -1241,19 +1121,8 @@ def _csa_copy_value_pieces(bufs, target, main, slot, segment, dtype, split_rows,
 
 @tla.jit
 def _csa_prefetch_score_k(
-    sync,
-    bufs,
-    slot,
-    width,
-    dtype,
-    phase0,
-    phase1,
-    phase0_free,
-    phased,
-    reuse_k,
-    cached_ori,
-    split_rows=False,
-    private_ready=None,
+    sync, bufs, slot, width, dtype, phase0, phase1, phase0_free, phased, reuse_k, cached_ori,
+    split_rows=False, private_ready=None,
 ):
     with tla.cube():
         _csa_wait_score_k(sync, slot, phase0, phase1, phase0_free, phased, reuse_k)
@@ -1271,45 +1140,20 @@ def _csa_prefetch_score_k(
 
 @tla.jit
 def iterate_bmm1(
-    sync,
-    bufs,
-    slot,
-    m,
-    is_last_tile,
-    first_tile,
-    dtype,
-    slot_s=0,
-    q_slot_a=0,
-    q_slot_b=1,
-    n_blk=KV_BLOCK,
-    two_q_slots=False,
-    direct_kv=False,
-    vector_query=False,
-    phase0=None,
-    phase1=None,
-    phase0_free=None,
-    phased=False,
-    keep_q=False,
-    q_prefix_free=None,
-    cached_ori=False,
-    reuse_k=False,
-    unit_sync: tla.Constexpr[bool] = False,
-    pv0=None,
-    keep_q_suffix: tla.Constexpr[bool] = False,
-    prefetched_k: tla.Constexpr[bool] = False,
-    one_ub_score: tla.Constexpr[bool] = False,
-    k_prefix_ready=None,
-    cached_ori_columns: tla.Constexpr[int] = D_CHUNK,
-    alias_query_slot=None,
-    split_rows=False,
+    sync, bufs, slot, m, is_last_tile, first_tile, dtype, slot_s=0, q_slot_a=0, q_slot_b=1,
+    n_blk=KV_BLOCK, two_q_slots=False, direct_kv=False, vector_query=False, phase0=None,
+    phase1=None, phase0_free=None, phased=False, keep_q=False, q_prefix_free=None, cached_ori=False,
+    reuse_k=False, unit_sync: tla.Constexpr[bool] = False, pv0=None,
+    keep_q_suffix: tla.Constexpr[bool] = False, prefetched_k: tla.Constexpr[bool] = False,
+    one_ub_score: tla.Constexpr[bool] = False, k_prefix_ready=None,
+    cached_ori_columns: tla.Constexpr[int] = D_CHUNK, alias_query_slot=None, split_rows=False,
     chunk64: tla.Constexpr[bool] = False,
 ):
     c0 = 0
     with tla.cube():
         if direct_kv:
             _wait_both_aiv(
-                sync.kv_stage_ready if k_prefix_ready is None else k_prefix_ready,
-                tla.pipes.MTE1,
+                sync.kv_stage_ready if k_prefix_ready is None else k_prefix_ready, tla.pipes.MTE1,
             )
         elif not prefetched_k:
             _csa_wait_score_k(sync, slot, phase0, phase1, phase0_free, phased, reuse_k)
@@ -1324,12 +1168,8 @@ def iterate_bmm1(
             else:
                 tla.wait_flag(sync.q_l1_ready)
         ub_s_dst = _matrix_tensor(
-            bufs.ub_s + (0 if one_ub_score else slot_s) * (_bc_rows8(m - m // 2) * KV_BLOCK),
-            m,
-            n_blk,
-            KV_BLOCK,
-            1,
-            tla.arch.RowMajor,
+            bufs.ub_s + (0 if one_ub_score else slot_s) * (_bc_rows8(m - m // 2) * KV_BLOCK), m,
+            n_blk, KV_BLOCK, 1, tla.arch.RowMajor,
         )
         l0c_s = tla.make_tensor(
             bufs.l0c_s + slot_s * (m * KV_BLOCK),
@@ -1417,8 +1257,7 @@ def iterate_bmm1(
                 # the L0C->UB fix then waits on it (unit_flag=3) instead of the
                 # per-tile s_mm_ready software round trip.
                 tla.mmad(
-                    l0c_s, l0_q, l0_k, init_c=c == 0,
-                    unit_flag=3 if c == 7 else 2,
+                    l0c_s, l0_q, l0_k, init_c=c == 0, unit_flag=3 if c == 7 else 2,
                 )
                 if slot_l0 == 0:
                     tla.set_flag(sync.ab_free0)
@@ -1500,10 +1339,7 @@ def iterate_bmm1(
                 else:
                     tla.wait_flag(sync.ab_ready1)
                 tla.mmad(
-                    l0c_s,
-                    l0_q,
-                    l0_k,
-                    init_c=c == 0,
+                    l0c_s, l0_q, l0_k, init_c=c == 0,
                     unit_flag=(3 if c == 3 else 2) if unit_sync else 0,
                 )
                 if slot_l0 == 0:
@@ -1517,25 +1353,11 @@ def iterate_bmm1(
                 if pv_wide and pv_kind == 1 and (pv_count <= 64):
                     width = (pv_count + 15) // 16 * 16
                     _csa_prefetch_first_value(
-                        sync,
-                        bufs,
-                        pv_slot,
-                        dtype,
-                        width,
-                        False,
-                        pv_ori_free,
-                        HEAD_DIM // 2,
+                        sync, bufs, pv_slot, dtype, width, False, pv_ori_free, HEAD_DIM // 2,
                     )
                 elif pv_count > 112:
                     _csa_prefetch_first_value(
-                        sync,
-                        bufs,
-                        pv_slot,
-                        dtype,
-                        KV_BLOCK,
-                        cached,
-                        pv_ori_free,
-                        D_CHUNK,
+                        sync, bufs, pv_slot, dtype, KV_BLOCK, cached, pv_ori_free, D_CHUNK,
                     )
                 elif pv_count <= 16:
                     _csa_prefetch_first_value(sync, bufs, pv_slot, dtype, 16, cached, pv_ori_free, D_CHUNK)
@@ -1554,8 +1376,7 @@ def iterate_bmm1(
             ub_s_dst,
             l0c_s,
             tla.params.CopyL0C2DstParams(
-                unit_flag=3 if unit_sync else 0,
-                l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M,
+                unit_flag=3 if unit_sync else 0, l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M,
             ),
         )
         if slot_s == 0:
@@ -1577,29 +1398,12 @@ def iterate_bmm1(
 
 @tla.jit
 def iterate_bmm2_seg(
-    sync,
-    bufs,
-    seg,
-    slot_k,
-    m,
-    dtype,
-    slot_p=0,
-    n_k=KV_BLOCK,
-    compact=False,
-    preload_v=False,
-    cached_ori=False,
-    ori_free=None,
-    split_fix: tla.Constexpr[bool] = False,
-    single_p_free=None,
-    columns: tla.Constexpr[int] = D_CHUNK,
-    first_v_loaded=False,
-    wait_single_p=True,
-    signal_single_p=True,
-    single_p_l1: tla.Constexpr[bool] = False,
-    cached_ori_columns: tla.Constexpr[int] = D_CHUNK,
-    split_rows=False,
-    key_columns: tla.Constexpr[int] = HEAD_DIM,
-    seg_slots: tla.Constexpr[bool] = False,
+    sync, bufs, seg, slot_k, m, dtype, slot_p=0, n_k=KV_BLOCK, compact=False, preload_v=False,
+    cached_ori=False, ori_free=None, split_fix: tla.Constexpr[bool] = False, single_p_free=None,
+    columns: tla.Constexpr[int] = D_CHUNK, first_v_loaded=False, wait_single_p=True,
+    signal_single_p=True, single_p_l1: tla.Constexpr[bool] = False,
+    cached_ori_columns: tla.Constexpr[int] = D_CHUNK, split_rows=False,
+    key_columns: tla.Constexpr[int] = HEAD_DIM, seg_slots: tla.Constexpr[bool] = False,
 ):
     c0 = 0
     with tla.cube():
@@ -1692,22 +1496,16 @@ def iterate_bmm2_seg(
 def iterate_bmm2_fixpipe(sync, bufs, m, start_output=False):
     with tla.cube():
         ub_full = _matrix_tensor(
-            bufs.ub_o if start_output else bufs.ub_otmp_full,
-            m,
-            HEAD_DIM,
-            HEAD_DIM,
-            1,
+            bufs.ub_o if start_output else bufs.ub_otmp_full, m, HEAD_DIM, HEAD_DIM, 1,
             tla.arch.RowMajor,
         )
         l0c_full = tla.make_tensor(
-            bufs.l0c_o,
-            tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
+            bufs.l0c_o, tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
         )
         _signal_pipe(sync.o_mm_ready0)
         _wait_both_aiv(sync.o_free, tla.pipes.FIX)
         tla.copy(
-            ub_full,
-            l0c_full,
+            ub_full, l0c_full,
             tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
         )
         tla.set_flag(sync.o_fix_done0)
@@ -1722,26 +1520,19 @@ def iterate_bmm2_fixpipe_seg(sync, bufs, seg: tla.Constexpr[int], m, free0, free
         if tla.const_expr(seg % 2 == 0):
             ub_seg = _matrix_tensor(bufs.ub_otmp_full, m, D_CHUNK, D_CHUNK, 1, tla.arch.RowMajor)
             l0c_seg = tla.make_tensor(
-                bufs.l0c_o,
-                tla.make_layout_with_tag((m, D_CHUNK), tla.Float32, tla.arch.L0Clayout),
+                bufs.l0c_o, tla.make_layout_with_tag((m, D_CHUNK), tla.Float32, tla.arch.L0Clayout),
             )
             _signal_pipe(sync.o_mm_ready0)
             _wait_both_aiv(free0, tla.pipes.FIX)
             tla.copy(
-                ub_seg,
-                l0c_seg,
+                ub_seg, l0c_seg,
                 tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
             )
             tla.set_flag(sync.o_fix_done0)
             _set_both_aiv(ready0, tla.pipes.FIX)
         else:
             ub_seg = _matrix_tensor(
-                bufs.ub_otmp_full + rows * D_CHUNK,
-                m,
-                D_CHUNK,
-                D_CHUNK,
-                1,
-                tla.arch.RowMajor,
+                bufs.ub_otmp_full + rows * D_CHUNK, m, D_CHUNK, D_CHUNK, 1, tla.arch.RowMajor,
             )
             l0c_seg = tla.make_tensor(
                 bufs.l0c_o + m * D_CHUNK,
@@ -1750,8 +1541,7 @@ def iterate_bmm2_fixpipe_seg(sync, bufs, seg: tla.Constexpr[int], m, free0, free
             _signal_pipe(sync.o_mm_ready1)
             _wait_both_aiv(free1, tla.pipes.FIX)
             tla.copy(
-                ub_seg,
-                l0c_seg,
+                ub_seg, l0c_seg,
                 tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
             )
             tla.set_flag(sync.o_fix_done1)
@@ -1773,15 +1563,13 @@ def _csa_fix_pv_half(sync, bufs, m, rows, part, fresh, free_flag, ready_flag):
         if fresh:
             result = tla.make_tensor(bufs.ub_o + part * width, gm_layout)
             tla.copy(
-                result,
-                acc,
+                result, acc,
                 tla.params.CopyL0C2DstParams(unit_flag=3, l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
             )
         else:
             result = tla.make_tensor(bufs.ub_otmp_full + part * rows * width, tmp_layout)
             tla.copy(
-                result,
-                acc,
+                result, acc,
                 tla.params.CopyL0C2DstParams(unit_flag=3, l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
             )
         tla.set_flag(done)
@@ -1843,14 +1631,7 @@ def _lse_total_len(total_output, total_lse, head_dim):
 
 @tla.jit
 def init_output_single_core(
-    sync,
-    bufs,
-    attention_out,
-    lse,
-    total_output,
-    total_lse,
-    enable_lse,
-    dtype_in,
+    sync, bufs, attention_out, lse, total_output, total_lse, enable_lse, dtype_in,
     head_dim: tla.Constexpr[int] = 0,
 ):
     vec_core_num = tla.arch.block_num() * 2
@@ -1875,28 +1656,13 @@ def init_output_single_core(
 
 @tla.jit
 def clean_output(
-    sync,
-    bufs,
-    attention_out,
-    lse,
-    need_init,
-    total_output,
-    total_lse,
-    enable_lse,
-    dtype_in,
+    sync, bufs, attention_out, lse, need_init, total_output, total_lse, enable_lse, dtype_in,
     head_dim: tla.Constexpr[int] = 0,
 ):
     with tla.vector():
         if need_init == 1:
             init_output_single_core(
-                sync,
-                bufs,
-                attention_out,
-                lse,
-                total_output,
-                total_lse,
-                enable_lse,
-                dtype_in,
+                sync, bufs, attention_out, lse, total_output, total_lse, enable_lse, dtype_in,
                 head_dim=head_dim,
             )
 
@@ -1934,19 +1700,8 @@ def _stats(ptr, rows):
 
 @tla.jit
 def vec_init_from_sinks(
-    sync,
-    bufs,
-    sinks,
-    task,
-    m,
-    rows,
-    dtype_in,
-    sink_off=0,
-    has_sinks=1,
-    sink_cap=0,
-    slot_sum=0,
-    slot_max=0,
-    clear_o: tla.Constexpr[int] = 1,
+    sync, bufs, sinks, task, m, rows, dtype_in, sink_off=0, has_sinks=1, sink_cap=0, slot_sum=0,
+    slot_max=0, clear_o: tla.Constexpr[int] = 1,
 ):
     with tla.vector():
         sub = tla.arch.sub_block_idx()
@@ -2005,18 +1760,8 @@ def vec_init_from_sinks(
 
 @tla.jit
 def process_vec1(
-    sync,
-    bufs,
-    scale,
-    tail_n,
-    m,
-    rows,
-    dtype_in,
-    slot_s=0,
-    slot_p=0,
-    preload: tla.Constexpr[int] = 0,
-    slot_sum_rd=0,
-    slot_max_rd=0,
+    sync, bufs, scale, tail_n, m, rows, dtype_in, slot_s=0, slot_p=0,
+    preload: tla.Constexpr[int] = 0, slot_sum_rd=0, slot_max_rd=0,
 ):
     with tla.vector():
         sub = tla.arch.sub_block_idx()
@@ -2045,13 +1790,11 @@ def process_vec1(
             one_mask, _ = tla.update_mask(1, dtype=tla.Float32)
             minreg = tla.full(MIN_F, dtype=tla.Float32)
             cast_zero = tla.params.CastParams(
-                reg_slot=tla.params.RegSlot.ZERO,
-                sat_mode=tla.params.SatMode.SAT,
+                reg_slot=tla.params.RegSlot.ZERO, sat_mode=tla.params.SatMode.SAT,
                 round_mode=tla.params.RoundMode.CAST_ROUND,
             )
             cast_one = tla.params.CastParams(
-                reg_slot=tla.params.RegSlot.ONE,
-                sat_mode=tla.params.SatMode.SAT,
+                reg_slot=tla.params.RegSlot.ONE, sat_mode=tla.params.SatMode.SAT,
                 round_mode=tla.params.RoundMode.CAST_ROUND,
             )
             brc = tla.params.NormalLoadParams(load_dist=tla.params.LoadDist.DIST_BRC_B32)
@@ -2083,9 +1826,7 @@ def process_vec1(
                 v = tla.arange(base=0, order="increase", dtype=tla.Int16)
                 hi_sel = tla.shift_right(v, 6, mask=preg_i)
                 perm_u = tla.sub(
-                    tla.mul(v, 2, mask=preg_i),
-                    tla.mul(hi_sel, 127, mask=preg_i),
-                    mask=preg_i,
+                    tla.mul(v, 2, mask=preg_i), tla.mul(hi_sel, 127, mask=preg_i), mask=preg_i,
                 ).bitcast(tla.UInt16)
                 block_store = tla.params.BlockStoreParams(block_stride=ub_p.stride[1][1] // ub_p.shape[1][0])
                 for r2 in tla.range(rows):
@@ -2137,9 +1878,7 @@ def process_vec1(
                 v = tla.arange(base=0, order="increase", dtype=tla.Int16)
                 hi_sel = tla.shift_right(v, 6, mask=preg_i)
                 perm_u = tla.sub(
-                    tla.mul(v, 2, mask=preg_i),
-                    tla.mul(hi_sel, 127, mask=preg_i),
-                    mask=preg_i,
+                    tla.mul(v, 2, mask=preg_i), tla.mul(hi_sel, 127, mask=preg_i), mask=preg_i,
                 ).bitcast(tla.UInt16)
                 block_store = tla.params.BlockStoreParams(block_stride=ub_p.stride[1][1] // ub_p.shape[1][0])
                 for r2 in tla.range(rows):
@@ -2188,9 +1927,7 @@ def process_vec1(
                 v = tla.arange(base=0, order="increase", dtype=tla.Int16)
                 hi_sel = tla.shift_right(v, 6, mask=preg_i)
                 perm_u = tla.sub(
-                    tla.mul(v, 2, mask=preg_i),
-                    tla.mul(hi_sel, 127, mask=preg_i),
-                    mask=preg_i,
+                    tla.mul(v, 2, mask=preg_i), tla.mul(hi_sel, 127, mask=preg_i), mask=preg_i,
                 ).bitcast(tla.UInt16)
                 block_store = tla.params.BlockStoreParams(block_stride=ub_p.stride[1][1] // ub_p.shape[1][0])
                 for r2 in tla.range(rows):
@@ -2322,33 +2059,15 @@ def _fold_one_cmp_row(
     positions: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
     ids: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
     log_counts: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    count: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    length: tla.Int32,
+    count: tla.Pointer[tla.Int32, tla.AddressSpace.ub], length: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def _fold_indices_batch(
-    source,
-    topk_in,
-    ids,
-    log_counts,
-    topk_out,
-    input_ids,
-    input_lens,
-    positions,
-    output_ids,
-    output_log,
-    output_lens,
-    width,
-    start,
-    count,
-    limit,
-    released,
-    input_scalar,
-    input_vector,
-    output_scalar,
-    output_vector,
+    source, topk_in, ids, log_counts, topk_out, input_ids, input_lens, positions, output_ids,
+    output_log, output_lens, width, start, count, limit, released, input_scalar, input_vector,
+    output_scalar, output_vector,
 ):
     row_shape = _vector_layout(count, 1)
     tile_shape = _vector_layout(count * width, 1)
@@ -2358,8 +2077,7 @@ def _fold_indices_batch(
         tla.make_tensor(source.ptr + start * width, tile_shape),
     )
     tla.copy(
-        tla.make_tensor(input_lens, row_shape),
-        tla.make_tensor(topk_in.ptr + start, row_shape),
+        tla.make_tensor(input_lens, row_shape), tla.make_tensor(topk_in.ptr + start, row_shape),
     )
     tla.set_flag(input_scalar)
     tla.set_flag(input_vector)
@@ -2371,12 +2089,8 @@ def _fold_indices_batch(
         length = limit if length > limit else length
         length = length if length > 0 else 0
         _fold_one_cmp_row(
-            input_ids + r * width,
-            positions + r * (width + 64),
-            output_ids + r * width,
-            output_log + r * width,
-            output_lens + r,
-            length,
+            input_ids + r * width, positions + r * (width + 64), output_ids + r * width,
+            output_log + r * width, output_lens + r, length,
         )
     tla.set_flag(output_scalar)
     tla.set_flag(output_vector)
@@ -2391,24 +2105,16 @@ def _fold_indices_batch(
         tla.make_tensor(output_log, tile_shape),
     )
     tla.copy(
-        tla.make_tensor(topk_out.ptr + start, row_shape),
-        tla.make_tensor(output_lens, row_shape),
+        tla.make_tensor(topk_out.ptr + start, row_shape), tla.make_tensor(output_lens, row_shape),
     )
     tla.set_flag(released)
 
 
 @tla.jit
 def _fold_cmp_indices(
-    source: tla.Tensor,
-    topk_in: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    ids: tla.Tensor,
-    log_counts: tla.Tensor,
-    topk_out: tla.Tensor,
-    rows: tla.Constexpr[int],
-    width: tla.Constexpr[int],
-    chunk_rows: tla.Constexpr[int],
-    ub_arena,
+    source: tla.Tensor, topk_in: tla.Tensor, cu_cmp: tla.Tensor, ids: tla.Tensor,
+    log_counts: tla.Tensor, topk_out: tla.Tensor, rows: tla.Constexpr[int],
+    width: tla.Constexpr[int], chunk_rows: tla.Constexpr[int], ub_arena,
 ) -> None:
     size = chunk_rows * width
     record0 = _take_ub(ub_arena, size + 16, tla.Int32, 256) + 8
@@ -2445,49 +2151,15 @@ def _fold_cmp_indices(
             count = chunk_rows if count > chunk_rows else count
             if chunk % 2 == 0:
                 _fold_indices_batch(
-                    source,
-                    topk_in,
-                    ids,
-                    log_counts,
-                    topk_out,
-                    record0,
-                    lens0,
-                    positions,
-                    indices0,
-                    weights0,
-                    output0,
-                    width,
-                    start,
-                    count,
-                    limit,
-                    released0,
-                    input_ready,
-                    source_ready,
-                    lengths_ready,
-                    rows_ready,
+                    source, topk_in, ids, log_counts, topk_out, record0, lens0, positions, indices0,
+                    weights0, output0, width, start, count, limit, released0, input_ready,
+                    source_ready, lengths_ready, rows_ready,
                 )
             else:
                 _fold_indices_batch(
-                    source,
-                    topk_in,
-                    ids,
-                    log_counts,
-                    topk_out,
-                    record1,
-                    lens1,
-                    positions,
-                    indices1,
-                    weights1,
-                    output1,
-                    width,
-                    start,
-                    count,
-                    limit,
-                    released1,
-                    input_ready,
-                    source_ready,
-                    lengths_ready,
-                    rows_ready,
+                    source, topk_in, ids, log_counts, topk_out, record1, lens1, positions, indices1,
+                    weights1, output1, width, start, count, limit, released1, input_ready,
+                    source_ready, lengths_ready, rows_ready,
                 )
         tla.wait_flag(released0)
         tla.wait_flag(released1)
@@ -2853,104 +2525,34 @@ def _prepare_ring_index_batch(
     pair_ids: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
     pair_weights: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     matches: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    maps: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    width: tla.Int32,
-    count: tla.Int32,
-    span: tla.Int32,
-    keys: tla.Int32,
-    step: tla.Int32,
-    stamp_base: tla.Int32,
+    maps: tla.Pointer[tla.Int32, tla.AddressSpace.ub], width: tla.Int32, count: tla.Int32,
+    span: tla.Int32, keys: tla.Int32, step: tla.Int32, stamp_base: tla.Int32,
     share_partial_rows: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def _prepare_ring_io(
-    source,
-    topk_in,
-    ids,
-    weights,
-    topk_out,
-    input_ids,
-    input_lens,
-    out_ids,
-    out_weights,
-    out_lens,
-    positions,
-    pair_ids,
-    pair_weights,
-    matches,
-    maps,
-    first,
-    width,
-    count,
-    span,
-    keys,
-    step,
-    stamp_base,
-    released,
-    input_s,
-    input_v,
-    output_s,
-    output_v,
-    prep_ready=None,
+    source, topk_in, ids, weights, topk_out, input_ids, input_lens, out_ids, out_weights, out_lens,
+    positions, pair_ids, pair_weights, matches, maps, first, width, count, span, keys, step,
+    stamp_base, released, input_s, input_v, output_s, output_v, prep_ready=None,
 ):
     _prefetch_ring_index_batch(
-        source,
-        topk_in,
-        input_ids,
-        input_lens,
-        first,
-        width,
-        count,
-        released,
-        input_s,
-        input_v,
+        source, topk_in, input_ids, input_lens, first, width, count, released, input_s, input_v,
         cold=prep_ready is not None,
     )
     if prep_ready is not None:
         tla.wait_flag(prep_ready)
     _consume_ring_index_batch(
-        ids,
-        weights,
-        topk_out,
-        input_ids,
-        input_lens,
-        out_ids,
-        out_weights,
-        out_lens,
-        positions,
-        pair_ids,
-        pair_weights,
-        matches,
-        maps,
-        first,
-        width,
-        count,
-        span,
-        keys,
-        1,
-        0,
-        released,
-        input_s,
-        input_v,
-        output_s,
-        output_v,
+        ids, weights, topk_out, input_ids, input_lens, out_ids, out_weights, out_lens, positions,
+        pair_ids, pair_weights, matches, maps, first, width, count, span, keys, 1, 0, released,
+        input_s, input_v, output_s, output_v,
     )
 
 
 @tla.jit
 def _prefetch_ring_index_batch(
-    source,
-    topk_in,
-    input_ids,
-    input_lens,
-    first,
-    width,
-    count,
-    released,
-    input_s,
-    input_v,
+    source, topk_in, input_ids, input_lens, first, width, count, released, input_s, input_v,
     cold: tla.Constexpr[bool] = False,
 ):
     index_layout = _vector_layout(count * width, 1)
@@ -2971,55 +2573,17 @@ def _prefetch_ring_index_batch(
 
 @tla.jit
 def _consume_ring_index_batch(
-    ids,
-    weights,
-    topk_out,
-    input_ids,
-    input_lens,
-    out_ids,
-    out_weights,
-    out_lens,
-    positions,
-    pair_ids,
-    pair_weights,
-    matches,
-    maps,
-    first,
-    width,
-    count,
-    span,
-    keys,
-    step,
-    stamp_base,
-    released,
-    input_s,
-    input_v,
-    output_s,
-    output_v,
-    share_partial_rows: tla.Constexpr[bool] = False,
+    ids, weights, topk_out, input_ids, input_lens, out_ids, out_weights, out_lens, positions,
+    pair_ids, pair_weights, matches, maps, first, width, count, span, keys, step, stamp_base,
+    released, input_s, input_v, output_s, output_v, share_partial_rows: tla.Constexpr[bool] = False,
 ):
     index_layout = _vector_layout(count * width, 1)
     mark_layout = _vector_layout(count * 8, 1)
     tla.wait_flag(input_s)
     tla.wait_flag(input_v)
     _prepare_ring_index_batch(
-        input_ids,
-        input_lens,
-        out_ids,
-        out_weights,
-        out_lens,
-        positions,
-        pair_ids,
-        pair_weights,
-        matches,
-        maps,
-        width,
-        count,
-        span,
-        keys,
-        step,
-        stamp_base,
-        int(share_partial_rows),
+        input_ids, input_lens, out_ids, out_weights, out_lens, positions, pair_ids, pair_weights,
+        matches, maps, width, count, span, keys, step, stamp_base, int(share_partial_rows),
     )
     tla.set_flag(output_s)
     tla.set_flag(output_v)
@@ -3042,30 +2606,15 @@ def _consume_ring_index_batch(
 
 @tla.jit
 def _fold_and_pair_ring_indices(
-    source: tla.Tensor,
-    topk: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    ids: tla.Tensor,
-    weights: tla.Tensor,
-    counts: tla.Tensor,
-    rows: tla.Constexpr[int],
-    width: tla.Constexpr[int],
-    span: tla.Constexpr[int],
-    batch_pairs: tla.Constexpr[int],
-    prefix_rows: tla.Constexpr[int],
-    storage,
-    prep_ready=None,
-    prime_second_batch: tla.Constexpr[bool] = False,
-    standalone_at_tail: tla.Constexpr[bool] = False,
-    mixed_launch: tla.Constexpr[bool] = False,
-    ub_arena=None,
-    local_pairs: tla.Constexpr[bool] = False,
-    center_pairs: tla.Constexpr[bool] = False,
-    local_prefix: tla.Constexpr[bool] = False,
-    local_tail: tla.Constexpr[bool] = False,
-    leading_singles: tla.Constexpr[bool] = False,
-    striped_prefix: tla.Constexpr[bool] = False,
-    share_partial_rows: tla.Constexpr[bool] = False,
+    source: tla.Tensor, topk: tla.Tensor, cu_cmp: tla.Tensor, ids: tla.Tensor, weights: tla.Tensor,
+    counts: tla.Tensor, rows: tla.Constexpr[int], width: tla.Constexpr[int],
+    span: tla.Constexpr[int], batch_pairs: tla.Constexpr[int], prefix_rows: tla.Constexpr[int],
+    storage, prep_ready=None, prime_second_batch: tla.Constexpr[bool] = False,
+    standalone_at_tail: tla.Constexpr[bool] = False, mixed_launch: tla.Constexpr[bool] = False,
+    ub_arena=None, local_pairs: tla.Constexpr[bool] = False,
+    center_pairs: tla.Constexpr[bool] = False, local_prefix: tla.Constexpr[bool] = False,
+    local_tail: tla.Constexpr[bool] = False, leading_singles: tla.Constexpr[bool] = False,
+    striped_prefix: tla.Constexpr[bool] = False, share_partial_rows: tla.Constexpr[bool] = False,
 ):
     size = 2 * batch_pairs * width
     start_raw = 2 * size if prep_ready is not None else 0
@@ -3124,34 +2673,10 @@ def _fold_and_pair_ring_indices(
             if owns_prefix:
                 used0 = tla.as_numeric(1)
                 _prepare_ring_io(
-                    source,
-                    topk,
-                    ids,
-                    weights,
-                    counts,
-                    raw0,
-                    lens0,
-                    index0,
-                    weights0,
-                    out0,
-                    positions,
-                    pair_ids,
-                    pair_weights,
-                    matches,
-                    maps,
-                    singleton,
-                    width,
-                    tla.as_numeric(1),
-                    span,
-                    keys,
-                    1,
-                    0,
-                    released0,
-                    input_s,
-                    input_v,
-                    output_s,
-                    output_v,
-                    prep_ready,
+                    source, topk, ids, weights, counts, raw0, lens0, index0, weights0, out0,
+                    positions, pair_ids, pair_weights, matches, maps, singleton, width,
+                    tla.as_numeric(1), span, keys, 1, 0, released0, input_s, input_v, output_s,
+                    output_v, prep_ready,
                 )
         if core < prefix_blocks:
             used0 = tla.as_numeric(1)
@@ -3160,34 +2685,9 @@ def _fold_and_pair_ring_indices(
             count = count if count < batch_rows else batch_rows
             first = rows - prefix_rows + single_first if standalone_at_tail else single_first
             _prepare_ring_io(
-                source,
-                topk,
-                ids,
-                weights,
-                counts,
-                raw0,
-                lens0,
-                index0,
-                weights0,
-                out0,
-                positions,
-                pair_ids,
-                pair_weights,
-                matches,
-                maps,
-                first,
-                width,
-                count,
-                span,
-                keys,
-                1,
-                0,
-                released0,
-                input_s,
-                input_v,
-                output_s,
-                output_v,
-                prep_ready,
+                source, topk, ids, weights, counts, raw0, lens0, index0, weights0, out0, positions,
+                pair_ids, pair_weights, matches, maps, first, width, count, span, keys, 1, 0,
+                released0, input_s, input_v, output_s, output_v, prep_ready,
             )
         else:
             paired_core = core - prefix_blocks
@@ -3236,17 +2736,8 @@ def _fold_and_pair_ring_indices(
                     if owns_prefix:
                         tla.wait_flag(released0)
                 _prefetch_ring_index_batch(
-                    source,
-                    topk,
-                    raw0,
-                    lens0,
-                    first_row,
-                    width,
-                    primed_count,
-                    released0,
-                    input_s,
-                    input_v,
-                    cold=prep_ready is not None,
+                    source, topk, raw0, lens0, first_row, width, primed_count, released0, input_s,
+                    input_v, cold=prep_ready is not None,
                 )
             if prep_ready is not None:
                 if prime_second_batch and groups > 1:
@@ -3254,16 +2745,8 @@ def _fold_and_pair_ring_indices(
                     second_count = end - second_row
                     second_count = second_count if second_count < batch_rows else batch_rows
                     _prefetch_ring_index_batch(
-                        source,
-                        topk,
-                        raw1,
-                        lens1,
-                        second_row,
-                        width,
-                        second_count,
-                        released1,
-                        input_s1,
-                        input_v1,
+                        source, topk, raw1, lens1, second_row, width, second_count, released1,
+                        input_s1, input_v1,
                     )
                 if not (local_prefix or local_tail) or not owns_prefix:
                     tla.wait_flag(prep_ready)
@@ -3281,85 +2764,25 @@ def _fold_and_pair_ring_indices(
                     )
                     if prime_next:
                         _prefetch_ring_index_batch(
-                            source,
-                            topk,
-                            raw1,
-                            lens1,
-                            next_first,
-                            width,
-                            next_count,
-                            released1,
-                            input_s1,
-                            input_v1,
+                            source, topk, raw1, lens1, next_first, width, next_count, released1,
+                            input_s1, input_v1,
                         )
                     _consume_ring_index_batch(
-                        ids,
-                        weights,
-                        counts,
-                        raw0,
-                        lens0,
-                        index0,
-                        weights0,
-                        out0,
-                        positions,
-                        pair_ids,
-                        pair_weights,
-                        matches,
-                        maps,
-                        first,
-                        width,
-                        count,
-                        span,
-                        keys,
-                        2,
-                        stamp_base,
-                        released0,
-                        input_s,
-                        input_v,
-                        output_s,
-                        output_v,
+                        ids, weights, counts, raw0, lens0, index0, weights0, out0, positions,
+                        pair_ids, pair_weights, matches, maps, first, width, count, span, keys, 2,
+                        stamp_base, released0, input_s, input_v, output_s, output_v,
                         share_partial_rows,
                     )
                 else:
                     if p + 1 < groups:
                         _prefetch_ring_index_batch(
-                            source,
-                            topk,
-                            raw0,
-                            lens0,
-                            next_first,
-                            width,
-                            next_count,
-                            released0,
-                            input_s,
-                            input_v,
+                            source, topk, raw0, lens0, next_first, width, next_count, released0,
+                            input_s, input_v,
                         )
                     _consume_ring_index_batch(
-                        ids,
-                        weights,
-                        counts,
-                        raw1,
-                        lens1,
-                        index1,
-                        weights1,
-                        out1,
-                        positions,
-                        pair_ids,
-                        pair_weights,
-                        matches,
-                        maps,
-                        first,
-                        width,
-                        count,
-                        span,
-                        keys,
-                        2,
-                        stamp_base,
-                        released1,
-                        input_s1,
-                        input_v1,
-                        output_s,
-                        output_v,
+                        ids, weights, counts, raw1, lens1, index1, weights1, out1, positions,
+                        pair_ids, pair_weights, matches, maps, first, width, count, span, keys, 2,
+                        stamp_base, released1, input_s1, input_v1, output_s, output_v,
                         share_partial_rows,
                     )
         if prep_ready is None:
@@ -3371,22 +2794,11 @@ def _fold_and_pair_ring_indices(
 
 @tla.jit
 def _prepare_csa_phase(
-    preparation,
-    ori_kv,
-    cmp_kv,
-    cu_cmp,
-    idx,
-    weights,
-    topk,
-    storage,
-    overlap_cube: tla.Constexpr[bool],
-    local_pairs: tla.Constexpr[bool],
-    center_pairs: tla.Constexpr[bool],
-    local_prefix: tla.Constexpr[bool],
-    local_tail: tla.Constexpr[bool],
-    leading_singles: tla.Constexpr[bool],
-    striped_prefix: tla.Constexpr[bool],
-    share_partial_rows: tla.Constexpr[bool] = False,
+    preparation, ori_kv, cmp_kv, cu_cmp, idx, weights, topk, storage,
+    overlap_cube: tla.Constexpr[bool], local_pairs: tla.Constexpr[bool],
+    center_pairs: tla.Constexpr[bool], local_prefix: tla.Constexpr[bool],
+    local_tail: tla.Constexpr[bool], leading_singles: tla.Constexpr[bool],
+    striped_prefix: tla.Constexpr[bool], share_partial_rows: tla.Constexpr[bool] = False,
 ):
     fold = preparation.fold
     if tla.const_expr(fold is not None):
@@ -3395,34 +2807,14 @@ def _prepare_csa_phase(
         if cfg.paired:
             work = arena.take(8 * cfg.batch_pairs * cfg.width + 64, tla.Int32, 256)
             _fold_and_pair_ring_indices(
-                fold.indices,
-                fold.lengths,
-                cu_cmp,
-                idx,
-                weights,
-                topk,
-                cfg.rows,
-                cfg.width,
-                cfg.span,
-                cfg.batch_pairs,
-                cfg.prefix_rows,
-                work,
-                standalone_at_tail=cfg.standalone_at_tail,
-                mixed_launch=True,
-                ub_arena=arena,
+                fold.indices, fold.lengths, cu_cmp, idx, weights, topk, cfg.rows, cfg.width,
+                cfg.span, cfg.batch_pairs, cfg.prefix_rows, work,
+                standalone_at_tail=cfg.standalone_at_tail, mixed_launch=True, ub_arena=arena,
             )
         else:
             _fold_cmp_indices(
-                fold.indices,
-                fold.lengths,
-                cu_cmp,
-                idx,
-                weights,
-                topk,
-                cfg.rows,
-                cfg.width,
-                cfg.batch_pairs,
-                arena,
+                fold.indices, fold.lengths, cu_cmp, idx, weights, topk, cfg.rows, cfg.width,
+                cfg.batch_pairs, arena,
             )
     if not overlap_cube:
         _wait_for_csa_preprocessing(local_pairs)
@@ -3489,29 +2881,15 @@ def _fold_gather_rows(
     dst: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
     pool: tla.Pointer[tla.UInt8, tla.AddressSpace.gm],
     ids: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    start: tla.Int32,
-    valid: tla.Int32,
-    rows: tla.Int32,
-    page_shift: tla.Int32,
+    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub], start: tla.Int32, valid: tla.Int32,
+    rows: tla.Int32, page_shift: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def gather_folded_to_workspace(
-    sync,
-    bufs,
-    ws,
-    kv,
-    ids,
-    offset,
-    valid,
-    stored,
-    slot,
-    ws_base,
-    shift,
-    alignment: tla.Constexpr[int] = 8,
-    first_ready=None,
+    sync, bufs, ws, kv, ids, offset, valid, stored, slot, ws_base, shift,
+    alignment: tla.Constexpr[int] = 8, first_ready=None,
 ):
     with tla.vector():
         sub = tla.arch.sub_block_idx()
@@ -3551,13 +2929,8 @@ def gather_folded_to_workspace(
             tla.wait_flag(sync.kv_mte3_mte2_0)
             _fold_gather_rows(
                 tla.recast_ptr(bufs.ub_kv0, dtype=tla.UInt8),
-                tla.recast_ptr(kv.ptr, dtype=tla.UInt8),
-                bufs.ub_phy_idx,
-                bufs.ub_phy_bt,
-                local_start,
-                local_valid,
-                first_rows,
-                shift,
+                tla.recast_ptr(kv.ptr, dtype=tla.UInt8), bufs.ub_phy_idx, bufs.ub_phy_bt,
+                local_start, local_valid, first_rows, shift,
             )
             _signal_pipe(sync.kv_mte2_mte3_0)
             first_view = _vector_layout(first_rows * HEAD_DIM, 1)
@@ -3573,20 +2946,14 @@ def gather_folded_to_workspace(
             output_lock.lock(pipe=tla.pipes.MTE2)
             _fold_gather_rows(
                 tla.recast_ptr(bufs.ub_kv1, dtype=tla.UInt8),
-                tla.recast_ptr(kv.ptr, dtype=tla.UInt8),
-                bufs.ub_phy_idx,
-                bufs.ub_phy_bt,
-                local_start + chunk_rows,
-                local_valid,
-                last_rows,
-                shift,
+                tla.recast_ptr(kv.ptr, dtype=tla.UInt8), bufs.ub_phy_idx, bufs.ub_phy_bt,
+                local_start + chunk_rows, local_valid, last_rows, shift,
             )
             output_lock.unlock(pipe=tla.pipes.MTE2)
             output_lock.lock(pipe=tla.pipes.MTE3)
             last_view = _vector_layout(last_rows * HEAD_DIM, 1)
             last_dst = tla.make_tensor(
-                ws.ptr + ws_base + slot * KV_STAGE_STRIDE + start_last * HEAD_DIM,
-                last_view,
+                ws.ptr + ws_base + slot * KV_STAGE_STRIDE + start_last * HEAD_DIM, last_view,
             )
             tla.copy(last_dst, tla.make_tensor(bufs.ub_kv1, last_view))
             output_lock.unlock(pipe=tla.pipes.MTE3)
@@ -3903,9 +3270,7 @@ def _csa_vec1(
     max_write: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     sum_write: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     decay: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    weights: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    count: tla.Int32,
-    scale: tla.Float32,
+    weights: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
     weighted: tla.Int32,
 ) -> None: ...
 
@@ -3914,8 +3279,7 @@ def _csa_vec1(
 def _csa_fixed_init(
     sinks: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    has_sinks: tla.Int32,
+    maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub], has_sinks: tla.Int32,
     guard: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
 ) -> None: ...
 
@@ -3926,9 +3290,7 @@ def _csa_fixed_exp(
     probs: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
     sum_read: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     sum_write: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    max_write: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    count: tla.Int32,
-    scale: tla.Float32,
+    max_write: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
     guard: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
 ) -> None: ...
 
@@ -3943,25 +3305,10 @@ def _csa_copy_prob_width(source, target, rows, sub, width: tla.Constexpr[int]):
 
 @tla.jit
 def process_vec1_csa(
-    sync,
-    bufs,
-    scale,
-    tail_n,
-    m,
-    rows,
-    dtype_in,
-    slot_s,
-    slot_p,
-    slot_rd,
-    weights,
-    weight_offset,
-    is_cmp,
-    use_weights: tla.Constexpr[bool] = True,
-    cached_initial: tla.Constexpr[bool] = False,
-    first_tile=False,
-    compact_probabilities: tla.Constexpr[bool] = False,
-    one_ub_score: tla.Constexpr[bool] = False,
-    single_p_l1: tla.Constexpr[bool] = False,
+    sync, bufs, scale, tail_n, m, rows, dtype_in, slot_s, slot_p, slot_rd, weights, weight_offset,
+    is_cmp, use_weights: tla.Constexpr[bool] = True, cached_initial: tla.Constexpr[bool] = False,
+    first_tile=False, compact_probabilities: tla.Constexpr[bool] = False,
+    one_ub_score: tla.Constexpr[bool] = False, single_p_l1: tla.Constexpr[bool] = False,
 ):
     with tla.vector():
         sub = tla.arch.sub_block_idx()
@@ -3987,25 +3334,14 @@ def process_vec1_csa(
         _wait_both_aiv(sync.s_ready, tla.pipes.VECTOR)
         sync.m_p.lock(pipe=tla.pipes.VECTOR)
         _csa_vec1(
-            ub_s.ptr,
-            ub_p.ptr,
-            max_read,
-            sum_read,
-            ub_max.ptr,
-            ub_sum.ptr,
-            ub_dm.ptr,
-            weight.ptr,
-            tail_n,
-            scale,
-            is_cmp.to(tla.Int32) if use_weights else tla.as_numeric(0),
+            ub_s.ptr, ub_p.ptr, max_read, sum_read, ub_max.ptr, ub_sum.ptr, ub_dm.ptr, weight.ptr,
+            tail_n, scale, is_cmp.to(tla.Int32) if use_weights else tla.as_numeric(0),
         )
         if use_weights:
             sync.m_sink.unlock(pipe=tla.pipes.VECTOR)
         _set_both_aiv(sync.s_free, tla.pipes.VECTOR)
         l1p = l1_p_tensor(
-            bufs.l1_p + (0 if single_p_l1 else slot_p) * (Q_ROWS * KV_BLOCK),
-            dtype_in,
-            m,
+            bufs.l1_p + (0 if single_p_l1 else slot_p) * (Q_ROWS * KV_BLOCK), dtype_in, m,
         )
         sink = _matrix_view(l1p, sub, 0, rows, KV_BLOCK)
         sync.m_p.unlock(pipe=tla.pipes.VECTOR)
@@ -4213,49 +3549,25 @@ def _csa_finish_pv(
     decay: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    scratch: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    mode: tla.Int32,
+    scratch: tla.Pointer[tla.Float32, tla.AddressSpace.ub], mode: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def _csa_pv_rows(
-    bufs,
-    source,
-    rows,
-    slot,
-    dtype,
-    add_previous: tla.Constexpr[bool],
-    write_output: tla.Constexpr[bool],
-    emit_lse: tla.Constexpr[bool] = False,
+    bufs, source, rows, slot, dtype, add_previous: tla.Constexpr[bool],
+    write_output: tla.Constexpr[bool], emit_lse: tla.Constexpr[bool] = False,
 ):
     mode = (1 if add_previous else 3) + int(emit_lse) if write_output else 0
     _csa_finish_pv(
-        bufs.ub_o,
-        source,
-        bufs.ub_o16,
-        _dm(bufs, rows, slot).ptr,
-        _sum(bufs, rows, slot).ptr,
-        _max(bufs, rows, slot).ptr,
-        bufs.ub_pv_stats,
-        tla.as_numeric(mode),
+        bufs.ub_o, source, bufs.ub_o16, _dm(bufs, rows, slot).ptr, _sum(bufs, rows, slot).ptr,
+        _max(bufs, rows, slot).ptr, bufs.ub_pv_stats, tla.as_numeric(mode),
     )
 
 
 @tla.jit
 def _csa_pv_update(
-    sync,
-    bufs,
-    out,
-    lse,
-    task,
-    m,
-    rows,
-    slot,
-    dtype,
-    first_tile,
-    write_output,
-    bypass_cache,
+    sync, bufs, out, lse, task, m, rows, slot, dtype, first_tile, write_output, bypass_cache,
     emit_lse: tla.Constexpr[bool],
 ):
     with tla.vector():
@@ -4297,9 +3609,7 @@ def _csa_finish_pv_half(
     decay: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     sum: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     peak: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    scratch: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    part: tla.Int32,
-    mode: tla.Int32,
+    scratch: tla.Pointer[tla.Float32, tla.AddressSpace.ub], part: tla.Int32, mode: tla.Int32,
     write_lse: tla.Int32,
 ) -> None: ...
 
@@ -4318,32 +3628,15 @@ def _csa_finish_pv_half_terminal(
     decay: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     sum: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     peak: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    scratch: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    part: tla.Int32,
-    mode: tla.Int32,
+    scratch: tla.Pointer[tla.Float32, tla.AddressSpace.ub], part: tla.Int32, mode: tla.Int32,
     write_lse: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def _csa_consume_pv_half(
-    sync,
-    bufs,
-    out,
-    lse,
-    task,
-    m,
-    rows,
-    slot,
-    dtype,
-    part,
-    first,
-    last,
-    emit_lse,
-    free_flag,
-    ready_flag,
-    stream_output: tla.Constexpr[bool] = False,
-    early_lse: tla.Constexpr[bool] = False,
+    sync, bufs, out, lse, task, m, rows, slot, dtype, part, first, last, emit_lse, free_flag,
+    ready_flag, stream_output: tla.Constexpr[bool] = False, early_lse: tla.Constexpr[bool] = False,
     terminal_output_event: tla.Constexpr[bool] = False,
     bypass_output_cache: tla.Constexpr[bool] = True,
 ):
@@ -4358,29 +3651,15 @@ def _csa_consume_pv_half(
                 output_lock.lock(pipe=tla.pipes.VECTOR)
             if terminal_output_event:
                 _csa_finish_pv_half_terminal(
-                    bufs.ub_o,
-                    current,
-                    bufs.ub_o16,
-                    _dm(bufs, rows, slot).ptr,
-                    _sum(bufs, rows, slot).ptr,
-                    _max(bufs, rows, slot).ptr,
-                    bufs.ub_pv_stats,
-                    part,
-                    mode,
-                    tla.as_numeric(int(emit_lse)),
+                    bufs.ub_o, current, bufs.ub_o16, _dm(bufs, rows, slot).ptr,
+                    _sum(bufs, rows, slot).ptr, _max(bufs, rows, slot).ptr, bufs.ub_pv_stats, part,
+                    mode, tla.as_numeric(int(emit_lse)),
                 )
             else:
                 _csa_finish_pv_half(
-                    bufs.ub_o,
-                    current,
-                    bufs.ub_o16,
-                    _dm(bufs, rows, slot).ptr,
-                    _sum(bufs, rows, slot).ptr,
-                    _max(bufs, rows, slot).ptr,
-                    bufs.ub_pv_stats,
-                    part,
-                    mode,
-                    tla.as_numeric(int(emit_lse)),
+                    bufs.ub_o, current, bufs.ub_o16, _dm(bufs, rows, slot).ptr,
+                    _sum(bufs, rows, slot).ptr, _max(bufs, rows, slot).ptr, bufs.ub_pv_stats, part,
+                    mode, tla.as_numeric(int(emit_lse)),
                 )
             release_output = last and part == 1 if stream_output else last
             if release_output:
@@ -4426,8 +3705,7 @@ def _csa_consume_pv_half(
             if emit_lse and (not early_lse):
                 ld = _vector_layout(rows, 1)
                 tla.copy(
-                    tla.make_tensor(lse.ptr + row, ld),
-                    _stats(bufs.ub_pv_stats + VL, rows),
+                    tla.make_tensor(lse.ptr + row, ld), _stats(bufs.ub_pv_stats + VL, rows),
                 )
             output_lock.unlock(pipe=tla.pipes.MTE3)
 
@@ -4470,19 +3748,8 @@ def process_vec2_seg(sync, bufs, seg, m, rows, dtype_in, fresh=0, slot_dm=0):
 
 @tla.jit
 def process_vec2_seg_wide(
-    sync,
-    bufs,
-    seg: tla.Constexpr[int],
-    m,
-    rows,
-    dtype_in,
-    out_tensor,
-    task,
-    slot_sum=0,
-    free0=None,
-    free1=None,
-    ready0=None,
-    ready1=None,
+    sync, bufs, seg: tla.Constexpr[int], m, rows, dtype_in, out_tensor, task, slot_sum=0,
+    free0=None, free1=None, ready0=None, ready1=None,
 ):
     """Normalize, cast and store one PV segment for the wide-M SWA path."""
     with tla.vector():
@@ -4501,8 +3768,7 @@ def process_vec2_seg_wide(
             preg_b16 = tla.create_mask(pattern=tla.mask.ALL, dtype=dtype_in)
             brc = tla.params.NormalLoadParams(load_dist=tla.params.LoadDist.DIST_BRC_B32)
             cast_zero = tla.params.CastParams(
-                reg_slot=tla.params.RegSlot.ZERO,
-                sat_mode=tla.params.SatMode.SAT,
+                reg_slot=tla.params.RegSlot.ZERO, sat_mode=tla.params.SatMode.SAT,
                 round_mode=tla.params.RoundMode.CAST_ROUND,
             )
             pack_store = tla.params.NormalStoreParams(store_dist=tla.params.StoreDist.DIST_PACK_B32)
@@ -4513,8 +3779,7 @@ def process_vec2_seg_wide(
                     d16f = _matrix_view(ub_o16, rf, cf, 1, VL)
                     d16f.store(
                         tla.div(srcf.load(), denf, mask=preg).to(dtype_in, cast_zero, mask=preg),
-                        pack_store,
-                        mask=preg_b16,
+                        pack_store, mask=preg_b16,
                     )
             tla.local_mem_bar(tla.params.MemType.VEC_STORE, tla.params.MemType.VEC_LOAD)
         sync.m_o16.unlock(pipe=tla.pipes.VECTOR)
@@ -4537,18 +3802,8 @@ def _bc_rows8(rows):
 
 @tla.jit
 def bmm2_data_copy_out(
-    sync,
-    bufs,
-    out_tensor,
-    task,
-    m,
-    rows,
-    dtype_in,
-    row_base=None,
-    valid_rows=None,
-    odd_mode=0,
-    slot_sum=0,
-    fresh_from_cube=False,
+    sync, bufs, out_tensor, task, m, rows, dtype_in, row_base=None, valid_rows=None, odd_mode=0,
+    slot_sum=0, fresh_from_cube=False,
 ):
     c0 = 0
     with tla.vector():
@@ -4556,15 +3811,10 @@ def bmm2_data_copy_out(
         if fresh_from_cube:
             _wait_both_aiv(sync.o_ready, tla.pipes.VECTOR)
         ub_o = _matrix_tensor(
-            bufs.ub_otmp_full if fresh_from_cube else bufs.ub_o,
-            rows,
-            HEAD_DIM,
-            HEAD_DIM,
-            1,
+            bufs.ub_otmp_full if fresh_from_cube else bufs.ub_o, rows, HEAD_DIM, HEAD_DIM, 1,
         )
         ub_o16 = tla.make_tensor(
-            bufs.ub_o16,
-            tla.make_layout_with_tag((rows, HEAD_DIM), dtype_in, tla.arch.RowMajor),
+            bufs.ub_o16, tla.make_layout_with_tag((rows, HEAD_DIM), dtype_in, tla.arch.RowMajor),
         )
         ub_sum = _sum(bufs, rows, slot_sum)
         sync.m_o16.lock(pipe=tla.pipes.VECTOR)
@@ -4573,8 +3823,7 @@ def bmm2_data_copy_out(
             preg_b16 = tla.create_mask(pattern=tla.mask.ALL, dtype=dtype_in)
             brc = tla.params.NormalLoadParams(load_dist=tla.params.LoadDist.DIST_BRC_B32)
             cast_zero = tla.params.CastParams(
-                reg_slot=tla.params.RegSlot.ZERO,
-                sat_mode=tla.params.SatMode.SAT,
+                reg_slot=tla.params.RegSlot.ZERO, sat_mode=tla.params.SatMode.SAT,
                 round_mode=tla.params.RoundMode.CAST_ROUND,
             )
             pack_store = tla.params.NormalStoreParams(store_dist=tla.params.StoreDist.DIST_PACK_B32)
@@ -4585,8 +3834,7 @@ def bmm2_data_copy_out(
                     d16f = _matrix_view(ub_o16, rf, cf, 1, VL)
                     d16f.store(
                         tla.div(srcf.load(), denf, mask=preg).to(dtype_in, cast_zero, mask=preg),
-                        pack_store,
-                        mask=preg_b16,
+                        pack_store, mask=preg_b16,
                     )
             tla.local_mem_bar(tla.params.MemType.VEC_STORE, tla.params.MemType.VEC_LOAD)
         sync.m_o16.unlock(pipe=tla.pipes.VECTOR)
@@ -4764,11 +4012,8 @@ extern "C" {
 @tla.extern(source=_PAIR_SOURCE, name="tla_pair_gm_to_ub")
 def pair_gm_to_ub(
     src: tla.Pointer[tla.UInt8, tla.AddressSpace.gm],
-    dst_base: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    block_len_bytes: tla.Int64,
-    src_stride_bytes: tla.Int64,
-    dst_byte_off: tla.Int64,
-    block_count: tla.Int64,
+    dst_base: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], block_len_bytes: tla.Int64,
+    src_stride_bytes: tla.Int64, dst_byte_off: tla.Int64, block_count: tla.Int64,
 ) -> None: ...
 
 
@@ -4804,28 +4049,31 @@ def _gather_partition(n_rows):
 
 
 @tla.jit
+def _chunk_span(my_start, my_rows, c):
+    line0 = my_start + c * KV_UNIT
+    rows_out = my_rows - c * KV_UNIT
+    if rows_out > KV_UNIT:
+        rows_out = tla.as_numeric(KV_UNIT)
+    if rows_out < 0:
+        rows_out = tla.as_numeric(0)
+    return line0, rows_out
+
+
+@tla.jit
+def _stage_chunk_out(ub_kv, ws, ws_base, slot, slot_stride, line0, rows_out, buffer_free):
+    gm_chunk = _matrix_tensor(
+        ws.ptr + ws_base + slot * slot_stride + line0 * HEAD_DIM, rows_out, HEAD_DIM, HEAD_DIM, 1,
+        tla.arch.RowMajor,
+    )
+    tla.copy(gm_chunk, _matrix_view(ub_kv, 0, 0, rows_out, HEAD_DIM))
+    tla.set_flag(buffer_free)
+
+
+@tla.jit
 def _stage_indexed_kv_chunk(
-    tile_buffer,
-    buffer_free,
-    tile_ready,
-    rows_out,
-    line0,
-    idx,
-    pa_block_size,
-    n_rows,
-    row_base,
-    block_table,
-    base_line,
-    pa_stride,
-    kv_tensor,
-    ws_base,
-    slot,
-    slot_stride,
-    token_row,
-    width,
-    bt_seq,
-    bt_max,
-    ws,
+    tile_buffer, buffer_free, tile_ready, rows_out, line0, idx, pa_block_size, n_rows, row_base,
+    block_table, base_line, pa_stride, kv_tensor, ws_base, slot, slot_stride, token_row, width,
+    bt_seq, bt_max, ws,
 ):
     ub_kv = _matrix_tensor(tile_buffer, KV_UNIT, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor)
     tla.wait_flag(buffer_free)
@@ -4851,96 +4099,29 @@ def _stage_indexed_kv_chunk(
         gm_row = _matrix_tensor(kv_tensor.ptr + row_off, 1, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor)
         tla.copy(_matrix_view(ub_kv, i, 0, 1, HEAD_DIM), gm_row)
     _signal_pipe(tile_ready)
-    gm_chunk = _matrix_tensor(
-        ws.ptr + ws_base + slot * slot_stride + line0 * HEAD_DIM,
-        rows_out,
-        HEAD_DIM,
-        HEAD_DIM,
-        1,
-        tla.arch.RowMajor,
-    )
-    tla.copy(gm_chunk, _matrix_view(ub_kv, 0, 0, rows_out, HEAD_DIM))
-    tla.set_flag(buffer_free)
+    _stage_chunk_out(ub_kv, ws, ws_base, slot, slot_stride, line0, rows_out, buffer_free)
 
 
 @tla.jit
 def _stage_paged_kv_chunk(
-    tile_buffer,
-    buffer_free,
-    kv_tensor,
-    idx,
-    token_row,
-    width,
-    base_line,
-    n_rows,
-    line0,
-    block_table,
-    bt_seq,
-    bt_max,
-    pa_block_size,
-    pa_stride,
-    pair_zero,
-    pair_one,
-    pair_hi,
-    tile_ready,
-    rows_out,
-    ws_base,
-    slot,
-    slot_stride,
-    ws,
+    tile_buffer, buffer_free, kv_tensor, idx, token_row, width, base_line, n_rows, line0,
+    block_table, bt_seq, bt_max, pa_block_size, pa_stride, pair_zero, pair_one, pair_hi, tile_ready,
+    rows_out, ws_base, slot, slot_stride, ws,
 ):
     ub_kv = _matrix_tensor(tile_buffer, KV_UNIT, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor)
     tla.wait_flag(buffer_free)
     _pa_pairwise_fill(
-        ub_kv,
-        tile_buffer,
-        kv_tensor,
-        idx,
-        token_row,
-        width,
-        base_line,
-        n_rows,
-        line0,
-        block_table,
-        bt_seq,
-        bt_max,
-        pa_block_size,
-        pa_stride,
-        1,
-        pair_zero,
-        pair_one,
-        pair_hi,
+        ub_kv, tile_buffer, kv_tensor, idx, token_row, width, base_line, n_rows, line0, block_table,
+        bt_seq, bt_max, pa_block_size, pa_stride, 1, pair_zero, pair_one, pair_hi,
     )
     _signal_pipe(tile_ready)
-    gm_chunk = _matrix_tensor(
-        ws.ptr + ws_base + slot * slot_stride + line0 * HEAD_DIM,
-        rows_out,
-        HEAD_DIM,
-        HEAD_DIM,
-        1,
-        tla.arch.RowMajor,
-    )
-    tla.copy(gm_chunk, _matrix_view(ub_kv, 0, 0, rows_out, HEAD_DIM))
-    tla.set_flag(buffer_free)
+    _stage_chunk_out(ub_kv, ws, ws_base, slot, slot_stride, line0, rows_out, buffer_free)
 
 
 @tla.jit
 def _stage_ring_kv_chunk(
-    tile_buffer,
-    buffer_free,
-    tile_ready,
-    rows_out,
-    last_row,
-    ring_t,
-    line0,
-    ring_o,
-    ws_base,
-    slot,
-    slot_stride,
-    n_rows,
-    ws,
-    kv_tensor,
-    row_base,
+    tile_buffer, buffer_free, tile_ready, rows_out, last_row, ring_t, line0, ring_o, ws_base, slot,
+    slot_stride, n_rows, ws, kv_tensor, row_base,
 ):
     ub_kv = _matrix_tensor(tile_buffer, KV_UNIT, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor)
     tla.wait_flag(buffer_free)
@@ -4970,11 +4151,9 @@ def _stage_ring_kv_chunk(
             if valid_b and pair_delta >= pair_lo and (pair_delta < pair_hi):
                 pair_gm_to_ub(
                     tla.recast_ptr(kv_tensor.ptr + off_a, dtype=tla.UInt8),
-                    tla.recast_ptr(tile_buffer, dtype=tla.UInt8),
-                    HEAD_DIM * _PAIR_ELEM_BYTES,
+                    tla.recast_ptr(tile_buffer, dtype=tla.UInt8), HEAD_DIM * _PAIR_ELEM_BYTES,
                     pair_delta * tla.Int64(_PAIR_ELEM_BYTES) - tla.Int64(HEAD_DIM * _PAIR_ELEM_BYTES),
-                    tla.Int64(row_a * HEAD_DIM * _PAIR_ELEM_BYTES),
-                    tla.Int64(2),
+                    tla.Int64(row_a * HEAD_DIM * _PAIR_ELEM_BYTES), tla.Int64(2),
                 )
             elif valid_b and pair_zero - pair_delta >= pair_lo and (pair_zero - pair_delta < pair_hi):
                 # 降序相邻对：DataCopyPad 的 srcStride 只能正向递增，整对拷贝会把
@@ -4983,68 +4162,30 @@ def _stage_ring_kv_chunk(
                 for ri in static_range(2):
                     row_off = addr_t[2 * p + ri]
                     gm_row = _matrix_tensor(
-                        kv_tensor.ptr + row_off,
-                        1,
-                        HEAD_DIM,
-                        HEAD_DIM,
-                        1,
-                        tla.arch.RowMajor,
+                        kv_tensor.ptr + row_off, 1, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor,
                     )
                     tla.copy(_matrix_view(ub_kv, row_a + ri, 0, 1, HEAD_DIM), gm_row)
             elif valid_b:
                 for ri in static_range(2):
                     row_off = addr_t[2 * p + ri]
                     gm_row = _matrix_tensor(
-                        kv_tensor.ptr + row_off,
-                        1,
-                        HEAD_DIM,
-                        HEAD_DIM,
-                        1,
-                        tla.arch.RowMajor,
+                        kv_tensor.ptr + row_off, 1, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor,
                     )
                     tla.copy(_matrix_view(ub_kv, row_a + ri, 0, 1, HEAD_DIM), gm_row)
             elif valid_a:
                 pair_gm_to_ub(
                     tla.recast_ptr(kv_tensor.ptr + off_a, dtype=tla.UInt8),
-                    tla.recast_ptr(tile_buffer, dtype=tla.UInt8),
-                    HEAD_DIM * _PAIR_ELEM_BYTES,
-                    pair_zero,
-                    tla.Int64(row_a * HEAD_DIM * _PAIR_ELEM_BYTES),
-                    tla.Int64(1),
+                    tla.recast_ptr(tile_buffer, dtype=tla.UInt8), HEAD_DIM * _PAIR_ELEM_BYTES,
+                    pair_zero, tla.Int64(row_a * HEAD_DIM * _PAIR_ELEM_BYTES), tla.Int64(1),
                 )
     _signal_pipe(tile_ready)
-    gm_chunk = _matrix_tensor(
-        ws.ptr + ws_base + slot * slot_stride + line0 * HEAD_DIM,
-        rows_out,
-        HEAD_DIM,
-        HEAD_DIM,
-        1,
-        tla.arch.RowMajor,
-    )
-    tla.copy(gm_chunk, _matrix_view(ub_kv, 0, 0, rows_out, HEAD_DIM))
-    tla.set_flag(buffer_free)
+    _stage_chunk_out(ub_kv, ws, ws_base, slot, slot_stride, line0, rows_out, buffer_free)
 
 
 @tla.jit
 def gather_kv_rows(
-    sync,
-    bufs,
-    ws,
-    kv_tensor,
-    idx,
-    token_row,
-    width,
-    base_line,
-    n_rows,
-    row_base,
-    slot,
-    slot_stride,
-    ws_base=0,
-    block_table=None,
-    bt_seq=0,
-    bt_max=0,
-    pa_block_size=0,
-    pa_stride=0,
+    sync, bufs, ws, kv_tensor, idx, token_row, width, base_line, n_rows, row_base, slot,
+    slot_stride, ws_base=0, block_table=None, bt_seq=0, bt_max=0, pa_block_size=0, pa_stride=0,
     topk_value_mode=1,
 ):
     require_configured("gather_kv_rows")
@@ -5054,82 +4195,26 @@ def gather_kv_rows(
         my_start, my_rows = _gather_partition(n_rows)
         n_chunks = (my_rows + KV_UNIT - 1) // KV_UNIT
         for c in tla.range(n_chunks):
-            line0 = my_start + c * KV_UNIT
-            rows_out = my_rows - c * KV_UNIT
-            if rows_out > KV_UNIT:
-                rows_out = tla.as_numeric(KV_UNIT)
-            if rows_out < 0:
-                rows_out = tla.as_numeric(0)
+            line0, rows_out = _chunk_span(my_start, my_rows, c)
             if c % 2 == 0:
                 _stage_indexed_kv_chunk(
-                    bufs.ub_kv0,
-                    sync.kv_mte3_mte2_0,
-                    sync.kv_mte2_mte3_0,
-                    rows_out,
-                    line0,
-                    idx,
-                    pa_block_size,
-                    n_rows,
-                    row_base,
-                    block_table,
-                    base_line,
-                    pa_stride,
-                    kv_tensor,
-                    ws_base,
-                    slot,
-                    slot_stride,
-                    token_row,
-                    width,
-                    bt_seq,
-                    bt_max,
-                    ws,
+                    bufs.ub_kv0, sync.kv_mte3_mte2_0, sync.kv_mte2_mte3_0, rows_out, line0, idx,
+                    pa_block_size, n_rows, row_base, block_table, base_line, pa_stride, kv_tensor,
+                    ws_base, slot, slot_stride, token_row, width, bt_seq, bt_max, ws,
                 )
             else:
                 _stage_indexed_kv_chunk(
-                    bufs.ub_kv1,
-                    sync.kv_mte3_mte2_1,
-                    sync.kv_mte2_mte3_1,
-                    rows_out,
-                    line0,
-                    idx,
-                    pa_block_size,
-                    n_rows,
-                    row_base,
-                    block_table,
-                    base_line,
-                    pa_stride,
-                    kv_tensor,
-                    ws_base,
-                    slot,
-                    slot_stride,
-                    token_row,
-                    width,
-                    bt_seq,
-                    bt_max,
-                    ws,
+                    bufs.ub_kv1, sync.kv_mte3_mte2_1, sync.kv_mte2_mte3_1, rows_out, line0, idx,
+                    pa_block_size, n_rows, row_base, block_table, base_line, pa_stride, kv_tensor,
+                    ws_base, slot, slot_stride, token_row, width, bt_seq, bt_max, ws,
                 )
         _set_both_aiv(sync.kv_stage_ready, tla.pipes.MTE3)
 
 
 @tla.jit
 def gather_kv_rows_pa_pairwise(
-    sync,
-    bufs,
-    ws,
-    kv_tensor,
-    idx,
-    token_row,
-    width,
-    base_line,
-    n_rows,
-    slot,
-    slot_stride,
-    ws_base=0,
-    block_table=None,
-    bt_seq=0,
-    bt_max=0,
-    pa_block_size=0,
-    pa_stride=0,
+    sync, bufs, ws, kv_tensor, idx, token_row, width, base_line, n_rows, slot, slot_stride,
+    ws_base=0, block_table=None, bt_seq=0, bt_max=0, pa_block_size=0, pa_stride=0,
     topk_value_mode=1,
 ):
     require_configured("gather_kv_rows_pa_pairwise")
@@ -5142,62 +4227,19 @@ def gather_kv_rows_pa_pairwise(
         pair_one = tla.Int64(1)
         pair_hi = tla.Int64(_PAIR_ADDR_HI)
         for c in tla.range(n_chunks):
-            line0 = my_start + c * KV_UNIT
-            rows_out = my_rows - c * KV_UNIT
-            if rows_out > KV_UNIT:
-                rows_out = tla.as_numeric(KV_UNIT)
-            if rows_out < 0:
-                rows_out = tla.as_numeric(0)
+            line0, rows_out = _chunk_span(my_start, my_rows, c)
             if c % 2 == 0:
                 _stage_paged_kv_chunk(
-                    bufs.ub_kv0,
-                    sync.kv_mte3_mte2_0,
-                    kv_tensor,
-                    idx,
-                    token_row,
-                    width,
-                    base_line,
-                    n_rows,
-                    line0,
-                    block_table,
-                    bt_seq,
-                    bt_max,
-                    pa_block_size,
-                    pa_stride,
-                    pair_zero,
-                    pair_one,
-                    pair_hi,
-                    sync.kv_mte2_mte3_0,
-                    rows_out,
-                    ws_base,
-                    slot,
-                    slot_stride,
+                    bufs.ub_kv0, sync.kv_mte3_mte2_0, kv_tensor, idx, token_row, width, base_line,
+                    n_rows, line0, block_table, bt_seq, bt_max, pa_block_size, pa_stride, pair_zero,
+                    pair_one, pair_hi, sync.kv_mte2_mte3_0, rows_out, ws_base, slot, slot_stride,
                     ws,
                 )
             else:
                 _stage_paged_kv_chunk(
-                    bufs.ub_kv1,
-                    sync.kv_mte3_mte2_1,
-                    kv_tensor,
-                    idx,
-                    token_row,
-                    width,
-                    base_line,
-                    n_rows,
-                    line0,
-                    block_table,
-                    bt_seq,
-                    bt_max,
-                    pa_block_size,
-                    pa_stride,
-                    pair_zero,
-                    pair_one,
-                    pair_hi,
-                    sync.kv_mte2_mte3_1,
-                    rows_out,
-                    ws_base,
-                    slot,
-                    slot_stride,
+                    bufs.ub_kv1, sync.kv_mte3_mte2_1, kv_tensor, idx, token_row, width, base_line,
+                    n_rows, line0, block_table, bt_seq, bt_max, pa_block_size, pa_stride, pair_zero,
+                    pair_one, pair_hi, sync.kv_mte2_mte3_1, rows_out, ws_base, slot, slot_stride,
                     ws,
                 )
         _set_both_aiv(sync.kv_stage_ready, tla.pipes.MTE3)
@@ -5205,28 +4247,9 @@ def gather_kv_rows_pa_pairwise(
 
 @tla.jit
 def _stage_paged_records_chunk(
-    tile_buffer,
-    raw_buffer,
-    buffer_free,
-    rec_lock,
-    out_lock,
-    kv_tensor,
-    idx,
-    token_row,
-    width,
-    base_line,
-    n_rows,
-    line0,
-    block_table,
-    bt_seq,
-    bt_max,
-    pa_block_size,
-    pa_stride,
-    rows_out,
-    ws_base,
-    slot,
-    slot_stride,
-    ws,
+    tile_buffer, raw_buffer, buffer_free, rec_lock, out_lock, kv_tensor, idx, token_row, width,
+    base_line, n_rows, line0, block_table, bt_seq, bt_max, pa_block_size, pa_stride, rows_out,
+    ws_base, slot, slot_stride, ws,
 ):
     """按稀疏索引 gather 544B 记录到 UB，反量化成 bf16 后写入 ws 暂存。"""
     ub_kv = _matrix_tensor(tile_buffer, KV_UNIT, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor)
@@ -5267,10 +4290,7 @@ def _stage_paged_records_chunk(
     if stray == tla.Int64(0):
         pair_gm_to_ub(
             tla.recast_ptr(kv_tensor.ptr + offs[0], dtype=tla.UInt8),
-            tla.recast_ptr(raw_buffer, dtype=tla.UInt8),
-            rec_bytes,
-            tla.Int64(0),
-            tla.Int64(0),
+            tla.recast_ptr(raw_buffer, dtype=tla.UInt8), rec_bytes, tla.Int64(0), tla.Int64(0),
             tla.Int64(KV_UNIT),
         )
     else:
@@ -5281,11 +4301,8 @@ def _stage_paged_records_chunk(
             if off1 == off0 + rec_bytes:
                 pair_gm_to_ub(
                     tla.recast_ptr(kv_tensor.ptr + off0, dtype=tla.UInt8),
-                    tla.recast_ptr(raw_buffer, dtype=tla.UInt8),
-                    rec_bytes,
-                    tla.Int64(0),
-                    tla.Int64(row_a * ORI_REC_BYTES),
-                    tla.Int64(2),
+                    tla.recast_ptr(raw_buffer, dtype=tla.UInt8), rec_bytes, tla.Int64(0),
+                    tla.Int64(row_a * ORI_REC_BYTES), tla.Int64(2),
                 )
             else:
                 gm_a = _matrix_tensor(
@@ -5306,11 +4323,7 @@ def _stage_paged_records_chunk(
     out_lock.unlock(pipe=tla.pipes.VECTOR)
     out_lock.lock(pipe=tla.pipes.MTE3)
     gm_chunk = _matrix_tensor(
-        ws.ptr + ws_base + slot * slot_stride + line0 * HEAD_DIM,
-        rows_out,
-        HEAD_DIM,
-        HEAD_DIM,
-        1,
+        ws.ptr + ws_base + slot * slot_stride + line0 * HEAD_DIM, rows_out, HEAD_DIM, HEAD_DIM, 1,
         tla.arch.RowMajor,
     )
     tla.copy(gm_chunk, _matrix_view(ub_kv, 0, 0, rows_out, HEAD_DIM))
@@ -5320,23 +4333,8 @@ def _stage_paged_records_chunk(
 
 @tla.jit
 def gather_kv_rows_records(
-    sync,
-    bufs,
-    ws,
-    kv_tensor,
-    idx,
-    token_row,
-    width,
-    base_line,
-    n_rows,
-    slot,
-    slot_stride,
-    ws_base,
-    block_table,
-    bt_seq,
-    bt_max,
-    pa_block_size,
-    pa_stride,
+    sync, bufs, ws, kv_tensor, idx, token_row, width, base_line, n_rows, slot, slot_stride, ws_base,
+    block_table, bt_seq, bt_max, pa_block_size, pa_stride,
 ):
     """OS 路由：544B 记录按稀疏索引 gather + 内联反量化。"""
     with tla.vector():
@@ -5344,85 +4342,28 @@ def gather_kv_rows_records(
         n_chunks = (my_rows + KV_UNIT - 1) // KV_UNIT
         raw_half = KV_UNIT * ORI_REC_BYTES
         for c in tla.range(n_chunks):
-            line0 = my_start + c * KV_UNIT
-            rows_out = my_rows - c * KV_UNIT
-            if rows_out > KV_UNIT:
-                rows_out = tla.as_numeric(KV_UNIT)
-            if rows_out < 0:
-                rows_out = tla.as_numeric(0)
+            line0, rows_out = _chunk_span(my_start, my_rows, c)
             if c % 2 == 0:
                 _stage_paged_records_chunk(
-                    bufs.ub_kv0,
-                    bufs.ub_rec_raw,
-                    sync.kv_mte3_mte2_0,
-                    sync.m_dq_rec0,
-                    sync.m_dq_out0,
-                    kv_tensor,
-                    idx,
-                    token_row,
-                    width,
-                    base_line,
-                    n_rows,
-                    line0,
-                    block_table,
-                    bt_seq,
-                    bt_max,
-                    pa_block_size,
-                    pa_stride,
-                    rows_out,
-                    ws_base,
-                    slot,
-                    slot_stride,
-                    ws,
+                    bufs.ub_kv0, bufs.ub_rec_raw, sync.kv_mte3_mte2_0, sync.m_dq_rec0,
+                    sync.m_dq_out0, kv_tensor, idx, token_row, width, base_line, n_rows, line0,
+                    block_table, bt_seq, bt_max, pa_block_size, pa_stride, rows_out, ws_base, slot,
+                    slot_stride, ws,
                 )
             else:
                 _stage_paged_records_chunk(
-                    bufs.ub_kv1,
-                    bufs.ub_rec_raw + raw_half,
-                    sync.kv_mte3_mte2_1,
-                    sync.m_dq_rec1,
-                    sync.m_dq_out1,
-                    kv_tensor,
-                    idx,
-                    token_row,
-                    width,
-                    base_line,
-                    n_rows,
-                    line0,
-                    block_table,
-                    bt_seq,
-                    bt_max,
-                    pa_block_size,
-                    pa_stride,
-                    rows_out,
-                    ws_base,
-                    slot,
-                    slot_stride,
-                    ws,
+                    bufs.ub_kv1, bufs.ub_rec_raw + raw_half, sync.kv_mte3_mte2_1, sync.m_dq_rec1,
+                    sync.m_dq_out1, kv_tensor, idx, token_row, width, base_line, n_rows, line0,
+                    block_table, bt_seq, bt_max, pa_block_size, pa_stride, rows_out, ws_base, slot,
+                    slot_stride, ws,
                 )
         _set_both_aiv(sync.kv_stage_ready, tla.pipes.MTE3)
 
 
 @tla.jit
 def _pa_pairwise_fill(
-    ub_kv,
-    ub_base,
-    kv_tensor,
-    idx,
-    token_row,
-    width,
-    base_line,
-    n_rows,
-    line0,
-    block_table,
-    bt_seq,
-    bt_max,
-    pa_block_size,
-    pa_stride,
-    topk_value_mode,
-    pair_zero,
-    pair_one,
-    pair_hi,
+    ub_kv, ub_base, kv_tensor, idx, token_row, width, base_line, n_rows, line0, block_table, bt_seq,
+    bt_max, pa_block_size, pa_stride, topk_value_mode, pair_zero, pair_one, pair_hi,
 ):
     for blk in static_range(KV_UNIT // 8):
         blk_base = 8 * blk
@@ -5464,51 +4405,26 @@ def _pa_pairwise_fill(
                 if pair_stride >= pair_zero and pair_stride < pair_hi:
                     pair_gm_to_ub(
                         tla.recast_ptr(kv_tensor.ptr + pair_base, dtype=tla.UInt8),
-                        tla.recast_ptr(ub_base, dtype=tla.UInt8),
-                        HEAD_DIM * _PAIR_ELEM_BYTES,
-                        pair_stride,
-                        tla.Int64(row_a * HEAD_DIM * _PAIR_ELEM_BYTES),
-                        block_count,
+                        tla.recast_ptr(ub_base, dtype=tla.UInt8), HEAD_DIM * _PAIR_ELEM_BYTES,
+                        pair_stride, tla.Int64(row_a * HEAD_DIM * _PAIR_ELEM_BYTES), block_count,
                     )
                 else:
                     if off0 >= pair_zero:
                         gm_row_a = _matrix_tensor(
-                            kv_tensor.ptr + off0,
-                            1,
-                            HEAD_DIM,
-                            HEAD_DIM,
-                            1,
-                            tla.arch.RowMajor,
+                            kv_tensor.ptr + off0, 1, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor,
                         )
                         tla.copy(_matrix_view(ub_kv, row_a, 0, 1, HEAD_DIM), gm_row_a)
                     if off1 >= pair_zero:
                         gm_row_b = _matrix_tensor(
-                            kv_tensor.ptr + off1,
-                            1,
-                            HEAD_DIM,
-                            HEAD_DIM,
-                            1,
-                            tla.arch.RowMajor,
+                            kv_tensor.ptr + off1, 1, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor,
                         )
                         tla.copy(_matrix_view(ub_kv, row_a + 1, 0, 1, HEAD_DIM), gm_row_b)
 
 
 @tla.jit
 def gather_kv_rows_ring(
-    sync,
-    bufs,
-    ws,
-    kv_tensor,
-    idx,
-    token_row,
-    idx_width,
-    row_base,
-    base_line,
-    n_rows,
-    slot,
-    slot_stride,
-    idx_slot,
-    ws_base=0,
+    sync, bufs, ws, kv_tensor, idx, token_row, idx_width, row_base, base_line, n_rows, slot,
+    slot_stride, idx_slot, ws_base=0,
 ):
     require_configured("gather_kv_rows_ring")
     if _TRACE_STAGE:
@@ -5535,9 +4451,7 @@ def gather_kv_rows_ring(
             tla.copy(
                 _vector_view(
                     _vector_tensor(
-                        bufs.ub_idx_ring + idx_slot * IDX_RING_STRIDE,
-                        IDX_RING_STRIDE,
-                        1,
+                        bufs.ub_idx_ring + idx_slot * IDX_RING_STRIDE, IDX_RING_STRIDE, 1,
                     ),
                     0,
                     need,
@@ -5554,46 +4468,17 @@ def gather_kv_rows_ring(
         if last_row > n_rows - 1:
             last_row = n_rows - 1
         for c in tla.range(n_chunks):
-            line0 = my_start + c * KV_UNIT
-            rows_out = my_rows - c * KV_UNIT
-            if rows_out > KV_UNIT:
-                rows_out = tla.as_numeric(KV_UNIT)
-            if rows_out < 0:
-                rows_out = tla.as_numeric(0)
+            line0, rows_out = _chunk_span(my_start, my_rows, c)
             if c % 2 == 0:
                 _stage_ring_kv_chunk(
-                    bufs.ub_kv0,
-                    sync.kv_mte3_mte2_0,
-                    sync.kv_mte2_mte3_0,
-                    rows_out,
-                    last_row,
-                    ring_t,
-                    line0,
-                    ring_o,
-                    ws_base,
-                    slot,
-                    slot_stride,
-                    n_rows,
-                    ws,
-                    kv_tensor,
+                    bufs.ub_kv0, sync.kv_mte3_mte2_0, sync.kv_mte2_mte3_0, rows_out, last_row,
+                    ring_t, line0, ring_o, ws_base, slot, slot_stride, n_rows, ws, kv_tensor,
                     row_base,
                 )
             else:
                 _stage_ring_kv_chunk(
-                    bufs.ub_kv1,
-                    sync.kv_mte3_mte2_1,
-                    sync.kv_mte2_mte3_1,
-                    rows_out,
-                    last_row,
-                    ring_t,
-                    line0,
-                    ring_o,
-                    ws_base,
-                    slot,
-                    slot_stride,
-                    n_rows,
-                    ws,
-                    kv_tensor,
+                    bufs.ub_kv1, sync.kv_mte3_mte2_1, sync.kv_mte2_mte3_1, rows_out, last_row,
+                    ring_t, line0, ring_o, ws_base, slot, slot_stride, n_rows, ws, kv_tensor,
                     row_base,
                 )
         if n_chunks > 0:
@@ -5711,11 +4596,7 @@ def _csa_prefetch_q_half(sync, bufs, q, task, slot, finish: tla.Constexpr[bool],
         dtype = q.ptr.dtype
         column = Q_HALF if finish else 0
         gm = _matrix_tensor(
-            q.ptr + task * Q_ROWS * HEAD_DIM + column,
-            Q_ROWS,
-            Q_HALF,
-            HEAD_DIM,
-            1,
+            q.ptr + task * Q_ROWS * HEAD_DIM + column, Q_ROWS, Q_HALF, HEAD_DIM, 1,
             tla.arch.RowMajor,
         )
         target = l1_q_tensor(_q_slot_ptr(bufs, slot), dtype, Q_ROWS)
@@ -5745,9 +4626,7 @@ def _csa_load_full_ori(sync, bufs, kv, bt, start, slot, dtype, bs, stride):
                 gm = tla.make_tensor(
                     kv.ptr + real * stride + within * HEAD_DIM,
                     tla.make_layout(
-                        shape,
-                        tla.make_stride(1, HEAD_DIM),
-                        layoutTag=tla.arch.ColumnMajor,
+                        shape, tla.make_stride(1, HEAD_DIM), layoutTag=tla.arch.ColumnMajor,
                     ),
                 )
                 tla.copy(tla.get_tile(dst, tla.make_coord(0, copied), shape), gm)
@@ -5772,25 +4651,14 @@ extern "C" [aicore] __attribute__((always_inline)) void csa_copy_k_columns(
 @tla.extern(source=_CSA_COPY_K_COLUMNS_SOURCE, name="csa_copy_k_columns")
 def _csa_copy_k_columns(
     dst: tla.Pointer[tla.Float16, tla.AddressSpace.l1],
-    src: tla.Pointer[tla.Float16, tla.AddressSpace.gm],
-    keys: tla.Int32,
-    width: tla.Int32,
+    src: tla.Pointer[tla.Float16, tla.AddressSpace.gm], keys: tla.Int32, width: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def _csa_load_k_head_halves(
-    sync,
-    bufs,
-    gm,
-    count,
-    slot,
-    dtype,
-    phase0,
-    phase1,
-    phase0_free,
-    prefix: tla.Constexpr[int] = 384,
-    split_columns: tla.Constexpr[bool] = False,
+    sync, bufs, gm, count, slot, dtype, phase0, phase1, phase0_free,
+    prefix: tla.Constexpr[int] = 384, split_columns: tla.Constexpr[bool] = False,
     split_prefix: tla.Constexpr[bool] = False,
 ):
     with tla.cube():
@@ -5798,15 +4666,10 @@ def _csa_load_k_head_halves(
         k_base = tla.recast_ptr(_k_slot_ptr(bufs, slot), dtype=tla.Float16)
         gm_base = tla.recast_ptr(gm, dtype=tla.Float16)
         parts = (
-            (0, D_CHUNK),
-            (D_CHUNK, D_CHUNK),
-            (2 * D_CHUNK, D_CHUNK),
-            (3 * D_CHUNK, D_CHUNK),
+            (0, D_CHUNK), (D_CHUNK, D_CHUNK), (2 * D_CHUNK, D_CHUNK), (3 * D_CHUNK, D_CHUNK),
         )
         prefix_parts = (
-            (0, D_CHUNK),
-            (D_CHUNK, prefix - D_CHUNK),
-            (prefix, HEAD_DIM - prefix),
+            (0, D_CHUNK), (D_CHUNK, prefix - D_CHUNK), (prefix, HEAD_DIM - prefix),
         )
         segments = (
             prefix_parts if split_prefix else parts if split_columns else ((0, prefix), (prefix, HEAD_DIM - prefix))
@@ -5850,23 +4713,14 @@ def _csa_load_pair_private_rows(sync, bufs, gm, slot, ready):
         _wait_both_aiv(sync.kv_stage_ready, tla.pipes.MTE2)
         dst = _k_slot_ptr(bufs, slot) + 3 * Q_ROWS * D_CHUNK
         _csa_copy_private_k(
-            tla.recast_ptr(dst, dtype=tla.Float16),
-            tla.recast_ptr(gm, dtype=tla.Float16),
+            tla.recast_ptr(dst, dtype=tla.Float16), tla.recast_ptr(gm, dtype=tla.Float16),
         )
         tla.set_flag(ready)
 
 
 @tla.jit
 def _csa_load_staged_rows(
-    sync,
-    bufs,
-    gm,
-    count,
-    slot,
-    phase0,
-    phase1,
-    phase0_free,
-    first_ready,
+    sync, bufs, gm, count, slot, phase0, phase1, phase0_free, first_ready,
     alignment: tla.Constexpr[int],
 ):
     with tla.cube():
@@ -5883,10 +4737,7 @@ def _csa_load_staged_rows(
             first = rows if rows < chunk else chunk
             if first > 0:
                 _csa_copy_k_columns(
-                    dst + start * 16,
-                    src + start * HEAD_DIM,
-                    first,
-                    tla.as_numeric(prefix),
+                    dst + start * 16, src + start * HEAD_DIM, first, tla.as_numeric(prefix),
                 )
         _wait_both_aiv(sync.kv_stage_ready, tla.pipes.MTE2)
         for sub in tla.range_constexpr(2):
@@ -5894,10 +4745,7 @@ def _csa_load_staged_rows(
             rows = (half if sub == 0 else count - half) - chunk
             if rows > 0:
                 _csa_copy_k_columns(
-                    dst + start * 16,
-                    src + start * HEAD_DIM,
-                    rows,
-                    tla.as_numeric(prefix),
+                    dst + start * 16, src + start * HEAD_DIM, rows, tla.as_numeric(prefix),
                 )
         if slot == 1:
             tla.set_flag(phase1)
@@ -5905,26 +4753,15 @@ def _csa_load_staged_rows(
             tla.wait_flag(phase0_free)
             tla.set_flag(phase0)
         _csa_copy_k_columns(
-            dst + prefix * KV_BLOCK,
-            src + prefix,
-            count,
-            tla.as_numeric(HEAD_DIM - prefix),
+            dst + prefix * KV_BLOCK, src + prefix, count, tla.as_numeric(HEAD_DIM - prefix),
         )
         _k_slot_ready_set(sync, slot)
 
 
 @tla.jit
 def _csa_copy_cyclic_ori(
-    l1,
-    kv,
-    bt,
-    begin,
-    end,
-    bs,
-    stride,
-    head_begin: tla.Constexpr[int],
-    head_width: tla.Constexpr[int],
-    dst_head: tla.Constexpr[int],
+    l1, kv, bt, begin, end, bs, stride, head_begin: tla.Constexpr[int],
+    head_width: tla.Constexpr[int], dst_head: tla.Constexpr[int],
 ):
     pos = begin
     for _ in (0, 1):
@@ -5956,9 +4793,7 @@ def _csa_load_alias_query(sync, bufs, query, task, slot, rows, borrow: tla.Const
     alias = _k_slot_ptr(bufs, slot)
     gm = _matrix_tensor(query.ptr + task * rows * HEAD_DIM, rows, Q_HALF, HEAD_DIM, 1, tla.arch.RowMajor)
     tla.copy(
-        l1_q_tensor(alias, query.ptr.dtype, rows),
-        gm,
-        cache_policy=tla.params.CachePolicy.DISABLE,
+        l1_q_tensor(alias, query.ptr.dtype, rows), gm, cache_policy=tla.params.CachePolicy.DISABLE,
     )
     _copy_csa_query_panel(alias + 2 * panel, query, task, 3 * D_CHUNK, rows, False)
     if tla.const_expr(not borrow):
@@ -5969,18 +4804,7 @@ def _csa_load_alias_query(sync, bufs, query, task, slot, rows, borrow: tla.Const
 
 @tla.jit
 def _csa_load_original_with_borrowed_query(
-    sync,
-    bufs,
-    kv,
-    bt,
-    start,
-    slot,
-    bs,
-    stride,
-    q,
-    task,
-    rows,
-    query_slot,
+    sync, bufs, kv, bt, start, slot, bs, stride, q, task, rows, query_slot,
 ):
     with tla.cube():
         _k_slot_wait(sync, slot)
@@ -5992,28 +4816,15 @@ def _csa_load_original_with_borrowed_query(
 
 @tla.jit
 def _csa_load_cyclic_ori(
-    sync,
-    bufs,
-    kv,
-    bt,
-    start,
-    previous_end,
-    slot,
-    dtype,
-    bs,
-    stride,
-    ori_free,
-    active_head: tla.Constexpr[int] = D_CHUNK,
-    query_panels=None,
-    reserved_slot=False,
+    sync, bufs, kv, bt, start, previous_end, slot, dtype, bs, stride, ori_free,
+    active_head: tla.Constexpr[int] = D_CHUNK, query_panels=None, reserved_slot=False,
 ):
     with tla.cube():
         end = start + KV_BLOCK
         loaded = previous_end if previous_end > start else start
         dst = l1_k_tensor(_k_slot_ptr(bufs, slot), dtype)
         rolling = tla.make_tensor(
-            bufs.l1_ori,
-            tla.make_layout_with_tag((active_head, KV_BLOCK), dtype, tla.arch.nZ),
+            bufs.l1_ori, tla.make_layout_with_tag((active_head, KV_BLOCK), dtype, tla.arch.nZ),
         )
         if not reserved_slot:
             _k_slot_wait(sync, slot)
@@ -6024,30 +4835,14 @@ def _csa_load_cyclic_ori(
         tla.wait_flag(ori_free)
         _csa_copy_cyclic_ori(rolling, kv, bt, loaded, end, bs, stride, 0, active_head, 0)
         _csa_copy_cyclic_ori(
-            dst,
-            kv,
-            bt,
-            start,
-            end,
-            bs,
-            stride,
-            active_head,
-            HEAD_DIM - active_head,
-            active_head,
+            dst, kv, bt, start, end, bs, stride, active_head, HEAD_DIM - active_head, active_head,
         )
         _k_slot_ready_set(sync, slot)
 
 
 @tla.jit
 def _csa_blocked_query(
-    step,
-    task0,
-    warm_steps,
-    paired_prefix,
-    pair_chunk,
-    stripe_pairs,
-    complete,
-    tail_start,
+    step, task0, warm_steps, paired_prefix, pair_chunk, stripe_pairs, complete, tail_start,
 ):
     position = step - warm_steps
     group = position // (2 * pair_chunk)
@@ -6125,24 +4920,14 @@ def _csa_init_fixed_decode(sync, bufs, sinks, rows, slot, has_sinks, guard):
     # 这里仅按当前 slot 重置 max/sum，避免每 token 一次 MTE2 往返 + 排水。
     with tla.vector():
         _csa_fixed_init(
-            bufs.ub_sink,
-            _sum(bufs, rows, slot).ptr,
-            _max(bufs, rows, slot).ptr,
-            has_sinks.to(tla.Int32),
-            guard,
+            bufs.ub_sink, _sum(bufs, rows, slot).ptr, _max(bufs, rows, slot).ptr,
+            has_sinks.to(tla.Int32), guard,
         )
 
 
 @tla.jit
 def _csa_decode_fixed_vec1(
-    sync,
-    bufs,
-    scale,
-    count,
-    slot,
-    previous_slot,
-    guard,
-    single_score: tla.Constexpr[bool] = False,
+    sync, bufs, scale, count, slot, previous_slot, guard, single_score: tla.Constexpr[bool] = False,
 ):
     with tla.vector():
         rows = Q_ROWS // 2
@@ -6155,14 +4940,7 @@ def _csa_decode_fixed_vec1(
         _wait_both_aiv(sync.s_ready, tla.pipes.VECTOR)
         sync.m_p.lock(pipe=tla.pipes.VECTOR)
         _csa_fixed_exp(
-            score.ptr,
-            prob.ptr,
-            previous.ptr,
-            total.ptr,
-            maximum.ptr,
-            count,
-            scale,
-            guard,
+            score.ptr, prob.ptr, previous.ptr, total.ptr, maximum.ptr, count, scale, guard,
         )
         _set_both_aiv(sync.s_free, tla.pipes.VECTOR)
         target = l1_p_tensor(bufs.l1_p + slot * Q_ROWS * KV_BLOCK, tla.BFloat16, Q_ROWS)
@@ -6176,15 +4954,8 @@ def _csa_decode_fixed_vec1(
 
 @tla.jit
 def _csa_decode_fixed_pv(
-    sync,
-    bufs,
-    seg: tla.Constexpr[int],
-    k_slot,
-    p_slot,
-    width,
-    first,
-    compact: tla.Constexpr[bool] = False,
-    key_columns: tla.Constexpr[int] = HEAD_DIM,
+    sync, bufs, seg: tla.Constexpr[int], k_slot, p_slot, width, first,
+    compact: tla.Constexpr[bool] = False, key_columns: tla.Constexpr[int] = HEAD_DIM,
     swap_l0: tla.Constexpr[bool] = False,
 ):
     with tla.cube():
@@ -6227,16 +4998,8 @@ def _csa_decode_fixed_pv(
 
 @tla.jit
 def _csa_decode_tiled_pv(
-    sync,
-    bufs,
-    k_slot,
-    p_slot,
-    key_width,
-    first,
-    last,
-    segment: tla.Constexpr[int],
-    two_panels: tla.Constexpr[bool],
-    k64: tla.Constexpr[bool] = False,
+    sync, bufs, k_slot, p_slot, key_width, first, last, segment: tla.Constexpr[int],
+    two_panels: tla.Constexpr[bool], k64: tla.Constexpr[bool] = False,
 ):
     with tla.cube():
         dtype = tla.BFloat16
@@ -6309,9 +5072,7 @@ def _decode_raw_banks(bufs, record_bytes: tla.Constexpr[int] = REC_BYTES):
     workspace = tla.recast_ptr(bufs.ub_otmp_full, dtype=tla.UInt8)
     chunk_bytes = 32 * record_bytes
     return (
-        workspace,
-        workspace + chunk_bytes,
-        workspace + 2 * chunk_bytes,
+        workspace, workspace + chunk_bytes, workspace + 2 * chunk_bytes,
         workspace + 3 * chunk_bytes,
     )
 
@@ -6335,23 +5096,8 @@ def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count):
 
 @tla.jit
 def _prefetch_decode_half(
-    sync,
-    bufs,
-    kv,
-    indices,
-    table,
-    table_pages,
-    page,
-    offset,
-    leaf,
-    valid,
-    sparse,
-    left,
-    right,
-    slot_lock,
-    fp4: tla.Constexpr[bool] = False,
-    idx_ub=0,
-    copy_idx: tla.Constexpr[bool] = True,
+    sync, bufs, kv, indices, table, table_pages, page, offset, leaf, valid, sparse, left, right,
+    slot_lock, fp4: tla.Constexpr[bool] = False, idx_ub=0, copy_idx: tla.Constexpr[bool] = True,
     record_bytes: tla.Constexpr[int] = REC_BYTES,
 ):
     half = (valid + 15) // 16 * 8
@@ -6418,68 +5164,21 @@ def _prefetch_decode_half(
 
 @tla.jit
 def _prefetch_decode_tile(
-    sync,
-    bufs,
-    banks,
-    kv,
-    idx,
-    idx0,
-    bt,
-    seq,
-    table_width,
-    page,
-    leaf,
-    valid,
-    sparse,
-    bank,
-    fp4: tla.Constexpr[bool] = False,
-    idx_ub=0,
-    copy_idx: tla.Constexpr[bool] = True,
+    sync, bufs, banks, kv, idx, idx0, bt, seq, table_width, page, leaf, valid, sparse, bank,
+    fp4: tla.Constexpr[bool] = False, idx_ub=0, copy_idx: tla.Constexpr[bool] = True,
     record_bytes: tla.Constexpr[int] = REC_BYTES,
 ):
     with tla.vector():
         table = bt.ptr + seq * table_width
         if bank == 0:
             _prefetch_decode_half(
-                sync,
-                bufs,
-                kv,
-                idx,
-                table,
-                table_width,
-                page,
-                idx0,
-                leaf,
-                valid,
-                sparse,
-                banks[0],
-                banks[1],
-                sync.m_dq_rec0,
-                fp4,
-                idx_ub,
-                copy_idx,
-                record_bytes,
+                sync, bufs, kv, idx, table, table_width, page, idx0, leaf, valid, sparse, banks[0],
+                banks[1], sync.m_dq_rec0, fp4, idx_ub, copy_idx, record_bytes,
             )
         else:
             _prefetch_decode_half(
-                sync,
-                bufs,
-                kv,
-                idx,
-                table,
-                table_width,
-                page,
-                idx0,
-                leaf,
-                valid,
-                sparse,
-                banks[2],
-                banks[3],
-                sync.m_dq_rec1,
-                fp4,
-                idx_ub,
-                copy_idx,
-                record_bytes,
+                sync, bufs, kv, idx, table, table_width, page, idx0, leaf, valid, sparse, banks[2],
+                banks[3], sync.m_dq_rec1, fp4, idx_ub, copy_idx, record_bytes,
             )
 
 
@@ -6528,8 +5227,7 @@ def _insert_prefetched_decode_tile(sync, bufs, valid, slot, record, slot_lock, p
             lock.unlock(pipe=tla.pipes.VECTOR)
             lock.lock(pipe=tla.pipes.MTE3)
             l1 = tla.recast_ptr(
-                target + _DECODE_K_PREFIX * KV_BLOCK + (first + offset) * 16,
-                dtype=tla.UInt16,
+                target + _DECODE_K_PREFIX * KV_BLOCK + (first + offset) * 16, dtype=tla.UInt16,
             )
             _single_query_insert_nz(l1, dst, rows, KV_BLOCK, 33, HEAD_DIM - _DECODE_K_PREFIX)
             lock.unlock(pipe=tla.pipes.MTE3)
@@ -6552,40 +5250,13 @@ def _pack_prefetched_decode_tile(sync, bufs, banks, valid, slot, bank, ready,
 
 @tla.jit
 def _prefetch_next_decode_input(
-    sync,
-    bufs,
-    banks,
-    cmp_kv,
-    ori_kv,
-    idx,
-    topk,
-    cmp_bt,
-    ori_bt,
-    cu_kv,
-    ori_span,
-    task,
-    next_task,
-    before_next,
-    i,
-    tiles,
-    bank,
-    seq,
-    cmp_count,
-    hi,
-    ori_tiles,
-    q_span: tla.Constexpr[int],
-    idx_width: tla.Constexpr[int],
-    uniform_ori: tla.Constexpr[bool],
-    cmp_page: tla.Constexpr[int],
-    cmp_pages: tla.Constexpr[int],
-    ori_page: tla.Constexpr[int],
-    ori_pages: tla.Constexpr[int],
-    fp4: tla.Constexpr[bool] = False,
-    full_ori: tla.Constexpr[bool] = False,
-    dense_cmp: tla.Constexpr[bool] = False,
-    dense_ori: tla.Constexpr[bool] = False,
-    record_bytes: tla.Constexpr[int] = REC_BYTES,
-    win_span: tla.Constexpr[int] = KV_BLOCK,
+    sync, bufs, banks, cmp_kv, ori_kv, idx, topk, cmp_bt, ori_bt, cu_kv, ori_span, task, next_task,
+    before_next, i, tiles, bank, seq, cmp_count, hi, ori_tiles, q_span: tla.Constexpr[int],
+    idx_width: tla.Constexpr[int], uniform_ori: tla.Constexpr[bool], cmp_page: tla.Constexpr[int],
+    cmp_pages: tla.Constexpr[int], ori_page: tla.Constexpr[int], ori_pages: tla.Constexpr[int],
+    fp4: tla.Constexpr[bool] = False, full_ori: tla.Constexpr[bool] = False,
+    dense_cmp: tla.Constexpr[bool] = False, dense_ori: tla.Constexpr[bool] = False,
+    record_bytes: tla.Constexpr[int] = REC_BYTES, win_span: tla.Constexpr[int] = KV_BLOCK,
     sparse_ori: tla.Constexpr[bool] = False,
 ):
     if tla.const_expr(full_ori):
@@ -6596,18 +5267,17 @@ def _prefetch_next_decode_input(
                 valid = hi - leaf
                 valid = valid if valid < KV_BLOCK else KV_BLOCK
                 _prefetch_decode_tile(
-                    sync, bufs, banks, ori_kv, idx, 0, ori_bt, seq,
-                    ori_pages, ori_page, leaf, valid, False, bank,
-                    record_bytes=record_bytes,
+                    sync, bufs, banks, ori_kv, idx, 0, ori_bt, seq, ori_pages, ori_page, leaf,
+                    valid, False, bank, record_bytes=record_bytes,
                 )
             else:
                 column = (nt - ori_tiles) * KV_BLOCK
                 count = cmp_count - column
                 count = count if count < KV_BLOCK else KV_BLOCK
                 _prefetch_decode_tile(
-                    sync, bufs, banks, cmp_kv, idx, task * idx_width + column,
-                    cmp_bt, seq, cmp_pages, cmp_page, column, count, True, bank,
-                    fp4, column, not fp4, record_bytes,
+                    sync, bufs, banks, cmp_kv, idx, task * idx_width + column, cmp_bt, seq,
+                    cmp_pages, cmp_page, column, count, True, bank, fp4, column, not fp4,
+                    record_bytes,
                 )
         elif before_next:
             next_seq = next_task // q_span
@@ -6620,9 +5290,8 @@ def _prefetch_next_decode_input(
             leaf = tla.as_numeric(0)
             valid = next_hi if next_hi < KV_BLOCK else KV_BLOCK
             _prefetch_decode_tile(
-                sync, bufs, banks, ori_kv, idx, 0, ori_bt, next_seq,
-                ori_pages, ori_page, leaf, valid, False, bank,
-                record_bytes=record_bytes,
+                sync, bufs, banks, ori_kv, idx, 0, ori_bt, next_seq, ori_pages, ori_page, leaf,
+                valid, False, bank, record_bytes=record_bytes,
             )
     else:
         if tla.const_expr(sparse_ori):
@@ -6633,8 +5302,8 @@ def _prefetch_next_decode_input(
                 next_count = next_count if next_count < idx_width else tla.as_numeric(idx_width)
                 next_count = next_count if next_count > 0 else tla.as_numeric(0)
                 _prefetch_decode_tile(
-                    sync, bufs, banks, ori_kv, idx, next_task * idx_width, ori_bt,
-                    next_seq, ori_pages, ori_page, tla.as_numeric(0), next_count, True, bank,
+                    sync, bufs, banks, ori_kv, idx, next_task * idx_width, ori_bt, next_seq,
+                    ori_pages, ori_page, tla.as_numeric(0), next_count, True, bank,
                     record_bytes=record_bytes,
                 )
         elif i + 1 < tiles:
@@ -6642,24 +5311,8 @@ def _prefetch_next_decode_input(
             count = cmp_count - column
             count = count if count < KV_BLOCK else KV_BLOCK
             _prefetch_decode_tile(
-                sync,
-                bufs,
-                banks,
-                cmp_kv,
-                idx,
-                task * idx_width + column,
-                cmp_bt,
-                seq,
-                cmp_pages,
-                cmp_page,
-                0,
-                count,
-                True,
-                bank,
-                fp4,
-                column,
-                not fp4,
-                record_bytes,
+                sync, bufs, banks, cmp_kv, idx, task * idx_width + column, cmp_bt, seq, cmp_pages,
+                cmp_page, 0, count, True, bank, fp4, column, not fp4, record_bytes,
             )
         elif before_next:
             # The batched route guarantees a full original window for each query.
@@ -6670,74 +5323,24 @@ def _prefetch_next_decode_input(
             next_valid = next_hi if next_hi < win_span else win_span
             leaf = next_hi - next_valid
             _prefetch_decode_tile(
-                sync,
-                bufs,
-                banks,
-                ori_kv,
-                idx,
-                0,
-                ori_bt,
-                next_seq,
-                ori_pages,
-                ori_page,
-                leaf,
-                next_valid,
-                False,
-                bank,
-                record_bytes=record_bytes,
+                sync, bufs, banks, ori_kv, idx, 0, ori_bt, next_seq, ori_pages, ori_page, leaf,
+                next_valid, False, bank, record_bytes=record_bytes,
             )
 
 
 @tla.jit
 def _csa_decode_schedule(
-    sync,
-    bufs,
-    q,
-    ori_kv,
-    cmp_kv,
-    ori_bt,
-    cmp_bt,
-    idx,
-    topk,
-    cu_q,
-    cu_kv,
-    cu_cmp,
-    sinks,
-    out,
-    lse,
-    stats,
-    scale,
-    task0,
-    core_count,
-    split_cores,
-    q_prefix_free,
-    guard,
-    guard_data,
-    guard_written,
-    fixed: tla.Constexpr[bool],
-    num_seqs: tla.Constexpr[int],
-    idx_width: tla.Constexpr[int],
-    ori_page: tla.Constexpr[int],
-    ori_pages: tla.Constexpr[int],
-    cmp_page: tla.Constexpr[int],
-    cmp_pages: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[bool],
-    q_span: tla.Constexpr[int],
-    uniform_ori: tla.Constexpr[bool],
-    uniform_cmp: tla.Constexpr[bool],
-    batched: tla.Constexpr[bool] = False,
-    cmp_fp4: tla.Constexpr[bool] = False,
-    kv_prefix_ready=None,
-    right_free=None,
-    right_ready=None,
-    full_ori: tla.Constexpr[bool] = False,
-    dense_cmp: tla.Constexpr[bool] = False,
-    dense_ori: tla.Constexpr[bool] = False,
-    sparse_ori: tla.Constexpr[bool] = False,
-    cmp_ratio: tla.Constexpr[int] = 1,
-    record_bytes: tla.Constexpr[int] = REC_BYTES,
-    win_span: tla.Constexpr[int] = KV_BLOCK,
+    sync, bufs, q, ori_kv, cmp_kv, ori_bt, cmp_bt, idx, topk, cu_q, cu_kv, cu_cmp, sinks, out, lse,
+    stats, scale, task0, core_count, split_cores, q_prefix_free, guard, guard_data, guard_written,
+    fixed: tla.Constexpr[bool], num_seqs: tla.Constexpr[int], idx_width: tla.Constexpr[int],
+    ori_page: tla.Constexpr[int], ori_pages: tla.Constexpr[int], cmp_page: tla.Constexpr[int],
+    cmp_pages: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[bool],
+    q_span: tla.Constexpr[int], uniform_ori: tla.Constexpr[bool], uniform_cmp: tla.Constexpr[bool],
+    batched: tla.Constexpr[bool] = False, cmp_fp4: tla.Constexpr[bool] = False,
+    kv_prefix_ready=None, right_free=None, right_ready=None, full_ori: tla.Constexpr[bool] = False,
+    dense_cmp: tla.Constexpr[bool] = False, dense_ori: tla.Constexpr[bool] = False,
+    sparse_ori: tla.Constexpr[bool] = False, cmp_ratio: tla.Constexpr[int] = 1,
+    record_bytes: tla.Constexpr[int] = REC_BYTES, win_span: tla.Constexpr[int] = KV_BLOCK,
 ):
     m = Q_ROWS
     rows = Q_ROWS // 2
@@ -6886,119 +5489,38 @@ def _csa_decode_schedule(
                     if x == 0:
                         if tla.const_expr(sparse_ori):
                             _prefetch_decode_tile(
-                                sync,
-                                bufs,
-                                raw_banks,
-                                ori_kv,
-                                idx,
-                                task * idx_width,
-                                ori_bt,
-                                seq,
-                                ori_pages,
-                                ori_page,
-                                tla.as_numeric(0),
-                                current_count,
-                                True,
-                                bank,
+                                sync, bufs, raw_banks, ori_kv, idx, task * idx_width, ori_bt, seq,
+                                ori_pages, ori_page, tla.as_numeric(0), current_count, True, bank,
                                 record_bytes=record_bytes,
                             )
                         elif tla.const_expr(full_ori):
                             _prefetch_decode_tile(
-                                sync,
-                                bufs,
-                                raw_banks,
-                                ori_kv,
-                                idx,
-                                0,
-                                ori_bt,
-                                seq,
-                                ori_pages,
-                                ori_page,
-                                tla.as_numeric(0),
-                                current_count,
-                                False,
-                                bank,
+                                sync, bufs, raw_banks, ori_kv, idx, 0, ori_bt, seq, ori_pages,
+                                ori_page, tla.as_numeric(0), current_count, False, bank,
                                 record_bytes=record_bytes,
                             )
                         else:
                             _prefetch_decode_tile(
-                                sync,
-                                bufs,
-                                raw_banks,
-                                ori_kv,
-                                idx,
-                                0,
-                                ori_bt,
-                                seq,
-                                ori_pages,
-                                ori_page,
-                                lo,
-                                visible,
-                                False,
-                                bank,
-                                record_bytes=record_bytes,
+                                sync, bufs, raw_banks, ori_kv, idx, 0, ori_bt, seq, ori_pages,
+                                ori_page, lo, visible, False, bank, record_bytes=record_bytes,
                             )
                     _pack_prefetched_decode_tile(
-                        sync,
-                        bufs,
-                        raw_banks,
-                        current_count,
-                        slot,
-                        bank,
-                        kv_prefix_ready,
-                        cmp_fp4,
-                        i >= ori_tiles,
-                        record_bytes,
+                        sync, bufs, raw_banks, current_count, slot, bank, kv_prefix_ready, cmp_fp4,
+                        i >= ori_tiles, record_bytes,
                     )
                     # Publish current K before the next sparse-index DMA can wait on Scalar.
                     if tla.const_expr(cmp_fp4) and tla.const_expr(not dense_cmp):
                         if i == 0:
                             _preload_decode_indices(
-                                sync,
-                                bufs,
-                                idx,
-                                cmp_bt,
-                                seq,
-                                cmp_pages,
-                                task * idx_width,
+                                sync, bufs, idx, cmp_bt, seq, cmp_pages, task * idx_width,
                                 cmp_count,
                             )
                     _prefetch_next_decode_input(
-                        sync,
-                        bufs,
-                        raw_banks,
-                        cmp_kv,
-                        ori_kv,
-                        idx,
-                        topk,
-                        cmp_bt,
-                        ori_bt,
-                        cu_kv,
-                        ori_span,
-                        task,
-                        task + (1 if tla.const_expr(batched) else core_count),
-                        step + 1 < steps,
-                        i,
-                        tiles,
-                        1 - bank,
-                        seq,
-                        cmp_count,
-                        visible,
-                        ori_tiles,
-                        q_span,
-                        idx_width,
-                        uniform_ori,
-                        cmp_page,
-                        cmp_pages,
-                        ori_page,
-                        ori_pages,
-                        cmp_fp4,
-                        full_ori,
-                        dense_cmp,
-                        dense_ori,
-                        record_bytes,
-                        win_span,
-                        sparse_ori,
+                        sync, bufs, raw_banks, cmp_kv, ori_kv, idx, topk, cmp_bt, ori_bt, cu_kv,
+                        ori_span, task, task + (1 if tla.const_expr(batched) else core_count),
+                        step + 1 < steps, i, tiles, 1 - bank, seq, cmp_count, visible, ori_tiles,
+                        q_span, idx_width, uniform_ori, cmp_page, cmp_pages, ori_page, ori_pages,
+                        cmp_fp4, full_ori, dense_cmp, dense_ori, record_bytes, win_span, sparse_ori,
                     )
                 else:
                     if i < ori_tiles:
@@ -7007,65 +5529,25 @@ def _csa_decode_schedule(
                             o_cnt = visible - o_lo
                             o_cnt = o_cnt if o_cnt < KV_BLOCK else KV_BLOCK
                             gather_decode_kv_to_l1(
-                                sync,
-                                bufs,
-                                ori_kv,
-                                idx,
-                                0,
-                                ori_bt,
-                                seq,
-                                ori_pages,
-                                ori_page,
-                                o_lo,
-                                o_cnt,
-                                slot,
-                                False,
-                                chunk_rows=32 if bulk else 16,
-                                record_bytes=record_bytes,
-                                prefix_ready=kv_prefix_ready,
+                                sync, bufs, ori_kv, idx, 0, ori_bt, seq, ori_pages, ori_page, o_lo,
+                                o_cnt, slot, False, chunk_rows=32 if bulk else 16,
+                                record_bytes=record_bytes, prefix_ready=kv_prefix_ready,
                             )
                         else:
                             gather_decode_kv_to_l1(
-                                sync,
-                                bufs,
-                                ori_kv,
-                                idx,
-                                0,
-                                ori_bt,
-                                seq,
-                                ori_pages,
-                                ori_page,
-                                lo,
-                                visible,
-                                slot,
-                                False,
-                                chunk_rows=32 if bulk else 16,
-                                record_bytes=record_bytes,
-                                prefix_ready=kv_prefix_ready,
+                                sync, bufs, ori_kv, idx, 0, ori_bt, seq, ori_pages, ori_page, lo,
+                                visible, slot, False, chunk_rows=32 if bulk else 16,
+                                record_bytes=record_bytes, prefix_ready=kv_prefix_ready,
                             )
                     else:
                         column = (i - ori_tiles) * KV_BLOCK
                         current_count = cmp_count - column
                         current_count = current_count if current_count < KV_BLOCK else KV_BLOCK
                         gather_decode_kv_to_l1(
-                            sync,
-                            bufs,
-                            cmp_kv,
-                            idx,
-                            task * idx_width + column + cmp_skip,
-                            cmp_bt,
-                            seq,
-                            cmp_pages,
-                            cmp_page,
-                            0,
-                            current_count,
-                            slot,
-                            True,
-                            use_run_dma=batched,
-                            chunk_rows=32 if bulk else 16,
-                            record_bytes=record_bytes,
-                            fp4=cmp_fp4,
-                            prefix_ready=kv_prefix_ready,
+                            sync, bufs, cmp_kv, idx, task * idx_width + column + cmp_skip, cmp_bt,
+                            seq, cmp_pages, cmp_page, 0, current_count, slot, True,
+                            use_run_dma=batched, chunk_rows=32 if bulk else 16,
+                            record_bytes=record_bytes, fp4=cmp_fp4, prefix_ready=kv_prefix_ready,
                         )
             if x >= 1 and i < tiles + 1:
                 score_slot = (x - 1) % P_SLOTS
@@ -7085,72 +5567,26 @@ def _csa_decode_schedule(
                         _csa_init_fixed_decode(sync, bufs, sinks, rows, score_slot, owns_sink, guard)
                     elif split_tail and has_sinks == 1:
                         vec_init_from_sinks(
-                            sync,
-                            bufs,
-                            sinks,
-                            qk_task,
-                            m,
-                            rows,
-                            dtype,
-                            0,
-                            0,
-                            slot_sum=score_slot,
-                            slot_max=score_slot,
-                            clear_o=0,
+                            sync, bufs, sinks, qk_task, m, rows, dtype, 0, 0, slot_sum=score_slot,
+                            slot_max=score_slot, clear_o=0,
                         )
                     else:
                         vec_init_from_sinks(
-                            sync,
-                            bufs,
-                            sinks,
-                            qk_task,
-                            m,
-                            rows,
-                            dtype,
-                            0,
-                            has_sinks,
-                            slot_sum=score_slot,
-                            slot_max=score_slot,
-                            clear_o=0,
+                            sync, bufs, sinks, qk_task, m, rows, dtype, 0, has_sinks,
+                            slot_sum=score_slot, slot_max=score_slot, clear_o=0,
                         )
                 if fixed:
                     _csa_decode_fixed_vec1(sync, bufs, scale, qk_count, score_slot, sum_slot, guard, bulk)
                 else:
                     process_vec1_csa(
-                        sync,
-                        bufs,
-                        scale,
-                        qk_count,
-                        m,
-                        rows,
-                        dtype,
-                        score_slot,
-                        score_slot,
-                        sum_slot,
-                        stats,
-                        0,
-                        False,
-                        use_weights=False,
-                        one_ub_score=bulk,
+                        sync, bufs, scale, qk_count, m, rows, dtype, score_slot, score_slot,
+                        sum_slot, stats, 0, False, use_weights=False, one_ub_score=bulk,
                     )
                 qk_width = (qk_count + 15) // 16 * 16
                 iterate_bmm1(
-                    sync,
-                    bufs,
-                    (x - 1) % KV_SLOTS,
-                    m,
-                    last,
-                    first,
-                    dtype,
-                    slot_s=score_slot,
-                    n_blk=qk_width,
-                    direct_kv=True,
-                    keep_q=True,
-                    q_prefix_free=q_prefix_free,
-                    one_ub_score=bulk,
-                    chunk64=True,
-                    unit_sync=True,
-                    k_prefix_ready=kv_prefix_ready,
+                    sync, bufs, (x - 1) % KV_SLOTS, m, last, first, dtype, slot_s=score_slot,
+                    n_blk=qk_width, direct_kv=True, keep_q=True, q_prefix_free=q_prefix_free,
+                    one_ub_score=bulk, chunk64=True, unit_sync=True, k_prefix_ready=kv_prefix_ready,
                     keep_q_suffix=input_ahead,
                 )
                 if first:
@@ -7174,51 +5610,21 @@ def _csa_decode_schedule(
                     for half in tla.range_constexpr(2):
                         if pv_width > KV_BLOCK // 2:
                             _csa_decode_tiled_pv(
-                                sync,
-                                bufs,
-                                value_slot,
-                                prob_slot,
-                                pv_width,
-                                start,
-                                end,
-                                half,
-                                True,
+                                sync, bufs, value_slot, prob_slot, pv_width, start, end, half, True,
                                 k64=True,
                             )
                         else:
                             _csa_decode_tiled_pv(
-                                sync,
-                                bufs,
-                                value_slot,
-                                prob_slot,
-                                pv_width,
-                                start,
-                                end,
-                                half,
-                                False,
-                                k64=True,
+                                sync, bufs, value_slot, prob_slot, pv_width, start, end, half,
+                                False, k64=True,
                             )
                         if end:
                             free = sync.o_free if half == 0 else right_free
                             ready = sync.o_ready if half == 0 else right_ready
                             _csa_fix_pv_half(sync, bufs, m, rows, half, True, free, ready)
                             _csa_consume_pv_half(
-                                sync,
-                                bufs,
-                                out,
-                                lse,
-                                pv_task,
-                                m,
-                                rows,
-                                prob_slot,
-                                dtype,
-                                half,
-                                True,
-                                True,
-                                enable_lse,
-                                free,
-                                ready,
-                                terminal_output_event=True,
+                                sync, bufs, out, lse, pv_task, m, rows, prob_slot, dtype, half,
+                                True, True, enable_lse, free, ready, terminal_output_event=True,
                                 bypass_output_cache=cmp_fp4,
                             )
                 else:
@@ -7227,48 +5633,22 @@ def _csa_decode_schedule(
                             if pv_count <= 112:
                                 pv_width = (pv_count + 15) // 16 * 16
                                 _csa_decode_fixed_pv(
-                                    sync,
-                                    bufs,
-                                    seg,
-                                    value_slot,
-                                    prob_slot,
-                                    pv_width,
-                                    start,
+                                    sync, bufs, seg, value_slot, prob_slot, pv_width, start,
                                     compact=True,
                                 )
                             else:
                                 _csa_decode_fixed_pv(
-                                    sync,
-                                    bufs,
-                                    seg,
-                                    value_slot,
-                                    prob_slot,
-                                    KV_BLOCK,
-                                    start,
+                                    sync, bufs, seg, value_slot, prob_slot, KV_BLOCK, start,
                                 )
                         elif pv_count <= 112:
                             replay_width = (pv_count + 15) // 16 * 16
                             iterate_bmm2_seg(
-                                sync,
-                                bufs,
-                                seg,
-                                value_slot,
-                                m,
-                                dtype,
-                                slot_p=prob_slot,
-                                n_k=replay_width,
-                                compact=True,
-                                preload_v=True,
+                                sync, bufs, seg, value_slot, m, dtype, slot_p=prob_slot,
+                                n_k=replay_width, compact=True, preload_v=True,
                             )
                         else:
                             iterate_bmm2_seg(
-                                sync,
-                                bufs,
-                                seg,
-                                value_slot,
-                                m,
-                                dtype,
-                                slot_p=prob_slot,
+                                sync, bufs, seg, value_slot, m, dtype, slot_p=prob_slot,
                                 preload_v=True,
                             )
                 with tla.cube():
@@ -7278,36 +5658,14 @@ def _csa_decode_schedule(
                     if end and not input_ahead:
                         iterate_bmm2_fixpipe(sync, bufs, m, start_output=True)
                         _csa_pv_update(
-                            sync,
-                            bufs,
-                            out,
-                            lse,
-                            pv_task,
-                            m,
-                            rows,
-                            prob_slot,
-                            dtype,
-                            True,
-                            write_output,
-                            False,
-                            enable_lse,
+                            sync, bufs, out, lse, pv_task, m, rows, prob_slot, dtype, True,
+                            write_output, False, enable_lse,
                         )
                 else:
                     iterate_bmm2_fixpipe(sync, bufs, m, start_output=start)
                     _csa_pv_update(
-                        sync,
-                        bufs,
-                        out,
-                        lse,
-                        pv_task,
-                        m,
-                        rows,
-                        prob_slot,
-                        dtype,
-                        start,
-                        write_output,
-                        False,
-                        enable_lse,
+                        sync, bufs, out, lse, pv_task, m, rows, prob_slot, dtype, start,
+                        write_output, False, enable_lse,
                     )
                 if not batched and end and pv_task >= core_count:
                     local_slot = prob_slot
@@ -7326,41 +5684,17 @@ def _csa_decode_schedule(
 
 @tla.kernel
 def sparse_flash_mla_csa_batched_kernel(
-    q: tla.Tensor,
-    ori_kv: tla.Tensor,
-    cmp_kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    cmp_bt: tla.Tensor,
-    idx: tla.Tensor,
-    topk: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    sinks: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    partials: tla.Tensor,
-    stats: tla.Tensor,
-    scale: tla.Float32,
-    num_seqs: tla.Constexpr[int],
-    idx_width: tla.Constexpr[int],
-    ori_page: tla.Constexpr[int],
-    ori_pages: tla.Constexpr[int],
-    cmp_page: tla.Constexpr[int],
-    cmp_pages: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[bool],
-    q_span: tla.Constexpr[int],
-    uniform_ori: tla.Constexpr[bool],
-    uniform_cmp: tla.Constexpr[bool],
-    batched: tla.Constexpr[bool] = False,
-    cmp_fp4: tla.Constexpr[bool] = False,
-    full_ori: tla.Constexpr[bool] = False,
-    dense_cmp: tla.Constexpr[bool] = False,
-    dense_ori: tla.Constexpr[bool] = False,
-    sparse_ori: tla.Constexpr[bool] = False,
-    cmp_ratio: tla.Constexpr[int] = 1,
-    record_bytes: tla.Constexpr[int] = REC_BYTES,
+    q: tla.Tensor, ori_kv: tla.Tensor, cmp_kv: tla.Tensor, ori_bt: tla.Tensor, cmp_bt: tla.Tensor,
+    idx: tla.Tensor, topk: tla.Tensor, cu_q: tla.Tensor, cu_kv: tla.Tensor, cu_cmp: tla.Tensor,
+    sinks: tla.Tensor, out: tla.Tensor, lse: tla.Tensor, partials: tla.Tensor, stats: tla.Tensor,
+    scale: tla.Float32, num_seqs: tla.Constexpr[int], idx_width: tla.Constexpr[int],
+    ori_page: tla.Constexpr[int], ori_pages: tla.Constexpr[int], cmp_page: tla.Constexpr[int],
+    cmp_pages: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[bool],
+    q_span: tla.Constexpr[int], uniform_ori: tla.Constexpr[bool], uniform_cmp: tla.Constexpr[bool],
+    batched: tla.Constexpr[bool] = False, cmp_fp4: tla.Constexpr[bool] = False,
+    full_ori: tla.Constexpr[bool] = False, dense_cmp: tla.Constexpr[bool] = False,
+    dense_ori: tla.Constexpr[bool] = False, sparse_ori: tla.Constexpr[bool] = False,
+    cmp_ratio: tla.Constexpr[int] = 1, record_bytes: tla.Constexpr[int] = REC_BYTES,
     win_span: tla.Constexpr[int] = KV_BLOCK,
 ):
     """CSA 记录直供 + 批量内联反量化 kernel。
@@ -7373,29 +5707,17 @@ def sparse_flash_mla_csa_batched_kernel(
     dtype = q.ptr.dtype
     configure_trace(1, False, False, KV_SLOTS, "csa")
     sync = declare_sync(
-        need_idx_ring=True,
-        need_lse_war=enable_lse,
-        need_fused_dequant=True,
-        direct_kv=True,
+        need_idx_ring=True, need_lse_war=enable_lse, need_fused_dequant=True, direct_kv=True,
     )
     bulk = batched and (
         cmp_fp4 or num_seqs >= 128 or (num_seqs == 64 and q_span == 4)
     )
     bufs = alloc_buffers(
-        dtype,
-        phy=idx_width if cmp_fp4 else KV_BLOCK // 2,
-        phy_bt=cmp_pages,
-        bt_gm_ok=True,
-        preload=True,
-        kv_pad=2,
-        sink_cap=VL,
-        kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT,
-        stat_pad=VL - rows,
-        keep_q=True,
-        one_ub_score=bulk,
-        split_decode_k=bulk,
+        dtype, phy=idx_width if cmp_fp4 else KV_BLOCK // 2, phy_bt=cmp_pages, bt_gm_ok=True,
+        kv_pad=2, sink_cap=VL, kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT, stat_pad=VL - rows,
+        keep_q=True, one_ub_score=bulk, split_decode_k=bulk,
     )
-    init_sync(sync, pre_phy_vs=False, pre_l0c2=True, pre_idx_ring=False)
+    init_sync(sync, pre_phy_vs=False, pre_idx_ring=False)
     # The 64-dim score loop and its PV ping-pong use the two extra CUBE->MTE1
     # flags; only this kernel reaches them, so keep the shared init untouched
     # (id 6 is the folded kernel's single-P event).
@@ -7428,54 +5750,12 @@ def sparse_flash_mla_csa_batched_kernel(
     split_cores = 2 * splits
     guard_data = stats.ptr + splits * (2 * Q_ROWS) + task * 16
     slot, has_partial = _csa_decode_schedule(
-        sync,
-        bufs,
-        q,
-        ori_kv,
-        cmp_kv,
-        ori_bt,
-        cmp_bt,
-        idx,
-        topk,
-        cu_q,
-        cu_kv,
-        cu_cmp,
-        sinks,
-        out,
-        lse,
-        stats,
-        scale,
-        task,
-        core_count,
-        split_cores,
-        q_prefix_free,
-        guard,
-        guard_data,
-        guard_written,
-        True,
-        num_seqs,
-        idx_width,
-        ori_page,
-        ori_pages,
-        cmp_page,
-        cmp_pages,
-        has_sinks,
-        enable_lse,
-        q_span,
-        uniform_ori,
-        uniform_cmp,
-        batched,
-        cmp_fp4,
-        kv_prefix_ready,
-        right_free,
-        right_ready,
-        full_ori,
-        dense_cmp,
-        dense_ori,
-        sparse_ori,
-        cmp_ratio,
-        record_bytes,
-        win_span,
+        sync, bufs, q, ori_kv, cmp_kv, ori_bt, cmp_bt, idx, topk, cu_q, cu_kv, cu_cmp, sinks, out,
+        lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard, guard_data,
+        guard_written, True, num_seqs, idx_width, ori_page, ori_pages, cmp_page, cmp_pages,
+        has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp, batched, cmp_fp4, kv_prefix_ready,
+        right_free, right_ready, full_ori, dense_cmp, dense_ori, sparse_ori, cmp_ratio,
+        record_bytes, win_span,
     )
     # The provisional result uses one exponent anchor for the entire query.
     # A core with out-of-range scores replays its query range with online softmax.
@@ -7483,54 +5763,12 @@ def sparse_flash_mla_csa_batched_kernel(
     guard_gm = _vector_tensor(tla.recast_ptr(guard_data, dtype=tla.Int32), 16, 1)
     if guard_gm[0] | guard_gm[8] != 0:
         slot, has_partial = _csa_decode_schedule(
-            sync,
-            bufs,
-            q,
-            ori_kv,
-            cmp_kv,
-            ori_bt,
-            cmp_bt,
-            idx,
-            topk,
-            cu_q,
-            cu_kv,
-            cu_cmp,
-            sinks,
-            out,
-            lse,
-            stats,
-            scale,
-            task,
-            core_count,
-            split_cores,
-            q_prefix_free,
-            guard,
-            guard_data,
-            guard_written,
-            False,
-            num_seqs,
-            idx_width,
-            ori_page,
-            ori_pages,
-            cmp_page,
-            cmp_pages,
-            has_sinks,
-            enable_lse,
-            q_span,
-            uniform_ori,
-            uniform_cmp,
-            batched,
-            cmp_fp4,
-            kv_prefix_ready,
-            right_free,
-            right_ready,
-            full_ori,
-            dense_cmp,
-            dense_ori,
-            sparse_ori,
-            cmp_ratio,
-            record_bytes,
-            win_span,
+            sync, bufs, q, ori_kv, cmp_kv, ori_bt, cmp_bt, idx, topk, cu_q, cu_kv, cu_cmp, sinks,
+            out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard, guard_data,
+            guard_written, False, num_seqs, idx_width, ori_page, ori_pages, cmp_page, cmp_pages,
+            has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp, batched, cmp_fp4,
+            kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp, dense_ori, sparse_ori,
+            cmp_ratio, record_bytes, win_span,
         )
     if tla.const_expr(not batched):
         pair = task // 2
@@ -7540,77 +5778,28 @@ def sparse_flash_mla_csa_batched_kernel(
             tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE2)
         if task < split_cores and task % 2 == 0:
             _merge_decode_partition(
-                sync,
-                bufs,
-                partials,
-                stats,
-                out,
-                lse,
-                pair,
-                core_count + pair,
-                rows,
-                slot,
-                enable_lse,
-                dtype,
+                sync, bufs, partials, stats, out, lse, pair, core_count + pair, rows, slot,
+                enable_lse, dtype,
             )
 
 
 @tla.jit
 def _csa_issue_folded_pv_tile(
-    sync,
-    bufs,
-    out,
-    lse,
-    task,
-    m,
-    rows,
-    dtype,
-    k_slot,
-    p_slot,
-    width,
-    compact: tla.Constexpr[bool],
-    cached_ori,
-    ori_free,
-    first,
-    last,
-    enable_lse: tla.Constexpr[bool],
-    free_right,
-    ready_right,
-    single_p_free,
-    columns: tla.Constexpr[int] = D_CHUNK,
-    first_v_loaded=False,
-    wait_single_p=True,
-    signal_single_p=True,
-    early_lse: tla.Constexpr[bool] = False,
-    terminal_output_event: tla.Constexpr[bool] = False,
-    single_p_l1: tla.Constexpr[bool] = False,
-    cached_ori_columns: tla.Constexpr[int] = D_CHUNK,
-    split_rows=False,
+    sync, bufs, out, lse, task, m, rows, dtype, k_slot, p_slot, width, compact: tla.Constexpr[bool],
+    cached_ori, ori_free, first, last, enable_lse: tla.Constexpr[bool], free_right, ready_right,
+    single_p_free, columns: tla.Constexpr[int] = D_CHUNK, first_v_loaded=False, wait_single_p=True,
+    signal_single_p=True, early_lse: tla.Constexpr[bool] = False,
+    terminal_output_event: tla.Constexpr[bool] = False, single_p_l1: tla.Constexpr[bool] = False,
+    cached_ori_columns: tla.Constexpr[int] = D_CHUNK, split_rows=False,
 ):
     segs_per_half = HEAD_DIM // (2 * columns)
     for seg in static_range(HEAD_DIM // columns):
         iterate_bmm2_seg(
-            sync,
-            bufs,
-            seg,
-            k_slot,
-            m,
-            dtype,
-            slot_p=p_slot,
-            n_k=width,
-            compact=compact,
-            preload_v=True,
-            cached_ori=cached_ori,
-            ori_free=ori_free,
-            split_fix=True,
-            single_p_free=single_p_free,
-            columns=columns,
-            first_v_loaded=first_v_loaded,
-            wait_single_p=wait_single_p,
-            signal_single_p=signal_single_p,
-            single_p_l1=single_p_l1,
-            cached_ori_columns=cached_ori_columns,
-            split_rows=split_rows,
+            sync, bufs, seg, k_slot, m, dtype, slot_p=p_slot, n_k=width, compact=compact,
+            preload_v=True, cached_ori=cached_ori, ori_free=ori_free, split_fix=True,
+            single_p_free=single_p_free, columns=columns, first_v_loaded=first_v_loaded,
+            wait_single_p=wait_single_p, signal_single_p=signal_single_p, single_p_l1=single_p_l1,
+            cached_ori_columns=cached_ori_columns, split_rows=split_rows,
         )
         if seg % segs_per_half == segs_per_half - 1:
             part = seg // segs_per_half
@@ -7618,93 +5807,43 @@ def _csa_issue_folded_pv_tile(
             ready_flag = sync.o_ready if part == 0 else ready_right
             _csa_fix_pv_half(sync, bufs, m, rows, part, first, free_flag, ready_flag)
             _csa_consume_pv_half(
-                sync,
-                bufs,
-                out,
-                lse,
-                task,
-                m,
-                rows,
-                p_slot,
-                dtype,
-                part,
-                first,
-                last,
-                enable_lse,
-                free_flag,
-                ready_flag,
-                stream_output=single_p_free is not None,
-                early_lse=early_lse,
+                sync, bufs, out, lse, task, m, rows, p_slot, dtype, part, first, last, enable_lse,
+                free_flag, ready_flag, stream_output=single_p_free is not None, early_lse=early_lse,
                 terminal_output_event=terminal_output_event,
             )
 
 
 @tla.kernel(core_ratio=tla.arch.C1V2)
 def sparse_flash_mla_csa_kernel(
-    q: tla.Tensor,
-    ori_kv: tla.Tensor,
-    cmp_kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    cmp_bt: tla.Tensor,
-    idx: tla.Tensor,
-    topk: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    resid: tla.Tensor,
-    sinks: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    tiling: tla.Tensor,
-    ws: tla.Tensor,
-    cmp_phy: tla.Tensor,
-    softmax_scale: tla.Float32,
-    head_num: tla.Constexpr[int],
-    head_dim: tla.Constexpr[int],
-    num_seqs: tla.Constexpr[int],
-    idx_width: tla.Constexpr[int],
-    ori_mask_mode: tla.Constexpr[int],
-    ori_win_left: tla.Constexpr[int],
-    ori_win_right: tla.Constexpr[int],
-    cmp_mask_mode: tla.Constexpr[int],
-    cmp_ratio: tla.Constexpr[int],
-    ori_pa_block_size: tla.Constexpr[int],
-    ori_pa_stride: tla.Constexpr[int],
-    ori_pa_max_blocks: tla.Constexpr[int],
-    ori_pa_pages: tla.Constexpr[int],
-    cmp_pa_block_size: tla.Constexpr[int],
-    cmp_pa_stride: tla.Constexpr[int],
-    cmp_pa_max_blocks: tla.Constexpr[int],
-    g_split: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[int],
-    topk_value_mode: tla.Constexpr[int],
-    kv_layout: tla.Constexpr[int],
-    is_vec_s2phyaddr: tla.Constexpr[int],
-    cmp_phy_width: tla.Constexpr[int],
-    fused_dequant: tla.Constexpr[int] = 0,
-    local_init: tla.Constexpr[bool] = False,
-    direct_kv: tla.Constexpr[bool] = False,
-    folded: tla.Constexpr[bool] = False,
-    fold_page_shift: tla.Constexpr[int] = 0,
-    split_decode: tla.Constexpr[bool] = False,
-    paired_fold: tla.Constexpr[bool] = False,
-    paired_prefix: tla.Constexpr[int] = 0,
+    q: tla.Tensor, ori_kv: tla.Tensor, cmp_kv: tla.Tensor, ori_bt: tla.Tensor, cmp_bt: tla.Tensor,
+    idx: tla.Tensor, topk: tla.Tensor, cu_q: tla.Tensor, cu_kv: tla.Tensor, cu_cmp: tla.Tensor,
+    resid: tla.Tensor, sinks: tla.Tensor, out: tla.Tensor, lse: tla.Tensor, tiling: tla.Tensor,
+    ws: tla.Tensor, cmp_phy: tla.Tensor, softmax_scale: tla.Float32, head_num: tla.Constexpr[int],
+    head_dim: tla.Constexpr[int], num_seqs: tla.Constexpr[int], idx_width: tla.Constexpr[int],
+    ori_mask_mode: tla.Constexpr[int], ori_win_left: tla.Constexpr[int],
+    ori_win_right: tla.Constexpr[int], cmp_mask_mode: tla.Constexpr[int],
+    cmp_ratio: tla.Constexpr[int], ori_pa_block_size: tla.Constexpr[int],
+    ori_pa_stride: tla.Constexpr[int], ori_pa_max_blocks: tla.Constexpr[int],
+    ori_pa_pages: tla.Constexpr[int], cmp_pa_block_size: tla.Constexpr[int],
+    cmp_pa_stride: tla.Constexpr[int], cmp_pa_max_blocks: tla.Constexpr[int],
+    g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[int],
+    topk_value_mode: tla.Constexpr[int], kv_layout: tla.Constexpr[int],
+    is_vec_s2phyaddr: tla.Constexpr[int], cmp_phy_width: tla.Constexpr[int],
+    fused_dequant: tla.Constexpr[int] = 0, local_init: tla.Constexpr[bool] = False,
+    direct_kv: tla.Constexpr[bool] = False, folded: tla.Constexpr[bool] = False,
+    fold_page_shift: tla.Constexpr[int] = 0, split_decode: tla.Constexpr[bool] = False,
+    paired_fold: tla.Constexpr[bool] = False, paired_prefix: tla.Constexpr[int] = 0,
     overlap_folded_pv: tla.Constexpr[bool] = False,
     compact_probabilities: tla.Constexpr[bool] = False,
     single_probability_bank: tla.Constexpr[bool] = False,
     contiguous_pairs: tla.Constexpr[bool] = False,
     keep_folded_q_suffix: tla.Constexpr[bool] = False,
-    prefetch_folded_v: tla.Constexpr[bool] = False,
-    linear_pair_rows: tla.Constexpr[int] = 0,
-    linear_ori_rows: tla.Constexpr[int] = 0,
-    linear_cmp_rows: tla.Constexpr[int] = 0,
-    split_tail_queries: tla.Constexpr[bool] = False,
-    center_pair_tail: tla.Constexpr[bool] = False,
+    prefetch_folded_v: tla.Constexpr[bool] = False, linear_pair_rows: tla.Constexpr[int] = 0,
+    linear_ori_rows: tla.Constexpr[int] = 0, linear_cmp_rows: tla.Constexpr[int] = 0,
+    split_tail_queries: tla.Constexpr[bool] = False, center_pair_tail: tla.Constexpr[bool] = False,
     leading_tail_queries: tla.Constexpr[bool] = False,
     arithmetic_tail_setup: tla.Constexpr[bool] = False,
-    trailing_tail_queries: tla.Constexpr[bool] = False,
-    q_span: tla.Constexpr[int] = 0,
+    trailing_tail_queries: tla.Constexpr[bool] = False, q_span: tla.Constexpr[int] = 0,
     preprocessing: _KvPreparation | None = None,
 ) -> None:
     dtype_in = q.ptr.dtype
@@ -7722,11 +5861,8 @@ def sparse_flash_mla_csa_kernel(
     shared_pair = g_split == 2 and not folded and not direct_kv and use_vec_gather
     configure_trace(g_split, shared_pair, shared_pair, KV_SLOTS, "csa")
     sync = declare_sync(
-        need_idx_ring=idx_ring_on or direct_kv or folded,
-        need_lse_war=enable_lse == 1,
-        need_fused_dequant=fused_dequant & 1 == 1,
-        direct_kv=direct_kv,
-        need_rendezvous=shared_pair,
+        need_idx_ring=idx_ring_on or direct_kv or folded, need_lse_war=enable_lse == 1,
+        need_fused_dequant=fused_dequant & 1 == 1, direct_kv=direct_kv, need_rendezvous=shared_pair,
     )
     overlap_cube = (
         preprocessing is not None and paired_fold and (linear_pair_rows > 0 or contiguous_pairs or local_init)
@@ -7775,22 +5911,9 @@ def sparse_flash_mla_csa_kernel(
     if tla.const_expr(preprocessing is not None):
         ub_storage = tla.allocate(_ATTENTION_UB_BYTES, tla.UInt8, tla.AddressSpace.ub, 256)
         _prepare_csa_phase(
-            preprocessing,
-            ori_kv,
-            cmp_kv,
-            cu_cmp,
-            idx,
-            cmp_phy,
-            topk,
-            ub_storage,
-            overlap_cube,
-            local_pairs,
-            center_pair_tail,
-            local_prefix,
-            local_tail,
-            leading_tail_queries,
-            striped_prefix,
-            share_partial_rows,
+            preprocessing, ori_kv, cmp_kv, cu_cmp, idx, cmp_phy, topk, ub_storage, overlap_cube,
+            local_pairs, center_pair_tail, local_prefix, local_tail, leading_tail_queries,
+            striped_prefix, share_partial_rows,
         )
     compact_capacity = (
         folded
@@ -7810,26 +5933,15 @@ def sparse_flash_mla_csa_kernel(
     bufs = alloc_buffers(
         dtype_in,
         phy=KV_BLOCK if folded else KV_BLOCK // 2 if direct_kv else cmp_phy_width if use_vec_gather else 0,
-        phy_bt=cmp_pa_max_blocks if use_vec_gather or folded else 0,
-        preload=True,
-        idx_ring=idx_ring_on,
-        one_ub_score=bulk_record,
-        kv_pad=17 if bulk_record else 2 if direct_kv else 0,
+        phy_bt=cmp_pa_max_blocks if use_vec_gather or folded else 0, idx_ring=idx_ring_on,
+        one_ub_score=bulk_record, kv_pad=17 if bulk_record else 2 if direct_kv else 0,
         kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT if direct_kv else 0,
-        stat_pad=VL - rows if folded or direct_kv else 0,
-        keep_q=folded or shared_pair,
-        gather32=folded,
-        cache_ori=folded,
-        ub_arena=_phase_view(ub_storage),
-        single_p_l1=single_p_l1,
-        cached_ori_columns=cached_ori_columns,
-        alias_query=alias_query,
+        stat_pad=VL - rows if folded or direct_kv else 0, keep_q=folded or shared_pair,
+        gather32=folded, cache_ori=folded, ub_arena=_phase_view(ub_storage),
+        single_p_l1=single_p_l1, cached_ori_columns=cached_ori_columns, alias_query=alias_query,
     )
     init_sync(
-        sync,
-        pre_phy_vs=use_vec_gather and (not idx_ring_on),
-        pre_l0c2=True,
-        pre_idx_ring=idx_ring_on,
+        sync, pre_phy_vs=use_vec_gather and (not idx_ring_on), pre_idx_ring=idx_ring_on,
     )
     if tla.const_expr(not bulk_record):
         init_sync_preload(sync)
@@ -7871,8 +5983,7 @@ def sparse_flash_mla_csa_kernel(
             if not bufs.bt_in_gm:
                 bt_view = _vector_layout(cmp_pa_max_blocks, 1)
                 tla.copy(
-                    tla.make_tensor(bufs.ub_phy_bt, bt_view),
-                    tla.make_tensor(cmp_bt.ptr, bt_view),
+                    tla.make_tensor(bufs.ub_phy_bt, bt_view), tla.make_tensor(cmp_bt.ptr, bt_view),
                 )
             _signal_pipe(sync.idx_m2s0)
     if direct_kv:
@@ -7882,16 +5993,8 @@ def sparse_flash_mla_csa_kernel(
     if not local_init and not known_lengths:
         need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 0)
         clean_output(
-            sync,
-            bufs,
-            out,
-            lse,
-            need_init,
-            cu_q[num_seqs] * head_num * 512,
-            0,
-            enable_lse,
-            dtype_in,
-            head_dim=512,
+            sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, 0, enable_lse,
+            dtype_in, head_dim=512,
         )
         if need_init == 1:
             with tla.cube():
@@ -8031,13 +6134,7 @@ def sparse_flash_mla_csa_kernel(
                 first_task = first_single if warm_steps > 0 else linear_begin
             else:
                 first_task = _csa_blocked_query(
-                    0,
-                    task0,
-                    warm_steps,
-                    paired_prefix,
-                    pair_chunk,
-                    stripe_pairs,
-                    complete,
+                    0, task0, warm_steps, paired_prefix, pair_chunk, stripe_pairs, complete,
                     tail_start,
                 )
             if tla.const_expr(alias_query):
@@ -8073,24 +6170,12 @@ def sparse_flash_mla_csa_kernel(
                 next_query_hint = task + 1
         elif paired_fold:
             task = _csa_blocked_query(
-                step,
-                task0,
-                warm_steps,
-                paired_prefix,
-                pair_chunk,
-                stripe_pairs,
-                complete,
+                step, task0, warm_steps, paired_prefix, pair_chunk, stripe_pairs, complete,
                 tail_start,
             )
             if step + 1 < n_steps:
                 next_query_hint = _csa_blocked_query(
-                    step + 1,
-                    task0,
-                    warm_steps,
-                    paired_prefix,
-                    pair_chunk,
-                    stripe_pairs,
-                    complete,
+                    step + 1, task0, warm_steps, paired_prefix, pair_chunk, stripe_pairs, complete,
                     tail_start,
                 )
         if split_decode and step == 1:
@@ -8158,12 +6243,7 @@ def sparse_flash_mla_csa_kernel(
                     kv_len = cu_kv[seq + 1] - cu_kv[seq]
                     cmp_len = cu_cmp[seq + 1] - cu_cmp[seq]
                     start_idx, end_idx, vis = _original_window(
-                        rowq,
-                        q_len,
-                        kv_len,
-                        ori_mask_mode,
-                        ori_win_left,
-                        ori_win_right,
+                        rowq, q_len, kv_len, ori_mask_mode, ori_win_left, ori_win_right,
                     )
                     n_ori_tiles = (vis + KV_BLOCK - 1) // KV_BLOCK
                 sparse_count = topk[tok * 8] if paired_fold else topk[tok]
@@ -8211,23 +6291,12 @@ def sparse_flash_mla_csa_kernel(
                     with tla.vector():
                         head_base = task * m + tla.arch.sub_block_idx() * rows
                         init_output_gm(
-                            sync,
-                            bufs,
-                            out,
-                            head_base * HEAD_DIM,
-                            rows * HEAD_DIM,
-                            INIT_POP_ELE,
+                            sync, bufs, out, head_base * HEAD_DIM, rows * HEAD_DIM, INIT_POP_ELE,
                             dtype_in,
                         )
                         if enable_lse == 1:
                             init_output_gm(
-                                sync,
-                                bufs,
-                                lse,
-                                head_base,
-                                rows,
-                                INIT_POP_ELE,
-                                tla.Float32,
+                                sync, bufs, lse, head_base, rows, INIT_POP_ELE, tla.Float32,
                                 use_lse_buf=1,
                             )
         partially_shared = False
@@ -8314,50 +6383,21 @@ def sparse_flash_mla_csa_kernel(
                     if x == 0:
                         q_first = 2 * ((task - task0) // q_bn)
                         load_q(
-                            sync,
-                            bufs,
-                            q,
-                            task,
-                            m,
-                            dtype_in,
-                            slot_a=q_first % 3,
+                            sync, bufs, q, task, m, dtype_in, slot_a=q_first % 3,
                             slot_b=(q_first + 1) % 3,
                         )
                     slot0 = x % KV_SLOTS
                     if j0 >= n_ori_tiles:
                         idx0 = tok * idx_width + (j0 - n_ori_tiles) * KV_BLOCK + cmp_skip
                         gather_decode_kv_to_l1(
-                            sync,
-                            bufs,
-                            cmp_kv,
-                            idx,
-                            idx0,
-                            cmp_bt,
-                            seq,
-                            cmp_pa_max_blocks,
-                            cmp_pa_block_size,
-                            0,
-                            nl0,
-                            slot0,
-                            True,
-                            use_run_dma=batched_decode,
+                            sync, bufs, cmp_kv, idx, idx0, cmp_bt, seq, cmp_pa_max_blocks,
+                            cmp_pa_block_size, 0, nl0, slot0, True, use_run_dma=batched_decode,
                             chunk_rows=32 if bulk_record else 16,
                         )
                     else:
                         gather_decode_kv_to_l1(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            idx,
-                            0,
-                            ori_bt,
-                            seq,
-                            ori_pa_max_blocks,
-                            ori_pa_block_size,
-                            start_idx + j0 * KV_BLOCK,
-                            nl0,
-                            slot0,
-                            False,
+                            sync, bufs, ori_kv, idx, 0, ori_bt, seq, ori_pa_max_blocks,
+                            ori_pa_block_size, start_idx + j0 * KV_BLOCK, nl0, slot0, False,
                             chunk_rows=32 if bulk_record else 16,
                         )
                 elif not is_ori_tile:
@@ -8375,79 +6415,30 @@ def sparse_flash_mla_csa_kernel(
                                     gather_valid = tla.as_numeric(16)
                                     gather_count = gather_valid
                                 gather_folded_to_workspace(
-                                    sync,
-                                    bufs,
-                                    ws,
-                                    cmp_kv,
-                                    idx,
-                                    tok * idx_width + gather_offset,
-                                    gather_valid,
-                                    gather_count,
-                                    x % stage_slots if stage_ahead else slot0,
-                                    ws_base,
-                                    fold_page_shift,
-                                    alignment=2 if center_pair_tail else 8,
+                                    sync, bufs, ws, cmp_kv, idx, tok * idx_width + gather_offset,
+                                    gather_valid, gather_count,
+                                    x % stage_slots if stage_ahead else slot0, ws_base,
+                                    fold_page_shift, alignment=2 if center_pair_tail else 8,
                                     first_ready=first_gather_ready,
                                 )
                     elif kv_layout == 2 and (not use_vec_gather):
                         gather_kv_rows_pa_pairwise(
-                            sync,
-                            bufs,
-                            ws,
-                            cmp_kv,
-                            idx,
-                            tok,
-                            idx_width,
-                            base_line0,
-                            nl0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            ws_base,
-                            block_table=cmp_bt,
-                            bt_seq=seq,
-                            bt_max=cmp_pa_max_blocks,
-                            pa_block_size=cmp_pa_block_size,
-                            pa_stride=cmp_pa_stride,
-                            topk_value_mode=1,
+                            sync, bufs, ws, cmp_kv, idx, tok, idx_width, base_line0, nl0, slot0,
+                            KV_STAGE_STRIDE, ws_base, block_table=cmp_bt, bt_seq=seq,
+                            bt_max=cmp_pa_max_blocks, pa_block_size=cmp_pa_block_size,
+                            pa_stride=cmp_pa_stride, topk_value_mode=1,
                         )
                     elif is_vec_s2phyaddr == 1:
                         gather_kv_rows_ring(
-                            sync,
-                            bufs,
-                            ws,
-                            cmp_kv,
-                            idx,
-                            tok,
-                            idx_width,
-                            cmp_row0,
-                            base_line0,
-                            nl0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            islot,
-                            ws_base,
+                            sync, bufs, ws, cmp_kv, idx, tok, idx_width, cmp_row0, base_line0, nl0,
+                            slot0, KV_STAGE_STRIDE, islot, ws_base,
                         )
                     else:
                         gather_kv_rows(
-                            sync,
-                            bufs,
-                            ws,
-                            cmp_kv,
-                            idx,
-                            tok,
-                            idx_width,
-                            base_line0,
-                            nl0,
-                            cmp_row0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            ws_base,
-                            block_table=cmp_bt,
-                            bt_seq=seq,
-                            bt_max=cmp_pa_max_blocks,
-                            pa_block_size=cmp_pa_block_size,
-                            pa_stride=cmp_pa_stride,
-                            topk_value_mode=1,
+                            sync, bufs, ws, cmp_kv, idx, tok, idx_width, base_line0, nl0, cmp_row0,
+                            slot0, KV_STAGE_STRIDE, ws_base, block_table=cmp_bt, bt_seq=seq,
+                            bt_max=cmp_pa_max_blocks, pa_block_size=cmp_pa_block_size,
+                            pa_stride=cmp_pa_stride, topk_value_mode=1,
                         )
                 if stage_ahead:
                     staged_tile = j0 + 1
@@ -8466,17 +6457,9 @@ def sparse_flash_mla_csa_kernel(
                                 staged_valid = tla.as_numeric(KV_BLOCK)
                             staged_rows = KV_BLOCK if x + 1 < KV_SLOTS else staged_valid
                             gather_folded_to_workspace(
-                                sync,
-                                bufs,
-                                ws,
-                                cmp_kv,
-                                idx,
-                                tok * idx_width + staged_cmp_tile * KV_BLOCK,
-                                staged_valid,
-                                staged_rows,
-                                (x + 1) % stage_slots,
-                                ws_base,
-                                fold_page_shift,
+                                sync, bufs, ws, cmp_kv, idx,
+                                tok * idx_width + staged_cmp_tile * KV_BLOCK, staged_valid,
+                                staged_rows, (x + 1) % stage_slots, ws_base, fold_page_shift,
                                 alignment=2 if center_pair_tail else 8,
                                 first_ready=first_gather_ready,
                             )
@@ -8488,13 +6471,7 @@ def sparse_flash_mla_csa_kernel(
                         qn1 = (r1_task - task0) // q_bn
                         qa1, qb1 = _query_half_slots(qn1)
                         load_q(
-                            sync,
-                            bufs,
-                            q,
-                            r1_task,
-                            m,
-                            dtype_in,
-                            slot_a=0 if folded else qa1,
+                            sync, bufs, q, r1_task, m, dtype_in, slot_a=0 if folded else qa1,
                             slot_b=1 if folded else qb1,
                         )
                     if g_split == 2:
@@ -8516,16 +6493,8 @@ def sparse_flash_mla_csa_kernel(
                             gm = ws.ptr + ws_base + stage_slot * KV_STAGE_STRIDE
                             if first_gather_ready is not None and r1_nvalid > 64:
                                 _csa_load_staged_rows(
-                                    sync,
-                                    bufs,
-                                    gm,
-                                    r1_nload,
-                                    slot_k1,
-                                    phase0,
-                                    phase1,
-                                    phase0_free,
-                                    first_gather_ready,
-                                    2 if center_pair_tail else 8,
+                                    sync, bufs, gm, r1_nload, slot_k1, phase0, phase1, phase0_free,
+                                    first_gather_ready, 2 if center_pair_tail else 8,
                                 )
                             else:
                                 wait_kv_stage(sync)
@@ -8535,16 +6504,8 @@ def sparse_flash_mla_csa_kernel(
                                     split_g_mte2_pair(sync)
                                 if folded and r1_nvalid > 64:
                                     _csa_load_k_head_halves(
-                                        sync,
-                                        bufs,
-                                        gm,
-                                        r1_nload,
-                                        slot_k1,
-                                        dtype_in,
-                                        phase0,
-                                        phase1,
-                                        phase0_free,
-                                        256 if overlap_folded_pv else 384,
+                                        sync, bufs, gm, r1_nload, slot_k1, dtype_in, phase0, phase1,
+                                        phase0_free, 256 if overlap_folded_pv else 384,
                                         split_columns=center_pair_tail,
                                         split_prefix=trailing_tail_queries,
                                     )
@@ -8552,76 +6513,32 @@ def sparse_flash_mla_csa_kernel(
                                     load_k_ptr(sync, bufs, gm, r1_nload, slot_k1, dtype_in)
                     elif folded and r1_iscmp == -1:
                         _csa_load_cyclic_ori(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            ori_bt,
-                            r1_start,
-                            cached_ori_end,
-                            slot_k1,
-                            dtype_in,
-                            ori_pa_block_size,
-                            ori_pa_stride,
-                            ori_free,
-                            cached_ori_columns,
+                            sync, bufs, ori_kv, ori_bt, r1_start, cached_ori_end, slot_k1, dtype_in,
+                            ori_pa_block_size, ori_pa_stride, ori_free, cached_ori_columns,
                             query_panels=(q, r1_task, m, xg1 == 0) if alias_query else None,
                             reserved_slot=share_partial_rows and r1_link == 4,
                         )
                         cached_ori_end = r1_start + KV_BLOCK
                     elif alias_query and r1_iscmp == -2:
                         _csa_load_original_with_borrowed_query(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            ori_bt,
-                            r1_start,
-                            slot_k1,
-                            ori_pa_block_size,
-                            ori_pa_stride,
-                            q,
-                            r1_task,
-                            m,
-                            r2_slot,
+                            sync, bufs, ori_kv, ori_bt, r1_start, slot_k1, ori_pa_block_size,
+                            ori_pa_stride, q, r1_task, m, r2_slot,
                         )
                     elif folded:
                         _csa_load_full_ori(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            ori_bt,
-                            r1_start,
-                            slot_k1,
-                            dtype_in,
-                            ori_pa_block_size,
-                            ori_pa_stride,
+                            sync, bufs, ori_kv, ori_bt, r1_start, slot_k1, dtype_in,
+                            ori_pa_block_size, ori_pa_stride,
                         )
                     elif ori_pa_block_size > 0:
                         load_k_pa(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            ori_bt,
-                            r1_seq,
-                            r1_start + r1_j * KV_BLOCK,
-                            r1_nload,
-                            slot_k1,
-                            dtype_in,
-                            ori_pa_block_size,
-                            ori_pa_stride,
-                            ori_pa_max_blocks,
-                            ori_pa_pages,
+                            sync, bufs, ori_kv, ori_bt, r1_seq, r1_start + r1_j * KV_BLOCK,
+                            r1_nload, slot_k1, dtype_in, ori_pa_block_size, ori_pa_stride,
+                            ori_pa_max_blocks, ori_pa_pages,
                             fill_tail=(xg1 < KV_SLOTS).to(tla.Int32) if folded else tla.as_numeric(0),
                         )
                     else:
                         load_k(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            r1_kvrow0,
-                            r1_j,
-                            r1_nload,
-                            slot_k1,
-                            dtype_in,
+                            sync, bufs, ori_kv, r1_kvrow0, r1_j, r1_nload, slot_k1, dtype_in,
                         )
                 elif g_split == 2:
                     if s2_budget > 0:
@@ -8641,85 +6558,33 @@ def sparse_flash_mla_csa_kernel(
                         goff2 = (r2_task - r2_task // g_split * g_split) * m
                         if split_decode and has_sinks == 1 and (r2_task >= q_bn) and (task0 % 2 == 1):
                             vec_init_from_sinks(
-                                sync,
-                                bufs,
-                                sinks,
-                                r2_task,
-                                m,
-                                rows,
-                                dtype_in,
-                                goff2,
-                                0,
-                                slot_sum=slot_s2,
-                                slot_max=slot_s2,
-                                clear_o=0,
+                                sync, bufs, sinks, r2_task, m, rows, dtype_in, goff2, 0,
+                                slot_sum=slot_s2, slot_max=slot_s2, clear_o=0,
                             )
                         else:
                             vec_init_from_sinks(
-                                sync,
-                                bufs,
-                                sinks,
-                                r2_task,
-                                m,
-                                rows,
-                                dtype_in,
-                                goff2,
-                                has_sinks,
-                                slot_sum=slot_s2,
-                                slot_max=slot_s2,
-                                clear_o=0,
+                                sync, bufs, sinks, r2_task, m, rows, dtype_in, goff2, has_sinks,
+                                slot_sum=slot_s2, slot_max=slot_s2, clear_o=0,
                             )
                     if folded:
                         process_vec1_csa(
-                            sync,
-                            bufs,
-                            softmax_scale,
-                            r2_nvalid,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_s2,
-                            slot_s2,
-                            slot_sum_rd,
-                            cmp_phy,
+                            sync, bufs, softmax_scale, r2_nvalid, m, rows, dtype_in, slot_s2,
+                            slot_s2, slot_sum_rd, cmp_phy,
                             r2_task * idx_width + (r2_start if r2_start >= 0 else tla.as_numeric(0)),
-                            r2_iscmp == 1 and r2_start >= 0,
-                            cached_initial=True,
-                            first_tile=r2_j == 0,
-                            compact_probabilities=compact_probabilities,
+                            r2_iscmp == 1 and r2_start >= 0, cached_initial=True,
+                            first_tile=r2_j == 0, compact_probabilities=compact_probabilities,
                             single_p_l1=single_p_l1,
                         )
                     elif direct_kv:
                         process_vec1_csa(
-                            sync,
-                            bufs,
-                            softmax_scale,
-                            r2_nvalid,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_s2,
-                            slot_s2,
-                            slot_sum_rd,
-                            cmp_phy,
-                            0,
-                            False,
-                            use_weights=False,
+                            sync, bufs, softmax_scale, r2_nvalid, m, rows, dtype_in, slot_s2,
+                            slot_s2, slot_sum_rd, cmp_phy, 0, False, use_weights=False,
                             one_ub_score=bulk_record,
                         )
                     else:
                         process_vec1(
-                            sync,
-                            bufs,
-                            softmax_scale,
-                            r2_nvalid,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_s=slot_s2,
-                            slot_p=slot_s2,
-                            preload=1,
-                            slot_sum_rd=slot_sum_rd,
+                            sync, bufs, softmax_scale, r2_nvalid, m, rows, dtype_in, slot_s=slot_s2,
+                            slot_p=slot_s2, preload=1, slot_sum_rd=slot_sum_rd,
                             slot_max_rd=slot_sum_rd,
                         )
                     phased = (
@@ -8740,11 +6605,7 @@ def sparse_flash_mla_csa_kernel(
                     prefetched_k = overlap_folded_pv and not prefetch_folded_v
                     pv0 = (
                         (
-                            x >= qk_lag + 1,
-                            r3_slot,
-                            r3_nvalid,
-                            r3_iscmp,
-                            ori_free,
+                            x >= qk_lag + 1, r3_slot, r3_nvalid, r3_iscmp, ori_free,
                             single_probability_bank,
                         )
                         if prefetch_folded_v
@@ -8753,62 +6614,30 @@ def sparse_flash_mla_csa_kernel(
                     if r2_nvalid <= 112:
                         width_2 = (r2_nvalid + 15) // 16 * 16
                         iterate_bmm1(
-                            sync,
-                            bufs,
-                            slot_k2,
-                            m,
-                            r2_j + 1 == r2_nt,
-                            r2_j == 0,
-                            dtype_in,
-                            slot_s=slot_s2,
-                            q_slot_a=0 if folded else qa2,
-                            q_slot_b=1 if folded else qb2,
-                            n_blk=width_2,
-                            direct_kv=direct_kv,
-                            phase0_free=phase0_free,
-                            phase0=phase0,
-                            phase1=phase1,
-                            phased=phased,
+                            sync, bufs, slot_k2, m, r2_j + 1 == r2_nt, r2_j == 0, dtype_in,
+                            slot_s=slot_s2, q_slot_a=0 if folded else qa2,
+                            q_slot_b=1 if folded else qb2, n_blk=width_2, direct_kv=direct_kv,
+                            phase0_free=phase0_free, phase0=phase0, phase1=phase1, phased=phased,
                             keep_q=folded or shared_pair,
                             reuse_k=folded and (r2_link == 2 or (share_partial_rows and r2_link == 3)),
-                            q_prefix_free=q_prefix_free,
-                            cached_ori=folded and r2_iscmp == -1,
-                            unit_sync=overlap_folded_pv,
-                            pv0=pv0,
-                            keep_q_suffix=keep_folded_q_suffix,
-                            prefetched_k=prefetched_k,
-                            one_ub_score=bulk_record,
-                            cached_ori_columns=cached_ori_columns,
-                            alias_query_slot=alias_query_slot,
-                            split_rows=False,
+                            q_prefix_free=q_prefix_free, cached_ori=folded and r2_iscmp == -1,
+                            unit_sync=overlap_folded_pv, pv0=pv0,
+                            keep_q_suffix=keep_folded_q_suffix, prefetched_k=prefetched_k,
+                            one_ub_score=bulk_record, cached_ori_columns=cached_ori_columns,
+                            alias_query_slot=alias_query_slot, split_rows=False,
                         )
                     else:
                         iterate_bmm1(
-                            sync,
-                            bufs,
-                            slot_k2,
-                            m,
-                            r2_j + 1 == r2_nt,
-                            r2_j == 0,
-                            dtype_in,
-                            slot_s=slot_s2,
-                            q_slot_a=0 if folded else qa2,
-                            q_slot_b=1 if folded else qb2,
-                            direct_kv=direct_kv,
-                            phase0_free=phase0_free,
-                            phase0=phase0,
-                            phase1=phase1,
-                            phased=phased,
+                            sync, bufs, slot_k2, m, r2_j + 1 == r2_nt, r2_j == 0, dtype_in,
+                            slot_s=slot_s2, q_slot_a=0 if folded else qa2,
+                            q_slot_b=1 if folded else qb2, direct_kv=direct_kv,
+                            phase0_free=phase0_free, phase0=phase0, phase1=phase1, phased=phased,
                             keep_q=folded or shared_pair,
                             reuse_k=folded and (r2_link == 2 or (share_partial_rows and r2_link == 3)),
-                            q_prefix_free=q_prefix_free,
-                            cached_ori=folded and r2_iscmp == -1,
-                            unit_sync=overlap_folded_pv,
-                            pv0=pv0,
-                            keep_q_suffix=keep_folded_q_suffix,
-                            prefetched_k=prefetched_k,
-                            one_ub_score=bulk_record,
-                            cached_ori_columns=cached_ori_columns,
+                            q_prefix_free=q_prefix_free, cached_ori=folded and r2_iscmp == -1,
+                            unit_sync=overlap_folded_pv, pv0=pv0,
+                            keep_q_suffix=keep_folded_q_suffix, prefetched_k=prefetched_k,
+                            one_ub_score=bulk_record, cached_ori_columns=cached_ori_columns,
                             alias_query_slot=alias_query_slot,
                             split_rows=share_partial_rows and r2_link == 3,
                         )
@@ -8847,14 +6676,7 @@ def sparse_flash_mla_csa_kernel(
                                 _csa_prefetch_q_half(sync, bufs, q, next_task, 1, True)
                             else:
                                 load_q(
-                                    sync,
-                                    bufs,
-                                    q,
-                                    next_task,
-                                    m,
-                                    dtype_in,
-                                    slot_a=qap,
-                                    slot_b=qbp,
+                                    sync, bufs, q, next_task, m, dtype_in, slot_a=qap, slot_b=qbp,
                                 )
             if x >= qk_lag + 1:
                 xg3 = x - (qk_lag + 1)
@@ -8875,35 +6697,13 @@ def sparse_flash_mla_csa_kernel(
 
                     def issue_pv(width, compact, cached, columns=D_CHUNK, split_rows=False):
                         _csa_issue_folded_pv_tile(
-                            sync,
-                            bufs,
-                            out,
-                            lse,
-                            r3_task,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_k3,
-                            slot_p3,
-                            width,
-                            compact,
-                            cached,
-                            ori_free,
-                            first_pv,
-                            finish_pv,
-                            enable_lse == 1,
-                            o_free_right,
-                            o_ready_right,
-                            single_p_free,
-                            columns=columns,
-                            first_v_loaded=first_v_loaded,
-                            wait_single_p=wait_single_p,
-                            signal_single_p=signal_single_p,
-                            early_lse=early_lse,
-                            terminal_output_event=single_probability_bank,
-                            single_p_l1=single_p_l1,
-                            cached_ori_columns=cached_ori_columns,
-                            split_rows=split_rows,
+                            sync, bufs, out, lse, r3_task, m, rows, dtype_in, slot_k3, slot_p3,
+                            width, compact, cached, ori_free, first_pv, finish_pv, enable_lse == 1,
+                            o_free_right, o_ready_right, single_p_free, columns=columns,
+                            first_v_loaded=first_v_loaded, wait_single_p=wait_single_p,
+                            signal_single_p=signal_single_p, early_lse=early_lse,
+                            terminal_output_event=single_probability_bank, single_p_l1=single_p_l1,
+                            cached_ori_columns=cached_ori_columns, split_rows=split_rows,
                         )
 
                     if single_probability_bank and r3_iscmp == 1 and r3_nvalid <= 64:
@@ -8911,9 +6711,7 @@ def sparse_flash_mla_csa_kernel(
                         issue_pv(width, True, False, HEAD_DIM // 2)
                     elif r3_nvalid > 112:
                         issue_pv(
-                            KV_BLOCK,
-                            False,
-                            r3_iscmp == -1,
+                            KV_BLOCK, False, r3_iscmp == -1,
                             split_rows=share_partial_rows and r3_link == 3,
                         )
                     elif r3_nvalid <= 16:
@@ -8927,62 +6725,28 @@ def sparse_flash_mla_csa_kernel(
                     for ordinary_pv_segment in (0, 1, 2, 3):
                         if folded and r3_nvalid <= 16:
                             iterate_bmm2_seg(
-                                sync,
-                                bufs,
-                                ordinary_pv_segment,
-                                slot_k3,
-                                m,
-                                dtype_in,
-                                slot_p=slot_p3,
-                                n_k=16,
-                                compact=True,
-                                preload_v=True,
-                                cached_ori=r3_iscmp == -1,
-                                ori_free=ori_free,
+                                sync, bufs, ordinary_pv_segment, slot_k3, m, dtype_in,
+                                slot_p=slot_p3, n_k=16, compact=True, preload_v=True,
+                                cached_ori=r3_iscmp == -1, ori_free=ori_free,
                             )
                         elif folded and r3_nvalid <= 32:
                             iterate_bmm2_seg(
-                                sync,
-                                bufs,
-                                ordinary_pv_segment,
-                                slot_k3,
-                                m,
-                                dtype_in,
-                                slot_p=slot_p3,
-                                n_k=32,
-                                compact=True,
-                                preload_v=True,
-                                cached_ori=r3_iscmp == -1,
-                                ori_free=ori_free,
+                                sync, bufs, ordinary_pv_segment, slot_k3, m, dtype_in,
+                                slot_p=slot_p3, n_k=32, compact=True, preload_v=True,
+                                cached_ori=r3_iscmp == -1, ori_free=ori_free,
                             )
                         elif (folded or direct_kv) and r3_nvalid <= 112:
                             width_3 = (r3_nvalid + 15) // 16 * 16
                             iterate_bmm2_seg(
-                                sync,
-                                bufs,
-                                ordinary_pv_segment,
-                                slot_k3,
-                                m,
-                                dtype_in,
-                                slot_p=slot_p3,
-                                n_k=width_3,
-                                compact=True,
-                                preload_v=folded,
-                                cached_ori=folded and r3_iscmp == -1,
-                                ori_free=ori_free,
+                                sync, bufs, ordinary_pv_segment, slot_k3, m, dtype_in,
+                                slot_p=slot_p3, n_k=width_3, compact=True, preload_v=folded,
+                                cached_ori=folded and r3_iscmp == -1, ori_free=ori_free,
                             )
                         else:
                             iterate_bmm2_seg(
-                                sync,
-                                bufs,
-                                ordinary_pv_segment,
-                                slot_k3,
-                                m,
-                                dtype_in,
-                                slot_p=slot_p3,
-                                preload_v=folded,
-                                cached_ori=folded and r3_iscmp == -1,
-                                ori_free=ori_free,
+                                sync, bufs, ordinary_pv_segment, slot_k3, m, dtype_in,
+                                slot_p=slot_p3, preload_v=folded,
+                                cached_ori=folded and r3_iscmp == -1, ori_free=ori_free,
                             )
                 if direct_kv:
                     with tla.cube():
@@ -8993,33 +6757,15 @@ def sparse_flash_mla_csa_kernel(
                     if not overlap_folded_pv:
                         iterate_bmm2_fixpipe(sync, bufs, m, start_output=first_pv)
                         _csa_pv_update(
-                            sync,
-                            bufs,
-                            out,
-                            lse,
-                            r3_task,
-                            m,
-                            rows,
-                            slot_p3,
-                            dtype_in,
-                            first_pv,
-                            finish_pv,
-                            folded,
-                            enable_lse == 1,
+                            sync, bufs, out, lse, r3_task, m, rows, slot_p3, dtype_in, first_pv,
+                            finish_pv, folded, enable_lse == 1,
                         )
                 else:
                     iterate_bmm2_fixpipe(sync, bufs, m)
                     fresh_v3 = r3_j == 0
                     for seg in (0, 1, 2, 3):
                         process_vec2_seg(
-                            sync,
-                            bufs,
-                            seg,
-                            m,
-                            rows,
-                            dtype_in,
-                            fresh_v3,
-                            slot_dm=slot_p3,
+                            sync, bufs, seg, m, rows, dtype_in, fresh_v3, slot_dm=slot_p3,
                         )
                     release_k(sync, slot_k3)
                 if r3_j + 1 == r3_nt:
@@ -9028,14 +6774,7 @@ def sparse_flash_mla_csa_kernel(
                     else:
                         if not (folded or direct_kv):
                             bmm2_data_copy_out(
-                                sync,
-                                bufs,
-                                out,
-                                r3_task,
-                                m,
-                                rows,
-                                dtype_in,
-                                slot_sum=slot_p3,
+                                sync, bufs, out, r3_task, m, rows, dtype_in, slot_sum=slot_p3,
                             )
                         if enable_lse == 1 and (not (folded or direct_kv)):
                             lse_copy_out(
@@ -9056,35 +6795,17 @@ def sparse_flash_mla_csa_kernel(
                     )
                     if r1_nvalid > 112:
                         _csa_prefetch_score_k(
-                            sync,
-                            bufs,
-                            r1_slot,
-                            KV_BLOCK,
-                            dtype_in,
-                            phase0,
-                            phase1,
-                            phase0_free,
-                            early_phase,
-                            r1_link == 2 or (share_partial_rows and r1_link == 3),
-                            r1_iscmp == -1,
-                            split_rows=share_partial_rows and r1_link == 3,
+                            sync, bufs, r1_slot, KV_BLOCK, dtype_in, phase0, phase1, phase0_free,
+                            early_phase, r1_link == 2 or (share_partial_rows and r1_link == 3),
+                            r1_iscmp == -1, split_rows=share_partial_rows and r1_link == 3,
                             private_ready=private_ready,
                         )
                     else:
                         early_width = (r1_nvalid + 15) // 16 * 16
                         _csa_prefetch_score_k(
-                            sync,
-                            bufs,
-                            r1_slot,
-                            early_width,
-                            dtype_in,
-                            phase0,
-                            phase1,
-                            phase0_free,
-                            early_phase,
-                            r1_link == 2 or (share_partial_rows and r1_link == 3),
-                            r1_iscmp == -1,
-                            split_rows=False,
+                            sync, bufs, r1_slot, early_width, dtype_in, phase0, phase1, phase0_free,
+                            early_phase, r1_link == 2 or (share_partial_rows and r1_link == 3),
+                            r1_iscmp == -1, split_rows=False,
                         )
             rt = r2_task
             r3_task = rt
@@ -9131,31 +6852,14 @@ def sparse_flash_mla_csa_kernel(
         pair = task0 // 2
         if task0 < split_cores and task0 % 2 == 1:
             _publish_decode_partition(
-                sync,
-                bufs,
-                ws,
-                cmp_phy,
-                pair,
-                rows,
-                local_slot,
-                second_partition_nonempty == 1,
+                sync, bufs, ws, cmp_phy, pair, rows, local_slot, second_partition_nonempty == 1,
             )
         with tla.vector():
             tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE2)
         if task0 < split_cores and task0 % 2 == 0:
             _merge_decode_partition(
-                sync,
-                bufs,
-                ws,
-                cmp_phy,
-                out,
-                lse,
-                pair,
-                q_bn + pair,
-                rows,
-                local_slot,
-                enable_lse == 1,
-                dtype_in,
+                sync, bufs, ws, cmp_phy, out, lse, pair, q_bn + pair, rows, local_slot,
+                enable_lse == 1, dtype_in,
             )
     if g_split == 2:
         for _k in tla.range(s2_budget):
@@ -9171,47 +6875,27 @@ HCA_PRELOAD_NUM = 2
 
 @tla.kernel(core_ratio=tla.arch.C1V2)
 def sparse_flash_mla_hca_kernel(
-    q: tla.Tensor,
-    ori_kv: tla.Tensor,
-    cmp_kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    cmp_bt: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    resid: tla.Tensor,
-    sinks: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    tiling: tla.Tensor,
-    softmax_scale: tla.Float32,
-    head_num: tla.Constexpr[int],
-    head_dim: tla.Constexpr[int],
-    num_seqs: tla.Constexpr[int],
-    cmp_ratio: tla.Constexpr[int],
-    cmp_mask_mode: tla.Constexpr[int],
-    ori_mask_mode: tla.Constexpr[int],
-    ori_win_left: tla.Constexpr[int],
-    ori_win_right: tla.Constexpr[int],
-    ori_pa_block_size: tla.Constexpr[int],
-    ori_pa_stride: tla.Constexpr[int],
-    ori_pa_max_blocks: tla.Constexpr[int],
-    ori_pa_pages: tla.Constexpr[int],
-    cmp_pa_block_size: tla.Constexpr[int],
-    cmp_pa_stride: tla.Constexpr[int],
-    cmp_pa_max_blocks: tla.Constexpr[int],
-    cmp_pa_pages: tla.Constexpr[int],
-    g_split: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[int],
-    cmp_blk: tla.Constexpr[int],
+    q: tla.Tensor, ori_kv: tla.Tensor, cmp_kv: tla.Tensor, ori_bt: tla.Tensor, cmp_bt: tla.Tensor,
+    cu_q: tla.Tensor, cu_kv: tla.Tensor, cu_cmp: tla.Tensor, resid: tla.Tensor, sinks: tla.Tensor,
+    out: tla.Tensor, lse: tla.Tensor, tiling: tla.Tensor, softmax_scale: tla.Float32,
+    head_num: tla.Constexpr[int], head_dim: tla.Constexpr[int], num_seqs: tla.Constexpr[int],
+    cmp_ratio: tla.Constexpr[int], cmp_mask_mode: tla.Constexpr[int],
+    ori_mask_mode: tla.Constexpr[int], ori_win_left: tla.Constexpr[int],
+    ori_win_right: tla.Constexpr[int], ori_pa_block_size: tla.Constexpr[int],
+    ori_pa_stride: tla.Constexpr[int], ori_pa_max_blocks: tla.Constexpr[int],
+    ori_pa_pages: tla.Constexpr[int], cmp_pa_block_size: tla.Constexpr[int],
+    cmp_pa_stride: tla.Constexpr[int], cmp_pa_max_blocks: tla.Constexpr[int],
+    cmp_pa_pages: tla.Constexpr[int], g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int],
+    enable_lse: tla.Constexpr[int], cmp_blk: tla.Constexpr[int],
     preprocessing: _KvPreparation | None = None,
 ) -> None:
     c1 = 1
     c2 = 2
     dtype_in = q.ptr.dtype
     odd_g = g_split == 2 and head_num % g_split != 0
-    half_g = (head_num + 1) // 2 if g_split == 2 else head_num
+    # g_split 既可取 2（>64 头）也可取 4（单 token decode 且头数为 4 的倍数），
+    # 每组的头数必须按 g_split 均分，否则后几组会越界读取 Q。
+    half_g = (head_num + 1) // 2 if g_split == 2 else head_num // g_split
     m = half_g + half_g % 2 if odd_g else head_num // g_split
     rows = m - m // 2
     row_cap = m if odd_g else None
@@ -9223,26 +6907,14 @@ def sparse_flash_mla_hca_kernel(
         ub_storage = tla.allocate(_ATTENTION_UB_BYTES, tla.UInt8, tla.AddressSpace.ub, 256)
         _wait_for_preprocessed_kv()
     bufs = alloc_buffers(
-        dtype_in,
-        row_cap,
-        sink_cap if sink_cap > 0 else None,
-        preload=True,
-        ub_arena=_phase_view(ub_storage),
+        dtype_in, row_cap, sink_cap if sink_cap > 0 else None, ub_arena=_phase_view(ub_storage),
         keep_q=True,
     )
-    init_sync(sync, pre_l0c2=True)
+    init_sync(sync)
     init_sync_preload(sync)
     need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 0)
     clean_output(
-        sync,
-        bufs,
-        out,
-        lse,
-        need_init,
-        cu_q[num_seqs] * head_num * 512,
-        0,
-        enable_lse,
-        dtype_in,
+        sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, 0, enable_lse, dtype_in,
         head_dim=512,
     )
     if need_init == 1:
@@ -9324,14 +6996,7 @@ def sparse_flash_mla_hca_kernel(
             nx_done = 1
         if g_k == 0:
             load_q(
-                sync,
-                bufs,
-                q,
-                task,
-                m,
-                dtype_in,
-                row_base=q_row_base,
-                slot_a=q_slot_a,
+                sync, bufs, q, task, m, dtype_in, row_base=q_row_base, slot_a=q_slot_a,
                 slot_b=q_slot_b,
             )
         drain = 0
@@ -9347,18 +7012,8 @@ def sparse_flash_mla_hca_kernel(
                     n_load0 = _clamp_row_count(n_load0, KV_BLOCK)
                     if ori_pa_block_size > 0:
                         load_k_pa(
-                            sync,
-                            bufs,
-                            ori_kv,
-                            ori_bt,
-                            seq,
-                            ori_start + i * KV_BLOCK,
-                            n_load0,
-                            slot_k0,
-                            dtype_in,
-                            ori_pa_block_size,
-                            ori_pa_stride,
-                            ori_pa_max_blocks,
+                            sync, bufs, ori_kv, ori_bt, seq, ori_start + i * KV_BLOCK, n_load0,
+                            slot_k0, dtype_in, ori_pa_block_size, ori_pa_stride, ori_pa_max_blocks,
                             ori_pa_pages,
                         )
                     else:
@@ -9368,31 +7023,14 @@ def sparse_flash_mla_hca_kernel(
                     n_load0 = _clamp_row_count(n_load0, cmp_blk)
                     if cmp_pa_block_size > 0:
                         load_k_pa(
-                            sync,
-                            bufs,
-                            cmp_kv,
-                            cmp_bt,
-                            seq,
-                            (i - n_ori_tiles) * cmp_blk,
-                            n_load0,
-                            slot_k0,
-                            dtype_in,
-                            cmp_pa_block_size,
-                            cmp_pa_stride,
-                            cmp_pa_max_blocks,
+                            sync, bufs, cmp_kv, cmp_bt, seq, (i - n_ori_tiles) * cmp_blk, n_load0,
+                            slot_k0, dtype_in, cmp_pa_block_size, cmp_pa_stride, cmp_pa_max_blocks,
                             cmp_pa_pages,
                         )
                     else:
                         load_k(
-                            sync,
-                            bufs,
-                            cmp_kv,
-                            cmp_row0,
-                            i - n_ori_tiles,
-                            n_load0,
-                            slot_k0,
-                            dtype_in,
-                            blk=cmp_blk,
+                            sync, bufs, cmp_kv, cmp_row0, i - n_ori_tiles, n_load0, slot_k0,
+                            dtype_in, blk=cmp_blk,
                         )
             if x >= c1:
                 if i != n_tiles + c1:
@@ -9437,64 +7075,24 @@ def sparse_flash_mla_hca_kernel(
                             slot_sum_rd = slot_sum_rd - 2
                     if j1 == 0:
                         vec_init_from_sinks(
-                            sync,
-                            bufs,
-                            sinks,
-                            task1,
-                            m,
-                            rows,
-                            dtype_in,
-                            goff1,
-                            has_sinks,
-                            sink_cap,
-                            slot_sum=slot_s1,
-                            slot_max=slot_s1,
-                            clear_o=0,
+                            sync, bufs, sinks, task1, m, rows, dtype_in, goff1, has_sinks, sink_cap,
+                            slot_sum=slot_s1, slot_max=slot_s1, clear_o=0,
                         )
                     process_vec1(
-                        sync,
-                        bufs,
-                        softmax_scale,
-                        n_valid1,
-                        m,
-                        rows,
-                        dtype_in,
-                        slot_s=slot_s1,
-                        slot_p=slot_s1,
-                        preload=1,
-                        slot_sum_rd=slot_sum_rd,
-                        slot_max_rd=slot_sum_rd,
+                        sync, bufs, softmax_scale, n_valid1, m, rows, dtype_in, slot_s=slot_s1,
+                        slot_p=slot_s1, preload=1, slot_sum_rd=slot_sum_rd, slot_max_rd=slot_sum_rd,
                     )
                     is_first1 = j1 == 0
                     is_last1 = j1 + c1 == nt1
                     if j1 < no1:
                         iterate_bmm1(
-                            sync,
-                            bufs,
-                            slot_k1,
-                            m,
-                            is_last1,
-                            is_first1,
-                            dtype_in,
-                            slot_s=slot_s1,
-                            q_slot_a=q_slot_a1,
-                            q_slot_b=q_slot_b1,
-                            keep_q=True,
+                            sync, bufs, slot_k1, m, is_last1, is_first1, dtype_in, slot_s=slot_s1,
+                            q_slot_a=q_slot_a1, q_slot_b=q_slot_b1, keep_q=True,
                         )
                     else:
                         iterate_bmm1(
-                            sync,
-                            bufs,
-                            slot_k1,
-                            m,
-                            is_last1,
-                            is_first1,
-                            dtype_in,
-                            slot_s=slot_s1,
-                            q_slot_a=q_slot_a1,
-                            q_slot_b=q_slot_b1,
-                            n_blk=cmp_blk,
-                            keep_q=True,
+                            sync, bufs, slot_k1, m, is_last1, is_first1, dtype_in, slot_s=slot_s1,
+                            q_slot_a=q_slot_a1, q_slot_b=q_slot_b1, n_blk=cmp_blk, keep_q=True,
                         )
                     if is_last1:
                         if pft_ok == 1:
@@ -9503,14 +7101,8 @@ def sparse_flash_mla_hca_kernel(
                             pft_tok = pft_task // g_split
                             pft_half = pft_task - pft_tok * g_split
                             load_q(
-                                sync,
-                                bufs,
-                                q,
-                                pft_task,
-                                m,
-                                dtype_in,
-                                row_base=pft_tok * head_num + pft_half * half_g,
-                                slot_a=pft_sa,
+                                sync, bufs, q, pft_task, m, dtype_in,
+                                row_base=pft_tok * head_num + pft_half * half_g, slot_a=pft_sa,
                                 slot_b=pft_sb,
                             )
             if x >= c2:
@@ -9563,28 +7155,12 @@ def sparse_flash_mla_hca_kernel(
                 release_k(sync, slot_k2)
                 if j2 + c1 == nt2:
                     bmm2_data_copy_out(
-                        sync,
-                        bufs,
-                        out,
-                        task2,
-                        m,
-                        rows,
-                        dtype_in,
-                        row_base=rb2,
-                        valid_rows=vm2,
-                        odd_mode=odd_mode,
-                        slot_sum=slot_p2,
+                        sync, bufs, out, task2, m, rows, dtype_in, row_base=rb2, valid_rows=vm2,
+                        odd_mode=odd_mode, slot_sum=slot_p2,
                     )
                     if enable_lse == 1:
                         lse_copy_out(
-                            sync,
-                            bufs,
-                            lse,
-                            task2,
-                            m,
-                            rows,
-                            slot=slot_p2,
-                            row_base=rb2,
+                            sync, bufs, lse, task2, m, rows, slot=slot_p2, row_base=rb2,
                             valid_rows=vm2 if odd_mode == 1 else None,
                         )
         pp_task = p_task
@@ -9608,11 +7184,7 @@ SWA_PRELOAD_NUM = 2
 
 @tla.jit
 def _original_window(
-    rowq,
-    q_len,
-    kv_len,
-    mask_mode: tla.Constexpr[int],
-    left: tla.Constexpr[int],
+    rowq, q_len, kv_len, mask_mode: tla.Constexpr[int], left: tla.Constexpr[int],
     right: tla.Constexpr[int],
 ):
     """Return the clipped original-KV interval and its visible row count."""
@@ -9645,13 +7217,8 @@ def _original_window(
 
 @tla.jit
 def _task_vis(
-    cu_q,
-    cu_kv,
-    ct,
-    g_split: tla.Constexpr[int],
-    num_seqs: tla.Constexpr[int],
-    ori_mask_mode: tla.Constexpr[int],
-    ori_win_left: tla.Constexpr[int],
+    cu_q, cu_kv, ct, g_split: tla.Constexpr[int], num_seqs: tla.Constexpr[int],
+    ori_mask_mode: tla.Constexpr[int], ori_win_left: tla.Constexpr[int],
     ori_win_right: tla.Constexpr[int],
 ):
     tok = ct // g_split
@@ -9761,9 +7328,7 @@ def _swa_normalize(
     sinks: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     probs: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
     maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    count: tla.Int32,
-    scale: tla.Float32,
+    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
 ) -> None: ...
 
 
@@ -9778,9 +7343,7 @@ def _swa_normalize_half(
     sinks: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     probs: tla.Pointer[tla.Float16, tla.AddressSpace.ub],
     maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    count: tla.Int32,
-    scale: tla.Float32,
+    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
 ) -> None: ...
 
 
@@ -9808,13 +7371,8 @@ def _swa_process_normalized(sync, bufs, scale, valid, m, rows, dt, slot):
         sync.m_p.lock(pipe=tla.pipes.VECTOR)
         normalize = _swa_normalize_half if dt == tla.Float16 else _swa_normalize
         normalize(
-            _ub_s(bufs, rows, slot).ptr,
-            bufs.ub_sink,
-            prob.ptr,
-            _max(bufs, rows, slot).ptr,
-            _sum(bufs, rows, slot).ptr,
-            valid,
-            scale,
+            _ub_s(bufs, rows, slot).ptr, bufs.ub_sink, prob.ptr, _max(bufs, rows, slot).ptr,
+            _sum(bufs, rows, slot).ptr, valid, scale,
         )
         _set_both_aiv(sync.s_free, tla.pipes.VECTOR)
         sync.m_p.unlock(pipe=tla.pipes.VECTOR)
@@ -9850,8 +7408,7 @@ def _swa_store_normalized_lse(sync, bufs, lse, task, m, rows, slot):
 def _swa_store_normalized_output(sync, bufs, out, task, m, cache_phases):
     with tla.cube():
         src = tla.make_tensor(
-            bufs.l0c_o,
-            tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
+            bufs.l0c_o, tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
         )
         dst = tla.make_tensor(
             out.ptr + task * m * HEAD_DIM,
@@ -9867,30 +7424,11 @@ def _swa_store_normalized_output(sync, bufs, out, task, m, cache_phases):
 
 @tla.jit
 def _swa_load_tile(
-    sync,
-    bufs,
-    kv,
-    ori_bt,
-    q,
-    task,
-    m,
-    dtype_in,
-    x,
-    i,
-    vis,
-    seq,
-    start_idx,
-    end_idx,
-    kv_row0,
-    slots,
-    rolling: tla.Constexpr[bool] = False,
-    rolling_records: tla.Constexpr[bool] = False,
-    reuse_initial_window: tla.Constexpr[bool] = False,
-    any_after=0,
-    ori_pa_block_size: tla.Constexpr[int] = 0,
-    ori_pa_stride: tla.Constexpr[int] = 0,
-    ori_pa_max_blocks: tla.Constexpr[int] = 0,
-    ori_pa_pages: tla.Constexpr[int] = 0,
+    sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx, end_idx, kv_row0,
+    slots, rolling: tla.Constexpr[bool] = False, rolling_records: tla.Constexpr[bool] = False,
+    reuse_initial_window: tla.Constexpr[bool] = False, any_after=0,
+    ori_pa_block_size: tla.Constexpr[int] = 0, ori_pa_stride: tla.Constexpr[int] = 0,
+    ori_pa_max_blocks: tla.Constexpr[int] = 0, ori_pa_pages: tla.Constexpr[int] = 0,
 ):
     """Fetch one KV tile (and its query panel when rolling) into its L1 slot."""
     n_load0 = vis - i * KV_BLOCK
@@ -9902,15 +7440,7 @@ def _swa_load_tile(
         else:
             _swa_load_query_vector(sync, bufs, q, task, slot_k0)
         load_rolling_window(
-            sync,
-            bufs,
-            kv,
-            ori_bt,
-            end_idx,
-            n_load0,
-            slot_k0,
-            x >= slots,
-            ori_pa_block_size,
+            sync, bufs, kv, ori_bt, end_idx, n_load0, slot_k0, x >= slots, ori_pa_block_size,
             ori_pa_stride,
         )
     elif rolling_records:
@@ -9918,40 +7448,16 @@ def _swa_load_tile(
         # 成 nZ 布局后写入 L1（MTE3）。同步沿用 CSA decode 的 kv_l1_free /
         # kv_stage_ready，省掉整段 bf16 物化与 page gather。
         gather_decode_kv_to_l1(
-            sync,
-            bufs,
-            kv,
-            ori_bt,
-            0,
-            ori_bt,
-            seq,
-            ori_pa_max_blocks,
-            ori_pa_block_size,
-            start_idx + i * KV_BLOCK,
-            n_load0,
-            slot_k0,
-            False,
-            record_bytes=REC_BYTES,
+            sync, bufs, kv, ori_bt, 0, ori_bt, seq, ori_pa_max_blocks, ori_pa_block_size,
+            start_idx + i * KV_BLOCK, n_load0, slot_k0, False, record_bytes=REC_BYTES,
         )
     elif ori_pa_block_size > 0:
         ft = 1
         if i > 0:
             ft = tla.as_numeric(0)
         load_k_pa(
-            sync,
-            bufs,
-            kv,
-            ori_bt,
-            seq,
-            start_idx + i * KV_BLOCK,
-            n_load0,
-            slot_k0,
-            dtype_in,
-            ori_pa_block_size,
-            ori_pa_stride,
-            ori_pa_max_blocks,
-            ori_pa_pages,
-            fill_tail=ft,
+            sync, bufs, kv, ori_bt, seq, start_idx + i * KV_BLOCK, n_load0, slot_k0, dtype_in,
+            ori_pa_block_size, ori_pa_stride, ori_pa_max_blocks, ori_pa_pages, fill_tail=ft,
         )
     else:
         load_k(sync, bufs, kv, kv_row0, i, n_load0, slot_k0, dtype_in)
@@ -9959,22 +7465,10 @@ def _swa_load_tile(
 
 @tla.jit
 def _swa_load_tile_dim(
-    sync,
-    bufs,
-    kv,
-    ori_bt,
-    seq,
-    row_base,
-    start_idx,
-    n_load,
-    slot,
-    dtype_in,
-    dim: tla.Constexpr[int] = 0,
-    last: tla.Constexpr[bool] = False,
-    ori_pa_block_size: tla.Constexpr[int] = 0,
-    ori_pa_stride: tla.Constexpr[int] = 0,
-    ori_pa_max_blocks: tla.Constexpr[int] = 0,
-    ori_pa_pages: tla.Constexpr[int] = 0,
+    sync, bufs, kv, ori_bt, seq, row_base, start_idx, n_load, slot, dtype_in,
+    dim: tla.Constexpr[int] = 0, last: tla.Constexpr[bool] = False,
+    ori_pa_block_size: tla.Constexpr[int] = 0, ori_pa_stride: tla.Constexpr[int] = 0,
+    ori_pa_max_blocks: tla.Constexpr[int] = 0, ori_pa_pages: tla.Constexpr[int] = 0,
 ):
     """Load one 128-wide dim panel of a tile; the caller has already drained it.
 
@@ -10012,11 +7506,7 @@ def _swa_load_tile_dim(
                     cur = cur + cnt
         else:
             gm_k = _matrix_tensor(
-                kv.ptr + row_base * HEAD_DIM + dim * D_CHUNK,
-                D_CHUNK,
-                n_load,
-                1,
-                HEAD_DIM,
+                kv.ptr + row_base * HEAD_DIM + dim * D_CHUNK, D_CHUNK, n_load, 1, HEAD_DIM,
                 tla.arch.ColumnMajor,
             )
             tla.copy(_matrix_view(l1k, dim, 0, D_CHUNK, n_load), gm_k)
@@ -10026,35 +7516,17 @@ def _swa_load_tile_dim(
 
 @tla.kernel
 def sparse_flash_mla_swa_kernel(
-    q: tla.Tensor,
-    kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    sinks: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    tiling: tla.Tensor,
-    bc_ws: tla.Tensor,
-    softmax_scale: tla.Float32,
-    head_num: tla.Constexpr[int],
-    head_dim: tla.Constexpr[int],
-    num_seqs: tla.Constexpr[int],
-    ori_mask_mode: tla.Constexpr[int],
-    ori_win_left: tla.Constexpr[int],
-    ori_win_right: tla.Constexpr[int],
-    ori_pa_block_size: tla.Constexpr[int],
-    ori_pa_stride: tla.Constexpr[int],
-    ori_pa_max_blocks: tla.Constexpr[int],
-    ori_pa_pages: tla.Constexpr[int],
-    g_split: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[int],
-    rolling: tla.Constexpr[bool] = False,
-    rolling_records: tla.Constexpr[bool] = False,
+    q: tla.Tensor, kv: tla.Tensor, ori_bt: tla.Tensor, sinks: tla.Tensor, cu_q: tla.Tensor,
+    cu_kv: tla.Tensor, out: tla.Tensor, lse: tla.Tensor, tiling: tla.Tensor, bc_ws: tla.Tensor,
+    softmax_scale: tla.Float32, head_num: tla.Constexpr[int], head_dim: tla.Constexpr[int],
+    num_seqs: tla.Constexpr[int], ori_mask_mode: tla.Constexpr[int],
+    ori_win_left: tla.Constexpr[int], ori_win_right: tla.Constexpr[int],
+    ori_pa_block_size: tla.Constexpr[int], ori_pa_stride: tla.Constexpr[int],
+    ori_pa_max_blocks: tla.Constexpr[int], ori_pa_pages: tla.Constexpr[int],
+    g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[int],
+    rolling: tla.Constexpr[bool] = False, rolling_records: tla.Constexpr[bool] = False,
     balance_task_ranges: tla.Constexpr[bool] = False,
-    reuse_initial_window: tla.Constexpr[bool] = False,
-    preprocessing: _KvPreparation | None = None,
+    reuse_initial_window: tla.Constexpr[bool] = False, preprocessing: _KvPreparation | None = None,
 ) -> None:
     c1 = 1
     c2 = 2
@@ -10069,37 +7541,26 @@ def sparse_flash_mla_swa_kernel(
     keep_q_dense = (not rolling) and (not rolling_records) and (not wide)
     half_g = head_num // g_split if head_num % g_split == 0 else head_num // g_split + 1
     sync = declare_sync(
-        need_lse_war=enable_lse == 1,
-        two_q_slots=rolling,
-        vector_query=rolling,
-        need_fused_dequant=rolling or rolling_records,
-        direct_kv=rolling_records,
+        need_lse_war=enable_lse == 1, two_q_slots=rolling, vector_query=rolling,
+        need_fused_dequant=rolling or rolling_records, direct_kv=rolling_records,
     )
     ub_storage = None
     if tla.const_expr(preprocessing is not None):
         ub_storage = tla.allocate(_ATTENTION_UB_BYTES, tla.UInt8, tla.AddressSpace.ub, 256)
         _wait_for_preprocessed_kv()
     bufs = alloc_buffers(
-        dtype_in,
-        bc=0,
-        preload=True,
-        rolling=rolling,
-        kv_pad=1 if rolling_records else 0,
+        dtype_in, rolling=rolling, kv_pad=1 if rolling_records else 0,
         kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT if rolling_records else 0,
-        stat_pad=VL if rolling_records else 0,
-        ub_arena=_phase_view(ub_storage),
-        reuse_initial_window=reuse_initial_window,
-        row_cap=rows if tla.const_expr(wide) else None,
+        stat_pad=VL if rolling_records else 0, ub_arena=_phase_view(ub_storage),
+        reuse_initial_window=reuse_initial_window, row_cap=rows if tla.const_expr(wide) else None,
         q_rows=m if tla.const_expr(wide) else Q_ROWS,
-        kv_slots=2 if tla.const_expr(wide) else KV_SLOTS,
-        keep_q=keep_q_dense,
-        seg_out=wide,
+        kv_slots=2 if tla.const_expr(wide) else KV_SLOTS, keep_q=keep_q_dense, seg_out=wide,
     )
     o_free_a = tla.cross_flag("smla_wa_o_free_a", mode=4) if tla.const_expr(wide) else None
     o_free_b = tla.cross_flag("smla_wa_o_free_b", mode=4) if tla.const_expr(wide) else None
     o_ready_a = tla.cross_flag("smla_wa_o_ready_a", mode=4) if tla.const_expr(wide) else None
     o_ready_b = tla.cross_flag("smla_wa_o_ready_b", mode=4) if tla.const_expr(wide) else None
-    init_sync(sync, pre_bc=0 == 1, pre_l0c2=True)
+    init_sync(sync)
     init_sync_preload(sync)
     if tla.const_expr(wide):
         with tla.vector():
@@ -10116,15 +7577,7 @@ def sparse_flash_mla_swa_kernel(
         _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks)
     need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 0)
     clean_output(
-        sync,
-        bufs,
-        out,
-        lse,
-        need_init,
-        cu_q[num_seqs] * head_num * 512,
-        0,
-        enable_lse,
-        dtype_in,
+        sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, 0, enable_lse, dtype_in,
         head_dim=512,
     )
     if need_init == 1:
@@ -10189,13 +7642,7 @@ def sparse_flash_mla_swa_kernel(
                     if ct_p < total_tasks:
                         if (
                             _task_vis(
-                                cu_q,
-                                cu_kv,
-                                ct_p,
-                                g_split,
-                                num_seqs,
-                                ori_mask_mode,
-                                ori_win_left,
+                                cu_q, cu_kv, ct_p, g_split, num_seqs, ori_mask_mode, ori_win_left,
                                 ori_win_right,
                             )
                             > 0
@@ -10218,29 +7665,9 @@ def sparse_flash_mla_swa_kernel(
             if i < num_tiles:
                 if not tla.const_expr(wide):
                     _swa_load_tile(
-                        sync,
-                        bufs,
-                        kv,
-                        ori_bt,
-                        q,
-                        task,
-                        m,
-                        dtype_in,
-                        x,
-                        i,
-                        vis,
-                        seq,
-                        start_idx,
-                        end_idx,
-                        kv_row0,
-                        slots,
-                        rolling,
-                        rolling_records,
-                        reuse_initial_window,
-                        any_after,
-                        ori_pa_block_size,
-                        ori_pa_stride,
-                        ori_pa_max_blocks,
+                        sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx,
+                        end_idx, kv_row0, slots, rolling, rolling_records, reuse_initial_window,
+                        any_after, ori_pa_block_size, ori_pa_stride, ori_pa_max_blocks,
                         ori_pa_pages,
                     )
                 else:
@@ -10249,22 +7676,12 @@ def sparse_flash_mla_swa_kernel(
                         # four dim panels can go out back to back.
                         for dim_i in tla.range_constexpr(4):
                             _swa_load_tile_dim(
-                                sync,
-                                bufs,
-                                kv,
-                                ori_bt,
-                                seq,
-                                kv_row0 + i * KV_BLOCK,
+                                sync, bufs, kv, ori_bt, seq, kv_row0 + i * KV_BLOCK,
                                 start_idx + i * KV_BLOCK,
                                 _clamp_row_count(vis - i * KV_BLOCK, KV_BLOCK),
-                                x - x // slots * slots,
-                                dtype_in,
-                                dim=dim_i,
-                                last=dim_i == 3,
-                                ori_pa_block_size=ori_pa_block_size,
-                                ori_pa_stride=ori_pa_stride,
-                                ori_pa_max_blocks=ori_pa_max_blocks,
-                                ori_pa_pages=ori_pa_pages,
+                                x - x // slots * slots, dtype_in, dim=dim_i, last=dim_i == 3,
+                                ori_pa_block_size=ori_pa_block_size, ori_pa_stride=ori_pa_stride,
+                                ori_pa_max_blocks=ori_pa_max_blocks, ori_pa_pages=ori_pa_pages,
                             )
             if x >= c1:
                 if i != num_tiles + c1:
@@ -10302,76 +7719,34 @@ def sparse_flash_mla_swa_kernel(
                             slot_sum_rd = slot_sum_rd - 2
                     is_first1 = j1 == 0
                     is_last1 = j1 + c1 == nt1
-                    if not rolling_records and is_first1:
+                    if is_first1:
+                        # rolling_records 的归一化同样读取 ub_sink，必须先把 sinks
+                        # 搬进 UB；否则必选 sinks 会出现未初始化值导致整行输出错误。
                         vec_init_from_sinks(
-                            sync,
-                            bufs,
-                            sinks,
-                            task1,
-                            m,
-                            rows,
-                            dtype_in,
-                            goff1,
-                            has_sinks,
-                            slot_sum=slot_s1,
-                            slot_max=slot_s1,
-                            clear_o=0,
+                            sync, bufs, sinks, task1, m, rows, dtype_in, goff1, has_sinks,
+                            slot_sum=slot_s1, slot_max=slot_s1, clear_o=0,
                         )
                     if rolling_records:
                         _swa_process_normalized(
-                            sync,
-                            bufs,
-                            softmax_scale,
-                            n_valid1,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_s1,
+                            sync, bufs, softmax_scale, n_valid1, m, rows, dtype_in, slot_s1,
                         )
                     else:
                         process_vec1(
-                            sync,
-                            bufs,
-                            softmax_scale,
-                            n_valid1,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_s=slot_s1,
-                            slot_p=slot_s1,
-                            preload=1,
-                            slot_sum_rd=slot_sum_rd,
+                            sync, bufs, softmax_scale, n_valid1, m, rows, dtype_in, slot_s=slot_s1,
+                            slot_p=slot_s1, preload=1, slot_sum_rd=slot_sum_rd,
                             slot_max_rd=slot_sum_rd,
                         )
                     iterate_bmm1(
-                        sync,
-                        bufs,
-                        slot_k1,
-                        m,
-                        is_last1,
-                        is_first1,
-                        dtype_in,
-                        slot_s=slot_s1,
-                        q_slot_a=q_slot_a1,
-                        q_slot_b=q_slot_b1,
-                        two_q_slots=rolling,
-                        vector_query=rolling,
-                        direct_kv=rolling_records,
-                        keep_q=keep_q_dense,
+                        sync, bufs, slot_k1, m, is_last1, is_first1, dtype_in, slot_s=slot_s1,
+                        q_slot_a=q_slot_a1, q_slot_b=q_slot_b1, two_q_slots=rolling,
+                        vector_query=rolling, direct_kv=rolling_records, keep_q=keep_q_dense,
                     )
                     if not rolling and is_last1:
                         if pft_ok == 1:
                             pft_n = (pft_task - task0) // q_bn
                             pft_sa, pft_sb = _query_half_slots(pft_n)
                             load_q(
-                                sync,
-                                bufs,
-                                q,
-                                pft_task,
-                                m,
-                                dtype_in,
-                                slot_a=pft_sa,
-                                slot_b=pft_sb,
+                                sync, bufs, q, pft_task, m, dtype_in, slot_a=pft_sa, slot_b=pft_sb,
                             )
             if x >= c2:
                 j2 = i - c2
@@ -10407,34 +7782,16 @@ def sparse_flash_mla_swa_kernel(
                     n_load_t = _clamp_row_count(vis - i * KV_BLOCK, KV_BLOCK)
                     for seg in (0, 1, 2, 3):
                         iterate_bmm2_seg(
-                            sync,
-                            bufs,
-                            seg,
-                            slot_k2,
-                            m,
-                            dtype_in,
-                            slot_p=slot_p2,
-                            seg_slots=True,
+                            sync, bufs, seg, slot_k2, m, dtype_in, slot_p=slot_p2, seg_slots=True,
                         )
                         iterate_bmm2_fixpipe_seg(sync, bufs, seg, m, o_free_a, o_free_b, o_ready_a, o_ready_b)
                         if i < num_tiles:
                             # Segment `seg` drained this dim panel; refill it now.
                             _swa_load_tile_dim(
-                                sync,
-                                bufs,
-                                kv,
-                                ori_bt,
-                                seq,
-                                kv_row0 + i * KV_BLOCK,
-                                start_idx + i * KV_BLOCK,
-                                n_load_t,
-                                slot_k2,
-                                dtype_in,
-                                dim=seg,
-                                last=seg == 3,
-                                ori_pa_block_size=ori_pa_block_size,
-                                ori_pa_stride=ori_pa_stride,
-                                ori_pa_max_blocks=ori_pa_max_blocks,
+                                sync, bufs, kv, ori_bt, seq, kv_row0 + i * KV_BLOCK,
+                                start_idx + i * KV_BLOCK, n_load_t, slot_k2, dtype_in, dim=seg,
+                                last=seg == 3, ori_pa_block_size=ori_pa_block_size,
+                                ori_pa_stride=ori_pa_stride, ori_pa_max_blocks=ori_pa_max_blocks,
                                 ori_pa_pages=ori_pa_pages,
                             )
                 else:
@@ -10448,47 +7805,22 @@ def sparse_flash_mla_swa_kernel(
                 elif tla.const_expr(wide):
                     for seg in (0, 1, 2, 3):
                         process_vec2_seg_wide(
-                            sync,
-                            bufs,
-                            seg,
-                            m,
-                            rows,
-                            dtype_in,
-                            out,
-                            task2,
-                            slot_sum=slot_p2,
-                            free0=o_free_a,
-                            free1=o_free_b,
-                            ready0=o_ready_a,
-                            ready1=o_ready_b,
+                            sync, bufs, seg, m, rows, dtype_in, out, task2, slot_sum=slot_p2,
+                            free0=o_free_a, free1=o_free_b, ready0=o_ready_a, ready1=o_ready_b,
                         )
                 else:
                     iterate_bmm2_fixpipe(sync, bufs, m)
                     if not rolling:
                         for seg in (0, 1, 2, 3):
                             process_vec2_seg(
-                                sync,
-                                bufs,
-                                seg,
-                                m,
-                                rows,
-                                dtype_in,
-                                fresh_v2,
-                                slot_dm=slot_p2,
+                                sync, bufs, seg, m, rows, dtype_in, fresh_v2, slot_dm=slot_p2,
                             )
                 if not rolling_records and not tla.const_expr(wide):
                     release_k(sync, slot_k2)
                 if j2 + c1 == nt2:
                     if not rolling_records and not tla.const_expr(wide):
                         bmm2_data_copy_out(
-                            sync,
-                            bufs,
-                            out,
-                            task2,
-                            m,
-                            rows,
-                            dtype_in,
-                            slot_sum=slot_p2,
+                            sync, bufs, out, task2, m, rows, dtype_in, slot_sum=slot_p2,
                             fresh_from_cube=rolling,
                         )
                     if enable_lse == 1:
@@ -10496,13 +7828,7 @@ def sparse_flash_mla_swa_kernel(
                             _swa_store_normalized_lse(sync, bufs, lse, task2, m, rows, slot_p2)
                         else:
                             lse_copy_out(
-                                sync,
-                                bufs,
-                                lse,
-                                task2,
-                                m,
-                                rows,
-                                slot=slot_p2,
+                                sync, bufs, lse, task2, m, rows, slot=slot_p2,
                                 row_base=task2 // g_split * head_num + (task2 - task2 // g_split * g_split) * half_g,
                             )
         if num_tiles > 0:
@@ -10522,54 +7848,15 @@ ORI_SPARSE_PRELOAD_NUM = 3
 # Argument list mirrors the union of both declaration signatures so the body is
 # name-checked statically; ``_device_variant`` only consumes ``template.body``.
 def _original_sparse_pipeline(
-    q=None,
-    ori_kv=None,
-    cmp_kv=None,
-    ori_bt=None,
-    cmp_bt=None,
-    ori_idx=None,
-    cmp_idx=None,
-    ori_topk=None,
-    cmp_topk=None,
-    cu_q=None,
-    cu_kv=None,
-    cu_cmp=None,
-    resid=None,
-    sinks=None,
-    out=None,
-    lse=None,
-    tiling=None,
-    ws=None,
-    ori_phy=None,
-    cmp_phy=None,
-    softmax_scale=None,
-    head_num=None,
-    head_dim=None,
-    num_seqs=None,
-    idx_width=None,
-    ori_idx_width=None,
-    cmp_idx_width=None,
-    ori_mask_mode=None,
-    ori_win_left=None,
-    ori_win_right=None,
-    cmp_mask_mode=None,
-    cmp_ratio=None,
-    enable_lse=None,
-    ori_pa_block_size=None,
-    ori_pa_stride=None,
-    ori_pa_max_blocks=None,
-    cmp_pa_block_size=None,
-    cmp_pa_stride=None,
-    cmp_pa_max_blocks=None,
-    g_split=None,
-    has_sinks=None,
-    topk_value_mode=None,
-    kv_layout=None,
-    is_vec_s2phyaddr=None,
-    ori_phy_width=None,
-    cmp_phy_width=None,
-    preprocessing=None,
-    original_only=None,
+    q=None, ori_kv=None, cmp_kv=None, ori_bt=None, cmp_bt=None, ori_idx=None, cmp_idx=None,
+    ori_topk=None, cmp_topk=None, cu_q=None, cu_kv=None, cu_cmp=None, resid=None, sinks=None,
+    out=None, lse=None, tiling=None, ws=None, ori_phy=None, cmp_phy=None, softmax_scale=None,
+    head_num=None, head_dim=None, num_seqs=None, idx_width=None, ori_idx_width=None,
+    cmp_idx_width=None, ori_mask_mode=None, ori_win_left=None, ori_win_right=None,
+    cmp_mask_mode=None, cmp_ratio=None, enable_lse=None, ori_pa_block_size=None, ori_pa_stride=None,
+    ori_pa_max_blocks=None, cmp_pa_block_size=None, cmp_pa_stride=None, cmp_pa_max_blocks=None,
+    g_split=None, has_sinks=None, topk_value_mode=None, kv_layout=None, is_vec_s2phyaddr=None,
+    ori_phy_width=None, cmp_phy_width=None, preprocessing=None, original_only=None,
 ):
     dtype_in = q.ptr.dtype
     m = head_num // g_split
@@ -10584,15 +7871,12 @@ def _original_sparse_pipeline(
     idx_ring_on = use_vec_gather and kv_layout != 2
     sync = (
         declare_sync(
-            need_idx_ring=idx_ring_on,
-            need_lse_war=enable_lse == 1,
+            need_idx_ring=idx_ring_on, need_lse_war=enable_lse == 1,
             need_fused_dequant=(ori_kv.ptr.dtype == tla.UInt8),
         )
         if original_only
         else declare_sync(
-            need_rendezvous=_PAIRED,
-            need_idx_ring=idx_ring_on,
-            need_lse_war=enable_lse == 1,
+            need_rendezvous=_PAIRED, need_idx_ring=idx_ring_on, need_lse_war=enable_lse == 1,
         )
     )
     if not original_only:
@@ -10606,39 +7890,19 @@ def _original_sparse_pipeline(
         dtype_in,
         phy=(ori_phy_width if use_vec_gather else 0) if original_only else phy_cap if use_vec_gather else 0,
         phy_bt=(ori_pa_max_blocks if use_vec_gather else 0) if original_only else bt_cap if use_vec_gather else 0,
-        preload=True,
-        idx_ring=idx_ring_on,
-        records=(ori_kv.ptr.dtype == tla.UInt8),
+        idx_ring=idx_ring_on, records=(ori_kv.ptr.dtype == tla.UInt8),
         ub_arena=_phase_view(ub_storage),
     )
     init_sync(
-        sync,
-        pre_phy_vs=use_vec_gather and (not idx_ring_on),
-        pre_l0c2=True,
-        pre_idx_ring=idx_ring_on,
+        sync, pre_phy_vs=use_vec_gather and (not idx_ring_on), pre_idx_ring=idx_ring_on,
     )
     init_sync_preload(sync)
     need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 1)
     clean_output(
-        sync,
-        bufs,
-        out,
-        lse,
-        need_init,
-        cu_q[num_seqs] * head_num * 512,
-        cu_q[num_seqs] * head_num,
-        enable_lse,
-        dtype_in,
+        sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, cu_q[num_seqs] * head_num,
+        enable_lse, dtype_in,
     ) if original_only else clean_output(
-        sync,
-        bufs,
-        out,
-        lse,
-        need_init,
-        cu_q[num_seqs] * head_num * 512,
-        0,
-        enable_lse,
-        dtype_in,
+        sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, 0, enable_lse, dtype_in,
         head_dim=512,
     )
     if is_vec_s2phyaddr == 1:
@@ -10828,62 +8092,23 @@ def _original_sparse_pipeline(
                             nl0 = tla.as_numeric(0)
                         if kv_layout == 2 and (not use_vec_gather):
                             gather_kv_rows_pa_pairwise(
-                                sync,
-                                bufs,
-                                ws,
-                                ori_kv,
-                                ori_idx,
-                                tok,
-                                ori_idx_width,
-                                base_line0,
-                                nl0,
-                                slot0,
-                                KV_STAGE_STRIDE,
-                                ws_base,
-                                block_table=ori_bt,
-                                bt_seq=seq,
-                                bt_max=ori_pa_max_blocks,
-                                pa_block_size=ori_pa_block_size,
-                                pa_stride=ori_pa_stride,
+                                sync, bufs, ws, ori_kv, ori_idx, tok, ori_idx_width, base_line0,
+                                nl0, slot0, KV_STAGE_STRIDE, ws_base, block_table=ori_bt,
+                                bt_seq=seq, bt_max=ori_pa_max_blocks,
+                                pa_block_size=ori_pa_block_size, pa_stride=ori_pa_stride,
                                 topk_value_mode=1,
                             )
                         elif is_vec_s2phyaddr == 1:
                             gather_kv_rows_ring(
-                                sync,
-                                bufs,
-                                ws,
-                                ori_kv,
-                                ori_idx,
-                                tok,
-                                ori_idx_width,
-                                kv_row0,
-                                base_line0,
-                                nl0,
-                                slot0,
-                                KV_STAGE_STRIDE,
-                                islot,
-                                ws_base,
+                                sync, bufs, ws, ori_kv, ori_idx, tok, ori_idx_width, kv_row0,
+                                base_line0, nl0, slot0, KV_STAGE_STRIDE, islot, ws_base,
                             )
                         else:
                             gather_kv_rows(
-                                sync,
-                                bufs,
-                                ws,
-                                ori_kv,
-                                ori_idx,
-                                tok,
-                                ori_idx_width,
-                                base_line0,
-                                nl0,
-                                kv_row0,
-                                slot0,
-                                KV_STAGE_STRIDE,
-                                ws_base,
-                                block_table=ori_bt,
-                                bt_seq=seq,
-                                bt_max=ori_pa_max_blocks,
-                                pa_block_size=ori_pa_block_size,
-                                pa_stride=ori_pa_stride,
+                                sync, bufs, ws, ori_kv, ori_idx, tok, ori_idx_width, base_line0,
+                                nl0, kv_row0, slot0, KV_STAGE_STRIDE, ws_base, block_table=ori_bt,
+                                bt_seq=seq, bt_max=ori_pa_max_blocks,
+                                pa_block_size=ori_pa_block_size, pa_stride=ori_pa_stride,
                                 topk_value_mode=1,
                             )
                     else:
@@ -10897,62 +8122,23 @@ def _original_sparse_pipeline(
                             nl0 = tla.as_numeric(0)
                         if kv_layout == 2 and (not use_vec_gather):
                             gather_kv_rows_pa_pairwise(
-                                sync,
-                                bufs,
-                                ws,
-                                cmp_kv,
-                                cmp_idx,
-                                tok,
-                                cmp_idx_width,
-                                base_line0,
-                                nl0,
-                                slot0,
-                                KV_STAGE_STRIDE,
-                                ws_base,
-                                block_table=cmp_bt,
-                                bt_seq=seq,
-                                bt_max=cmp_pa_max_blocks,
-                                pa_block_size=cmp_pa_block_size,
-                                pa_stride=cmp_pa_stride,
+                                sync, bufs, ws, cmp_kv, cmp_idx, tok, cmp_idx_width, base_line0,
+                                nl0, slot0, KV_STAGE_STRIDE, ws_base, block_table=cmp_bt,
+                                bt_seq=seq, bt_max=cmp_pa_max_blocks,
+                                pa_block_size=cmp_pa_block_size, pa_stride=cmp_pa_stride,
                                 topk_value_mode=1,
                             )
                         elif is_vec_s2phyaddr == 1:
                             gather_kv_rows_ring(
-                                sync,
-                                bufs,
-                                ws,
-                                cmp_kv,
-                                cmp_idx,
-                                tok,
-                                cmp_idx_width,
-                                cmp_row0,
-                                base_line0,
-                                nl0,
-                                slot0,
-                                KV_STAGE_STRIDE,
-                                islot,
-                                ws_base,
+                                sync, bufs, ws, cmp_kv, cmp_idx, tok, cmp_idx_width, cmp_row0,
+                                base_line0, nl0, slot0, KV_STAGE_STRIDE, islot, ws_base,
                             )
                         else:
                             gather_kv_rows(
-                                sync,
-                                bufs,
-                                ws,
-                                cmp_kv,
-                                cmp_idx,
-                                tok,
-                                cmp_idx_width,
-                                base_line0,
-                                nl0,
-                                cmp_row0,
-                                slot0,
-                                KV_STAGE_STRIDE,
-                                ws_base,
-                                block_table=cmp_bt,
-                                bt_seq=seq,
-                                bt_max=cmp_pa_max_blocks,
-                                pa_block_size=cmp_pa_block_size,
-                                pa_stride=cmp_pa_stride,
+                                sync, bufs, ws, cmp_kv, cmp_idx, tok, cmp_idx_width, base_line0,
+                                nl0, cmp_row0, slot0, KV_STAGE_STRIDE, ws_base, block_table=cmp_bt,
+                                bt_seq=seq, bt_max=cmp_pa_max_blocks,
+                                pa_block_size=cmp_pa_block_size, pa_stride=cmp_pa_stride,
                                 topk_value_mode=1,
                             )
                 r0_task = task
@@ -10966,83 +8152,28 @@ def _original_sparse_pipeline(
                     islot = x - x // 2 * 2
                     if ori_kv.ptr.dtype == tla.UInt8:
                         gather_kv_rows_records(
-                            sync,
-                            bufs,
-                            ws,
-                            ori_kv,
-                            ori_idx,
-                            tok,
-                            idx_width,
-                            base_line0,
-                            nl0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            ws_base,
-                            ori_bt,
-                            seq,
-                            ori_pa_max_blocks,
-                            ori_pa_block_size,
-                            ori_pa_stride,
+                            sync, bufs, ws, ori_kv, ori_idx, tok, idx_width, base_line0, nl0, slot0,
+                            KV_STAGE_STRIDE, ws_base, ori_bt, seq, ori_pa_max_blocks,
+                            ori_pa_block_size, ori_pa_stride,
                         )
                     elif kv_layout == 2 and (not use_vec_gather):
                         gather_kv_rows_pa_pairwise(
-                            sync,
-                            bufs,
-                            ws,
-                            ori_kv,
-                            ori_idx,
-                            tok,
-                            idx_width,
-                            base_line0,
-                            nl0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            ws_base,
-                            block_table=ori_bt,
-                            bt_seq=seq,
-                            bt_max=ori_pa_max_blocks,
-                            pa_block_size=ori_pa_block_size,
-                            pa_stride=ori_pa_stride,
-                            topk_value_mode=1,
+                            sync, bufs, ws, ori_kv, ori_idx, tok, idx_width, base_line0, nl0, slot0,
+                            KV_STAGE_STRIDE, ws_base, block_table=ori_bt, bt_seq=seq,
+                            bt_max=ori_pa_max_blocks, pa_block_size=ori_pa_block_size,
+                            pa_stride=ori_pa_stride, topk_value_mode=1,
                         )
                     elif is_vec_s2phyaddr == 1:
                         gather_kv_rows_ring(
-                            sync,
-                            bufs,
-                            ws,
-                            ori_kv,
-                            ori_idx,
-                            tok,
-                            idx_width,
-                            kv_row0,
-                            base_line0,
-                            nl0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            islot,
-                            ws_base,
+                            sync, bufs, ws, ori_kv, ori_idx, tok, idx_width, kv_row0, base_line0,
+                            nl0, slot0, KV_STAGE_STRIDE, islot, ws_base,
                         )
                     else:
                         gather_kv_rows(
-                            sync,
-                            bufs,
-                            ws,
-                            ori_kv,
-                            ori_idx,
-                            tok,
-                            idx_width,
-                            base_line0,
-                            nl0,
-                            kv_row0,
-                            slot0,
-                            KV_STAGE_STRIDE,
-                            ws_base,
-                            block_table=ori_bt,
-                            bt_seq=seq,
-                            bt_max=ori_pa_max_blocks,
-                            pa_block_size=ori_pa_block_size,
-                            pa_stride=ori_pa_stride,
-                            topk_value_mode=1,
+                            sync, bufs, ws, ori_kv, ori_idx, tok, idx_width, base_line0, nl0,
+                            kv_row0, slot0, KV_STAGE_STRIDE, ws_base, block_table=ori_bt,
+                            bt_seq=seq, bt_max=ori_pa_max_blocks, pa_block_size=ori_pa_block_size,
+                            pa_stride=ori_pa_stride, topk_value_mode=1,
                         )
             if x >= 1:
                 if i < n_tiles + 1:
@@ -11105,58 +8236,23 @@ def _original_sparse_pipeline(
                     if r2_j == 0:
                         goff2 = (r2_task - r2_task // g_split * g_split) * m
                         vec_init_from_sinks(
-                            sync,
-                            bufs,
-                            sinks,
-                            r2_task,
-                            m,
-                            rows,
-                            dtype_in,
-                            goff2,
-                            has_sinks,
-                            slot_sum=slot_s2,
-                            slot_max=slot_s2,
-                            clear_o=0,
+                            sync, bufs, sinks, r2_task, m, rows, dtype_in, goff2, has_sinks,
+                            slot_sum=slot_s2, slot_max=slot_s2, clear_o=0,
                         )
                     process_vec1(
-                        sync,
-                        bufs,
-                        softmax_scale,
-                        r2_nvalid,
-                        m,
-                        rows,
-                        dtype_in,
-                        slot_s=slot_s2,
-                        slot_p=slot_s2,
-                        preload=1,
-                        slot_sum_rd=slot_sum_rd,
-                        slot_max_rd=slot_sum_rd,
+                        sync, bufs, softmax_scale, r2_nvalid, m, rows, dtype_in, slot_s=slot_s2,
+                        slot_p=slot_s2, preload=1, slot_sum_rd=slot_sum_rd, slot_max_rd=slot_sum_rd,
                     )
                     iterate_bmm1(
-                        sync,
-                        bufs,
-                        slot_k2,
-                        m,
-                        r2_j + 1 == r2_nt,
-                        r2_j == 0,
-                        dtype_in,
-                        slot_s=slot_s2,
-                        q_slot_a=qa2,
-                        q_slot_b=qb2,
+                        sync, bufs, slot_k2, m, r2_j + 1 == r2_nt, r2_j == 0, dtype_in,
+                        slot_s=slot_s2, q_slot_a=qa2, q_slot_b=qb2,
                     )
                     if r2_j + 1 == r2_nt:
                         if i < n_tiles + 1:
                             qn_p = q_nta2 + 1
                             qap, qbp = _query_half_slots(qn_p)
                             load_q(
-                                sync,
-                                bufs,
-                                q,
-                                r2_task + q_bn,
-                                m,
-                                dtype_in,
-                                slot_a=qap,
-                                slot_b=qbp,
+                                sync, bufs, q, r2_task + q_bn, m, dtype_in, slot_a=qap, slot_b=qbp,
                             )
             if x >= 3:
                 xg3 = x - 3
@@ -11174,13 +8270,7 @@ def _original_sparse_pipeline(
                     bmm2_data_copy_out(sync, bufs, out, r3_task, m, rows, dtype_in, slot_sum=slot_p3)
                     if enable_lse == 1:
                         lse_copy_out(
-                            sync,
-                            bufs,
-                            lse,
-                            r3_task,
-                            m,
-                            rows,
-                            slot=slot_p3,
+                            sync, bufs, lse, r3_task, m, rows, slot=slot_p3,
                             row_base=r3_task // g_split * head_num + (r3_task - r3_task // g_split * g_split) * half_g,
                         )
             rt = r2_task
@@ -11214,38 +8304,17 @@ def _original_sparse_pipeline(
 
 
 def sparse_flash_mla_ori_sparse_kernel(
-    q: tla.Tensor,
-    ori_kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    ori_idx: tla.Tensor,
-    ori_topk: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    sinks: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    tiling: tla.Tensor,
-    ws: tla.Tensor,
-    ori_phy: tla.Tensor,
-    softmax_scale: tla.Float32,
-    head_num: tla.Constexpr[int],
-    head_dim: tla.Constexpr[int],
-    num_seqs: tla.Constexpr[int],
-    idx_width: tla.Constexpr[int],
-    ori_mask_mode: tla.Constexpr[int],
-    ori_win_left: tla.Constexpr[int],
-    ori_win_right: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[int],
-    ori_pa_block_size: tla.Constexpr[int],
-    ori_pa_stride: tla.Constexpr[int],
-    ori_pa_max_blocks: tla.Constexpr[int],
-    g_split: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    topk_value_mode: tla.Constexpr[int],
-    kv_layout: tla.Constexpr[int],
-    is_vec_s2phyaddr: tla.Constexpr[int],
-    ori_phy_width: tla.Constexpr[int],
-    preprocessing: _KvPreparation | None = None,
+    q: tla.Tensor, ori_kv: tla.Tensor, ori_bt: tla.Tensor, ori_idx: tla.Tensor,
+    ori_topk: tla.Tensor, cu_q: tla.Tensor, cu_kv: tla.Tensor, sinks: tla.Tensor, out: tla.Tensor,
+    lse: tla.Tensor, tiling: tla.Tensor, ws: tla.Tensor, ori_phy: tla.Tensor,
+    softmax_scale: tla.Float32, head_num: tla.Constexpr[int], head_dim: tla.Constexpr[int],
+    num_seqs: tla.Constexpr[int], idx_width: tla.Constexpr[int], ori_mask_mode: tla.Constexpr[int],
+    ori_win_left: tla.Constexpr[int], ori_win_right: tla.Constexpr[int],
+    enable_lse: tla.Constexpr[int], ori_pa_block_size: tla.Constexpr[int],
+    ori_pa_stride: tla.Constexpr[int], ori_pa_max_blocks: tla.Constexpr[int],
+    g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int], topk_value_mode: tla.Constexpr[int],
+    kv_layout: tla.Constexpr[int], is_vec_s2phyaddr: tla.Constexpr[int],
+    ori_phy_width: tla.Constexpr[int], preprocessing: _KvPreparation | None = None,
 ) -> None:
     pass
 
@@ -11259,52 +8328,22 @@ ORI_CMP_PRELOAD_NUM = 3
 
 
 def sparse_flash_mla_ori_cmp_sparse_kernel(
-    q: tla.Tensor,
-    ori_kv: tla.Tensor,
-    cmp_kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    cmp_bt: tla.Tensor,
-    ori_idx: tla.Tensor,
-    ori_topk: tla.Tensor,
-    cmp_idx: tla.Tensor,
-    cmp_topk: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    resid: tla.Tensor,
-    sinks: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    tiling: tla.Tensor,
-    ws: tla.Tensor,
-    ori_phy: tla.Tensor,
-    cmp_phy: tla.Tensor,
-    softmax_scale: tla.Float32,
-    head_num: tla.Constexpr[int],
-    head_dim: tla.Constexpr[int],
-    num_seqs: tla.Constexpr[int],
-    ori_idx_width: tla.Constexpr[int],
-    cmp_idx_width: tla.Constexpr[int],
-    ori_mask_mode: tla.Constexpr[int],
-    ori_win_left: tla.Constexpr[int],
-    ori_win_right: tla.Constexpr[int],
-    cmp_mask_mode: tla.Constexpr[int],
-    cmp_ratio: tla.Constexpr[int],
-    ori_pa_block_size: tla.Constexpr[int],
-    ori_pa_stride: tla.Constexpr[int],
-    ori_pa_max_blocks: tla.Constexpr[int],
-    cmp_pa_block_size: tla.Constexpr[int],
-    cmp_pa_stride: tla.Constexpr[int],
-    cmp_pa_max_blocks: tla.Constexpr[int],
-    g_split: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[int],
-    enable_lse: tla.Constexpr[int],
-    topk_value_mode: tla.Constexpr[int],
-    kv_layout: tla.Constexpr[int],
-    is_vec_s2phyaddr: tla.Constexpr[int],
-    ori_phy_width: tla.Constexpr[int],
-    cmp_phy_width: tla.Constexpr[int],
-    preprocessing: _KvPreparation | None = None,
+    q: tla.Tensor, ori_kv: tla.Tensor, cmp_kv: tla.Tensor, ori_bt: tla.Tensor, cmp_bt: tla.Tensor,
+    ori_idx: tla.Tensor, ori_topk: tla.Tensor, cmp_idx: tla.Tensor, cmp_topk: tla.Tensor,
+    cu_q: tla.Tensor, cu_kv: tla.Tensor, cu_cmp: tla.Tensor, resid: tla.Tensor, sinks: tla.Tensor,
+    out: tla.Tensor, lse: tla.Tensor, tiling: tla.Tensor, ws: tla.Tensor, ori_phy: tla.Tensor,
+    cmp_phy: tla.Tensor, softmax_scale: tla.Float32, head_num: tla.Constexpr[int],
+    head_dim: tla.Constexpr[int], num_seqs: tla.Constexpr[int], ori_idx_width: tla.Constexpr[int],
+    cmp_idx_width: tla.Constexpr[int], ori_mask_mode: tla.Constexpr[int],
+    ori_win_left: tla.Constexpr[int], ori_win_right: tla.Constexpr[int],
+    cmp_mask_mode: tla.Constexpr[int], cmp_ratio: tla.Constexpr[int],
+    ori_pa_block_size: tla.Constexpr[int], ori_pa_stride: tla.Constexpr[int],
+    ori_pa_max_blocks: tla.Constexpr[int], cmp_pa_block_size: tla.Constexpr[int],
+    cmp_pa_stride: tla.Constexpr[int], cmp_pa_max_blocks: tla.Constexpr[int],
+    g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[int],
+    topk_value_mode: tla.Constexpr[int], kv_layout: tla.Constexpr[int],
+    is_vec_s2phyaddr: tla.Constexpr[int], ori_phy_width: tla.Constexpr[int],
+    cmp_phy_width: tla.Constexpr[int], preprocessing: _KvPreparation | None = None,
 ) -> None:
     pass
 
@@ -11776,27 +8815,22 @@ extern "C" {
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_ori_decode_k_prefix")
 def _pack_ori_decode_k_prefix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    count: tla.Int32,
+    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], count: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_ori_decode_k_suffix")
 def _pack_ori_decode_k_suffix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    count: tla.Int32,
+    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], count: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="single_query_insert_nz")
 def _single_query_insert_nz(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.l1],
-    src: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    dst_pitch: tla.Int32,
-    src_pitch: tla.Int32,
-    cols: tla.Int32,
+    src: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], rows: tla.Int32, dst_pitch: tla.Int32,
+    src_pitch: tla.Int32, cols: tla.Int32,
 ) -> None: ...
 
 
@@ -11804,9 +8838,7 @@ def _single_query_insert_nz(
 def _single_query_load_records32(
     dst: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
     src: tla.Pointer[tla.UInt8, tla.AddressSpace.gm],
-    page_table: tla.Pointer[tla.Int32, tla.AddressSpace.gm],
-    start: tla.Int32,
-    rows: tla.Int32,
+    page_table: tla.Pointer[tla.Int32, tla.AddressSpace.gm], start: tla.Int32, rows: tla.Int32,
     page_size: tla.Int32,
 ) -> None: ...
 
@@ -11815,9 +8847,7 @@ def _single_query_load_records32(
 def _single_query_load_ori_records(
     dst: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
     src: tla.Pointer[tla.UInt8, tla.AddressSpace.gm],
-    page_table: tla.Pointer[tla.Int32, tla.AddressSpace.gm],
-    start: tla.Int32,
-    rows: tla.Int32,
+    page_table: tla.Pointer[tla.Int32, tla.AddressSpace.gm], start: tla.Int32, rows: tla.Int32,
     page_size: tla.Int32,
 ) -> None: ...
 
@@ -11828,13 +8858,8 @@ def _gather_fp4_run_or_pairs(
     pool: tla.Pointer[tla.UInt8, tla.AddressSpace.gm],
     idx: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
     table_gm: tla.Pointer[tla.Int32, tla.AddressSpace.gm],
-    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    page_size: tla.Int32,
-    page_shift: tla.Int32,
-    page_mask: tla.Int32,
-    tile_rows: tla.Int32,
-    dst_pitch: tla.Int32,
+    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub], rows: tla.Int32, page_size: tla.Int32,
+    page_shift: tla.Int32, page_mask: tla.Int32, tile_rows: tla.Int32, dst_pitch: tla.Int32,
     gm_table: tla.Int32,
 ) -> None: ...
 
@@ -11845,13 +8870,8 @@ def _gather_ori_run_or_pairs(
     pool: tla.Pointer[tla.UInt8, tla.AddressSpace.gm],
     idx: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
     table_gm: tla.Pointer[tla.Int32, tla.AddressSpace.gm],
-    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    page_size: tla.Int32,
-    page_shift: tla.Int32,
-    page_mask: tla.Int32,
-    tile_rows: tla.Int32,
-    dst_pitch: tla.Int32,
+    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub], rows: tla.Int32, page_size: tla.Int32,
+    page_shift: tla.Int32, page_mask: tla.Int32, tile_rows: tla.Int32, dst_pitch: tla.Int32,
     gm_table: tla.Int32,
 ) -> None: ...
 
@@ -11859,18 +8879,14 @@ def _gather_ori_run_or_pairs(
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_fp4_k_prefix")
 def _pack_fp4_k_prefix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    src: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    in_pitch: tla.Int32,
+    src: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], rows: tla.Int32, in_pitch: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_fp4_k_suffix")
 def _pack_fp4_k_suffix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    src: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    in_pitch: tla.Int32,
+    src: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], rows: tla.Int32, in_pitch: tla.Int32,
 ) -> None: ...
 
 
@@ -11882,46 +8898,24 @@ _DECODE_RAW_ROWS = (2 * _DECODE_CHUNK_ROWS * REC_BYTES + 2 * HEAD_DIM - 1) // (2
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="decode_ori_to_nz")
 def _decode_ori_to_nz(
     output: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    pitch: tla.Int32,
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], rows: tla.Int32, pitch: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="decode_fp4_to_nz")
 def _decode_fp4_to_nz(
     output: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    rows: tla.Int32,
-    pitch: tla.Int32,
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], rows: tla.Int32, pitch: tla.Int32,
 ) -> None: ...
 
 
 @tla.jit
 def _insert_decode_chunk(
-    l1,
-    input_ptr,
-    packed_ptr,
-    kv,
-    indices,
-    table,
-    page_size,
-    start,
-    valid,
-    offset,
-    row,
-    store_rows,
-    sparse,
-    record_lock,
-    packed_lock,
-    slot_free,
-    first_chunk,
-    dst_pitch: tla.Constexpr[int] = KV_BLOCK,
-    use_run_dma: tla.Constexpr[bool] = False,
+    l1, input_ptr, packed_ptr, kv, indices, table, page_size, start, valid, offset, row, store_rows,
+    sparse, record_lock, packed_lock, slot_free, first_chunk,
+    dst_pitch: tla.Constexpr[int] = KV_BLOCK, use_run_dma: tla.Constexpr[bool] = False,
     chunk_rows: tla.Constexpr[int] = _DECODE_CHUNK_ROWS,
-    record_bytes: tla.Constexpr[int] = REC_BYTES,
-    fp4: tla.Constexpr[bool] = False,
-    phy_bt=None,
+    record_bytes: tla.Constexpr[int] = REC_BYTES, fp4: tla.Constexpr[bool] = False, phy_bt=None,
     bt_in_gm: tla.Constexpr[bool] = False,
 ):
     count = valid - row
@@ -11951,35 +8945,17 @@ def _insert_decode_chunk(
     if first_chunk:
         _wait_both_aiv(slot_free, tla.pipes.MTE3)
     _single_query_insert_nz(
-        tla.recast_ptr(l1 + row * 16, dtype=tla.UInt16),
-        packed,
-        store_rows,
-        dst_pitch,
-        chunk_rows + 1,
-        HEAD_DIM,
+        tla.recast_ptr(l1 + row * 16, dtype=tla.UInt16), packed, store_rows, dst_pitch,
+        chunk_rows + 1, HEAD_DIM,
     )
     packed_lock.unlock(pipe=tla.pipes.MTE3)
 
 
 @tla.jit
 def gather_decode_kv_to_l1(
-    sync,
-    bufs,
-    kv,
-    idx,
-    idx0,
-    bt,
-    seq,
-    bt_width,
-    page_size,
-    start,
-    valid,
-    slot,
-    sparse,
-    use_run_dma: tla.Constexpr[bool] = False,
-    chunk_rows: tla.Constexpr[int] = _DECODE_CHUNK_ROWS,
-    record_bytes: tla.Constexpr[int] = REC_BYTES,
-    fp4: tla.Constexpr[bool] = False,
+    sync, bufs, kv, idx, idx0, bt, seq, bt_width, page_size, start, valid, slot, sparse,
+    use_run_dma: tla.Constexpr[bool] = False, chunk_rows: tla.Constexpr[int] = _DECODE_CHUNK_ROWS,
+    record_bytes: tla.Constexpr[int] = REC_BYTES, fp4: tla.Constexpr[bool] = False,
     prefix_ready=None,
 ):
     with tla.vector():
@@ -12010,81 +8986,27 @@ def gather_decode_kv_to_l1(
             store_rows = store_rows if store_rows < chunk_rows else chunk_rows
             if chunk % 2 == 0:
                 _insert_decode_chunk(
-                    l1,
-                    bufs.ub_kv0,
-                    bufs.ub_kv1,
-                    kv,
-                    bufs.ub_phy_idx,
-                    table,
-                    page_size,
-                    start,
-                    valid,
-                    offset,
-                    first + offset,
-                    store_rows,
-                    sparse,
-                    sync.m_dq_rec0,
-                    sync.m_dq_out0,
-                    sync.kv_l1_free,
-                    chunk == 0,
-                    use_run_dma=use_run_dma,
-                    chunk_rows=chunk_rows,
-                    record_bytes=record_bytes,
-                    fp4=fp4,
-                    phy_bt=bufs.ub_phy_bt,
-                    bt_in_gm=bufs.bt_in_gm,
+                    l1, bufs.ub_kv0, bufs.ub_kv1, kv, bufs.ub_phy_idx, table, page_size, start,
+                    valid, offset, first + offset, store_rows, sparse, sync.m_dq_rec0,
+                    sync.m_dq_out0, sync.kv_l1_free, chunk == 0, use_run_dma=use_run_dma,
+                    chunk_rows=chunk_rows, record_bytes=record_bytes, fp4=fp4,
+                    phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm,
                 )
             elif chunk_rows == 32:
                 _insert_decode_chunk(
-                    l1,
-                    bufs.ub_o16,
-                    bufs.ub_kv1,
-                    kv,
-                    bufs.ub_phy_idx,
-                    table,
-                    page_size,
-                    start,
-                    valid,
-                    offset,
-                    first + offset,
-                    store_rows,
-                    sparse,
-                    sync.m_o16,
-                    sync.m_dq_out0,
-                    sync.kv_l1_free,
-                    False,
-                    use_run_dma=use_run_dma,
-                    chunk_rows=chunk_rows,
-                    record_bytes=record_bytes,
-                    fp4=fp4,
-                    phy_bt=bufs.ub_phy_bt,
+                    l1, bufs.ub_o16, bufs.ub_kv1, kv, bufs.ub_phy_idx, table, page_size, start,
+                    valid, offset, first + offset, store_rows, sparse, sync.m_o16, sync.m_dq_out0,
+                    sync.kv_l1_free, False, use_run_dma=use_run_dma, chunk_rows=chunk_rows,
+                    record_bytes=record_bytes, fp4=fp4, phy_bt=bufs.ub_phy_bt,
                     bt_in_gm=bufs.bt_in_gm,
                 )
             else:
                 _insert_decode_chunk(
-                    l1,
-                    bufs.ub_kv0 + _DECODE_CHUNK_ROWS * (record_bytes // 2),
-                    bufs.ub_o16,
-                    kv,
-                    bufs.ub_phy_idx,
-                    table,
-                    page_size,
-                    start,
-                    valid,
-                    offset,
-                    first + offset,
-                    store_rows,
-                    sparse,
-                    sync.m_dq_rec1,
-                    sync.m_o16,
-                    sync.kv_l1_free,
-                    False,
-                    use_run_dma=use_run_dma,
-                    chunk_rows=chunk_rows,
-                    record_bytes=record_bytes,
-                    fp4=fp4,
-                    phy_bt=bufs.ub_phy_bt,
-                    bt_in_gm=bufs.bt_in_gm,
+                    l1, bufs.ub_kv0 + _DECODE_CHUNK_ROWS * (record_bytes // 2), bufs.ub_o16, kv,
+                    bufs.ub_phy_idx, table, page_size, start, valid, offset, first + offset,
+                    store_rows, sparse, sync.m_dq_rec1, sync.m_o16, sync.kv_l1_free, False,
+                    use_run_dma=use_run_dma, chunk_rows=chunk_rows, record_bytes=record_bytes,
+                    fp4=fp4, phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm,
                 )
         _set_both_aiv(sync.kv_stage_ready, tla.pipes.MTE3)
         # chunk64 的 QK 循环在 c==4 处会再等一次 kv_stage_ready；replay 路径
@@ -12097,23 +9019,8 @@ def gather_decode_kv_to_l1(
 
 @tla.jit
 def _single_query_softmax(
-    l1p,
-    scores,
-    prob_ub,
-    sums,
-    maxima,
-    sinks,
-    sink_ub,
-    head_group,
-    m,
-    n,
-    n_ori,
-    n_cmp,
-    scale,
-    has_sinks,
-    sync,
-    shared_sinks=False,
-    release_scores=False,
+    l1p, scores, prob_ub, sums, maxima, sinks, sink_ub, head_group, m, n, n_ori, n_cmp, scale,
+    has_sinks, sync, shared_sinks=False, release_scores=False,
 ):
     with tla.vector():
         sub = tla.arch.sub_block_idx()
@@ -12137,7 +9044,6 @@ def _single_query_softmax(
         nc1 = n_ori - nc0
         with tla.vec.func(mode="simd"):
             preg = tla.create_mask(pattern=tla.mask.ALL, dtype=tla.Float32)
-            one_lane, _ = tla.update_mask(1, dtype=tla.Float32)
             mask0, _ = tla.update_mask(nc0, dtype=tla.Float32)
             mask1, _ = tla.update_mask(nc1, dtype=tla.Float32)
             mask2, _ = tla.update_mask(n_cmp, dtype=tla.Float32)
@@ -12168,24 +9074,19 @@ def _single_query_softmax(
                 e1 = tla.where(mask1, e1, tla.full(0.0, dtype=tla.Float32))
                 total = tla.add(
                     e0.reduce(tla.ReductionOp.ADD, mask=preg),
-                    e1.reduce(tla.ReductionOp.ADD, mask=preg),
-                    mask=preg,
+                    e1.reduce(tla.ReductionOp.ADD, mask=preg), mask=preg,
                 )
                 e2 = tla.full(0.0, dtype=tla.Float32)
                 if with_tail:
                     zero32 = tla.full(0.0, dtype=tla.Float32)
                     e2 = tla.where(
-                        mask2,
-                        tla.exp(tla.sub(v2, max_val, mask=preg), mask=preg),
-                        zero32,
+                        mask2, tla.exp(tla.sub(v2, max_val, mask=preg), mask=preg), zero32,
                     )
                     total = tla.add(total, e2.reduce(tla.ReductionOp.ADD, mask=preg), mask=preg)
                 denom = tla.full(total, dtype=tla.Float32)
                 if has_sinks:
                     denom = tla.add(
-                        denom,
-                        tla.exp(tla.sub(sink, max_val, mask=preg), mask=preg),
-                        mask=preg,
+                        denom, tla.exp(tla.sub(sink, max_val, mask=preg), mask=preg), mask=preg,
                     )
                 q0 = tla.div(e0, denom, mask=preg)
                 q1 = tla.div(e1, denom, mask=preg)
@@ -12210,11 +9111,7 @@ def _single_query_softmax(
         sync.m_p.lock(pipe=tla.pipes.MTE3)
         _single_query_insert_nz(
             tla.recast_ptr(pc.ptr + sub * rows * 16, dtype=tla.UInt16),
-            tla.recast_ptr(ub_p.ptr, dtype=tla.UInt16),
-            rows,
-            m,
-            p_pitch,
-            n,
+            tla.recast_ptr(ub_p.ptr, dtype=tla.UInt16), rows, m, p_pitch, n,
         )
         sync.m_p.unlock(pipe=tla.pipes.MTE3)
         _set_both_aiv(sync.p_ready, tla.pipes.MTE3)
@@ -12249,8 +9146,7 @@ def _rolling_hca_qk(buf, slot, cmp_width, sync, inline_records: tla.Constexpr[bo
     dt = buf.l1_q.dtype
     with tla.cube():
         q_l1 = tla.make_tensor(
-            _q_slot_ptr(buf, 2 * slot),
-            tla.make_layout_with_tag((m, HEAD_DIM), dt, tla.arch.zN),
+            _q_slot_ptr(buf, 2 * slot), tla.make_layout_with_tag((m, HEAD_DIM), dt, tla.arch.zN),
         )
         acc = buf.l0c_s + slot * m * width
         s_l0 = tla.make_tensor(acc, tla.make_layout_with_tag((m, width), tla.Float32, tla.arch.L0Clayout))
@@ -12299,9 +9195,7 @@ def _rolling_hca_qk(buf, slot, cmp_width, sync, inline_records: tla.Constexpr[bo
         else:
             tla.wait_flag(sync.s_mm_ready1)
         tla.copy(
-            s_ub,
-            s_l0,
-            tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
+            s_ub, s_l0, tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.SPLIT_M),
         )
         if slot == 0:
             tla.set_flag(sync.s_fix_done)
@@ -12353,8 +9247,7 @@ def _rolling_hca_pv(buf, out, token, slot, cmp_width, sync, inline_records: tla.
                 else:
                     _k_slot_free(sync, slot)
         acc = tla.make_tensor(
-            buf.l0c_o,
-            tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
+            buf.l0c_o, tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
         )
         dst = tla.make_tensor(
             out.ptr + token * m * HEAD_DIM,
@@ -12367,26 +9260,12 @@ def _rolling_hca_pv(buf, out, token, slot, cmp_width, sync, inline_records: tla.
 
 @tla.kernel
 def sparse_flash_mla_rolling_hca_kernel(
-    q: tla.Tensor,
-    ori_kv: tla.Tensor,
-    cmp_kv: tla.Tensor,
-    ori_bt: tla.Tensor,
-    cmp_bt: tla.Tensor,
-    cu_q: tla.Tensor,
-    cu_kv: tla.Tensor,
-    cu_cmp: tla.Tensor,
-    sinks: tla.Tensor,
-    out: tla.Tensor,
-    lse: tla.Tensor,
-    softmax_scale: tla.Float32,
-    ori_pa_block_size: tla.Constexpr[int],
-    ori_pa_stride: tla.Constexpr[int],
-    cmp_pa_block_size: tla.Constexpr[int],
-    cmp_pa_stride: tla.Constexpr[int],
-    cmp_blk: tla.Constexpr[int],
-    has_sinks: tla.Constexpr[bool],
-    enable_lse: tla.Constexpr[bool],
-    inline_records: tla.Constexpr[bool] = False,
+    q: tla.Tensor, ori_kv: tla.Tensor, cmp_kv: tla.Tensor, ori_bt: tla.Tensor, cmp_bt: tla.Tensor,
+    cu_q: tla.Tensor, cu_kv: tla.Tensor, cu_cmp: tla.Tensor, sinks: tla.Tensor, out: tla.Tensor,
+    lse: tla.Tensor, softmax_scale: tla.Float32, ori_pa_block_size: tla.Constexpr[int],
+    ori_pa_stride: tla.Constexpr[int], cmp_pa_block_size: tla.Constexpr[int],
+    cmp_pa_stride: tla.Constexpr[int], cmp_blk: tla.Constexpr[int], has_sinks: tla.Constexpr[bool],
+    enable_lse: tla.Constexpr[bool], inline_records: tla.Constexpr[bool] = False,
     preprocessing: _KvPreparation | None = None,
 ) -> None:
     m = Q_ROWS
@@ -12418,12 +9297,10 @@ def sparse_flash_mla_rolling_hca_kernel(
         q_rows=Q_ROWS,
     )
     sync = declare_sync(
-        need_lse_war=enable_lse,
-        two_q_slots=True,
-        direct_kv=inline_records,
+        need_lse_war=enable_lse, two_q_slots=True, direct_kv=inline_records,
         need_fused_dequant=inline_records,
     )
-    init_sync(sync, pre_l0c2=True)
+    init_sync(sync)
     init_sync_preload(sync)
     with tla.cube():
         tla.set_flag(sync.q_second_free)
@@ -12442,13 +9319,7 @@ def sparse_flash_mla_rolling_hca_kernel(
     count = count if count < quota else quota
     if count > 0:
         _load_hca_shared_cmp(
-            cmp_kv,
-            cmp_bt,
-            _k_slot_ptr(buf, 2),
-            cmp_len,
-            cmp_pa_block_size,
-            cmp_pa_stride,
-            cmp_blk,
+            cmp_kv, cmp_bt, _k_slot_ptr(buf, 2), cmp_len, cmp_pa_block_size, cmp_pa_stride, cmp_blk,
             sync,
         )
         for step in tla.range(count + 2):
@@ -12459,16 +9330,8 @@ def sparse_flash_mla_rolling_hca_kernel(
                 visible = window_end if window_end < KV_BLOCK else KV_BLOCK
                 load_rolling_q(sync, buf, q, token, m, slot)
                 load_rolling_window(
-                    sync,
-                    buf,
-                    ori_kv,
-                    ori_bt,
-                    window_end,
-                    visible,
-                    slot,
-                    step >= 2,
-                    ori_pa_block_size,
-                    ori_pa_stride,
+                    sync, buf, ori_kv, ori_bt, window_end, visible, slot, step >= 2,
+                    ori_pa_block_size, ori_pa_stride,
                 )
             if step > 0 and step <= count:
                 query = first + step - 1
@@ -12477,35 +9340,15 @@ def sparse_flash_mla_rolling_hca_kernel(
                 compute_visible = compute_end if compute_end < KV_BLOCK else KV_BLOCK
                 _rolling_hca_qk(buf, compute_slot, cmp_blk, sync, inline_records)
                 _single_query_softmax(
-                    buf.l1_p + compute_slot * m * width,
-                    buf.ub_s + compute_slot * rows * pitch,
-                    buf.ub_p,
-                    buf.ub_sum,
-                    buf.ub_max,
-                    sinks,
-                    buf.ub_sink,
-                    0,
-                    m,
-                    width,
-                    compute_visible,
-                    cmp_len,
-                    softmax_scale,
-                    has_sinks,
-                    sync,
-                    True,
-                    True,
+                    buf.l1_p + compute_slot * m * width, buf.ub_s + compute_slot * rows * pitch,
+                    buf.ub_p, buf.ub_sum, buf.ub_max, sinks, buf.ub_sink, 0, m, width,
+                    compute_visible, cmp_len, softmax_scale, has_sinks, sync, True, True,
                 )
                 if enable_lse:
                     lse_copy_out(sync, buf, lse, query, m, rows)
             if step >= 2:
                 _rolling_hca_pv(
-                    buf,
-                    out,
-                    first + step - 2,
-                    (step - 2) % 2,
-                    cmp_blk,
-                    sync,
-                    inline_records,
+                    buf, out, first + step - 2, (step - 2) % 2, cmp_blk, sync, inline_records,
                 )
 
 
@@ -12556,9 +9399,7 @@ def _pooled_output(q):
 def _pooled_lse(device, shape):
     key = (str(device), _stream_id(device), tuple(shape))
     return _pool_acquire(
-        _LSE_POOL,
-        key,
-        _OUT_POOL_SLOTS,
+        _LSE_POOL, key, _OUT_POOL_SLOTS,
         lambda: torch.empty(tuple(shape), dtype=torch.float32, device=device),
     )
 
@@ -12585,21 +9426,15 @@ def _cube_cores(device):
 
 def _tla_tensor(value, layout_tag=None, element_type=None):
     key = (
-        value.device,
-        value.data_ptr(),
-        tuple(value.shape),
-        value.dtype,
-        layout_tag or tla.arch.RowMajor,
-        element_type,
+        value.device, value.data_ptr(), tuple(value.shape), value.dtype,
+        layout_tag or tla.arch.RowMajor, element_type,
     )
     hit = _BINDING_CACHE.get(key)
     if hit is not None:
         return hit[1]
     contiguous = value.contiguous()
     bound = from_dlpack(
-        contiguous,
-        layout_tag=layout_tag or tla.arch.RowMajor,
-        element_type=element_type,
+        contiguous, layout_tag=layout_tag or tla.arch.RowMajor, element_type=element_type,
     )
     bound._torch_storage = contiguous
     if len(_BINDING_CACHE) >= _BINDING_CACHE_LIMIT:
@@ -12657,11 +9492,7 @@ def _metadata_cache_key(value):
 
 def _build_cu(cu, seqused, batch, per_batch, device):
     key = (
-        _metadata_cache_key(cu),
-        _metadata_cache_key(seqused),
-        batch,
-        per_batch,
-        str(device),
+        _metadata_cache_key(cu), _metadata_cache_key(seqused), batch, per_batch, str(device),
     )
     hit = _CU_CACHE.get(key)
     if hit is not None and hit[0] is cu and (hit[1] is seqused):
@@ -12698,10 +9529,7 @@ def _build_cu_impl(cu, seqused, batch, per_batch, device):
 
 def _block_table(bt, kv, device):
     key = (
-        _metadata_cache_key(bt),
-        id(kv),
-        None if kv is None else tuple(kv.shape),
-        str(device),
+        _metadata_cache_key(bt), id(kv), None if kv is None else tuple(kv.shape), str(device),
     )
     hit = _BT_CACHE.get(key)
     if hit is not None and hit[0] is bt and (hit[1] is kv):
@@ -12755,22 +9583,8 @@ def _vectorize_flag(route, layout_kv, ori_kv, cmp_kv, ori_bt, cmp_bt, ori_w, cmp
 
 
 def _fa_s2_max_num(
-    route,
-    cu_q,
-    cu_kv,
-    cu_cmp,
-    ori_topk,
-    cmp_topk,
-    ori_w,
-    cmp_w,
-    ori_mask_mode,
-    win_l,
-    win_r,
-    cmp_mask_mode,
-    cmp_ratio,
-    resid,
-    block_num,
-    g_split,
+    route, cu_q, cu_kv, cu_cmp, ori_topk, cmp_topk, ori_w, cmp_w, ori_mask_mode, win_l, win_r,
+    cmp_mask_mode, cmp_ratio, resid, block_num, g_split,
 ):
     nseq = len(cu_q) - 1
     kv_block = KV_BLOCK
@@ -12884,73 +9698,24 @@ def _bind_record_destination(value, width, indices):
 
 
 def attention_run(
-    q,
-    ori_kv,
-    cmp_kv,
-    ori_sparse_indices,
-    cmp_sparse_indices,
-    ori_block_table,
-    cmp_block_table,
-    cu_seqlens_q,
-    cu_seqlens_ori_kv,
-    cu_seqlens_cmp_kv,
-    seqused_q,
-    seqused_ori_kv,
-    seqused_cmp_kv,
-    cmp_residual_kv,
-    ori_topk_length,
-    cmp_topk_length,
-    sinks,
-    metadata,
-    softmax_scale,
-    cmp_ratio,
-    ori_mask_mode,
-    cmp_mask_mode,
-    ori_win_left,
-    ori_win_right,
-    layout_q,
-    layout_kv,
-    return_softmax_lse,
-    *,
-    compile_only=False,
-    return_plan=False,
-    fused_dequant=0,
-    rolling_records=False,
-    sparse_ori=False,
+    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, ori_block_table, cmp_block_table,
+    cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
+    cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata, softmax_scale, cmp_ratio,
+    ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, layout_q, layout_kv,
+    return_softmax_lse, *, compile_only=False, return_plan=False, fused_dequant=0,
+    rolling_records=False, sparse_ori=False,
 ):
     stream = None if compile_only else _stream_id(q.device)
     sig = (
-        stream,
-        id(q),
-        id(ori_kv),
-        id(cmp_kv),
-        id(ori_sparse_indices),
-        id(cmp_sparse_indices),
-        _metadata_cache_key(ori_block_table),
-        _metadata_cache_key(cmp_block_table),
-        _metadata_cache_key(cu_seqlens_q),
-        _metadata_cache_key(cu_seqlens_ori_kv),
-        _metadata_cache_key(cu_seqlens_cmp_kv),
-        _metadata_cache_key(seqused_q),
-        _metadata_cache_key(seqused_ori_kv),
-        _metadata_cache_key(seqused_cmp_kv),
-        id(cmp_residual_kv),
-        id(ori_topk_length),
-        id(cmp_topk_length),
-        id(sinks),
-        id(metadata),
-        None if softmax_scale is None else float(softmax_scale),
-        int(cmp_ratio),
-        int(ori_mask_mode),
-        int(cmp_mask_mode),
-        int(ori_win_left),
-        int(ori_win_right),
-        str(layout_q),
-        str(layout_kv),
-        bool(return_softmax_lse),
-        bool(compile_only),
-        int(fused_dequant),
-        bool(rolling_records),
+        stream, id(q), id(ori_kv), id(cmp_kv), id(ori_sparse_indices), id(cmp_sparse_indices),
+        _metadata_cache_key(ori_block_table), _metadata_cache_key(cmp_block_table),
+        _metadata_cache_key(cu_seqlens_q), _metadata_cache_key(cu_seqlens_ori_kv),
+        _metadata_cache_key(cu_seqlens_cmp_kv), _metadata_cache_key(seqused_q),
+        _metadata_cache_key(seqused_ori_kv), _metadata_cache_key(seqused_cmp_kv),
+        id(cmp_residual_kv), id(ori_topk_length), id(cmp_topk_length), id(sinks), id(metadata),
+        None if softmax_scale is None else float(softmax_scale), int(cmp_ratio), int(ori_mask_mode),
+        int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), str(layout_q), str(layout_kv),
+        bool(return_softmax_lse), bool(compile_only), int(fused_dequant), bool(rolling_records),
         bool(sparse_ori),
     )
     plan = _LAUNCH_PLAN.get(sig)
@@ -12979,8 +9744,7 @@ def attention_run(
     ori_record_bytes = int(ori_kv.shape[-1]) if ori_records else REC_BYTES
     if ori_records or cmp_records:
         for _name, _kv, _flag in (
-            ("ori_kv", ori_kv, ori_records),
-            ("cmp_kv", cmp_kv, cmp_records),
+            ("ori_kv", ori_kv, ori_records), ("cmp_kv", cmp_kv, cmp_records),
         ):
             if _kv is None or not _flag:
                 continue
@@ -13037,12 +9801,7 @@ def attention_run(
         s1_len = int(q.shape[1])
         total_rows = batch * s1_len
     kv_bs = _describe_kv(
-        "ori_kv",
-        ori_kv,
-        ori_block_table,
-        cu_seqlens_ori_kv,
-        seqused_ori_kv,
-        layout_kv,
+        "ori_kv", ori_kv, ori_block_table, cu_seqlens_ori_kv, seqused_ori_kv, layout_kv,
     )
     if paged and ori_block_table.shape[0] != batch:
         raise ValueError("ori_block_table batch mismatch")
@@ -13051,22 +9810,13 @@ def attention_run(
         if not cmp_records:
             _check_tensor("cmp_kv", cmp_kv, dtype)
         cmp_bs = _describe_kv(
-            "cmp_kv",
-            cmp_kv,
-            cmp_block_table,
-            cu_seqlens_cmp_kv,
-            seqused_cmp_kv,
-            layout_kv,
+            "cmp_kv", cmp_kv, cmp_block_table, cu_seqlens_cmp_kv, seqused_cmp_kv, layout_kv,
         )
     for name, value in (
-        ("ori_sparse_indices", ori_sparse_indices),
-        ("cmp_sparse_indices", cmp_sparse_indices),
-        ("ori_topk_length", ori_topk_length),
-        ("cmp_topk_length", cmp_topk_length),
-        ("seqused_q", seqused_q),
-        ("seqused_ori_kv", seqused_ori_kv),
-        ("seqused_cmp_kv", seqused_cmp_kv),
-        ("cmp_residual_kv", cmp_residual_kv),
+        ("ori_sparse_indices", ori_sparse_indices), ("cmp_sparse_indices", cmp_sparse_indices),
+        ("ori_topk_length", ori_topk_length), ("cmp_topk_length", cmp_topk_length),
+        ("seqused_q", seqused_q), ("seqused_ori_kv", seqused_ori_kv),
+        ("seqused_cmp_kv", seqused_cmp_kv), ("cmp_residual_kv", cmp_residual_kv),
     ):
         if value is not None:
             _check_tensor(name, value, torch.int32)
@@ -13115,8 +9865,7 @@ def attention_run(
         output = _pooled_output(q)
         lse = (
             _pooled_lse(
-                device,
-                (1, total_rows, heads) if layout_q == "TND" else (batch, 1, s1_len, heads),
+                device, (1, total_rows, heads) if layout_q == "TND" else (batch, 1, s1_len, heads),
             )
             if want_lse
             else zero_len
@@ -13159,7 +9908,12 @@ def attention_run(
     ):
         g_split = 1
     if g_split == 1 and heads % 4 == 0 and (int(cu_q[-1]) == 1):
-        g_split = 4 if route in ("swa", "hca") else 2
+        # 单 token decode 把 Q 行拆给多个核：SWA 与 64 头以上的 HCA 走 4 路，
+        # 其余小头数走 2 路（每组 m>=2，避免 4 路时 m=1 的 cube 退化）。
+        if route == "swa" or (route == "hca" and heads >= 64):
+            g_split = 4
+        else:
+            g_split = 2
     block_num = min(_cube_cores(device), WS_BLOCKS)
     if (
         route == "swa"
@@ -13286,14 +10040,8 @@ def attention_run(
     )
     kv_layout = _LAYOUT_CONST[layout_kv]
     is_vec = _vectorize_flag(
-        route,
-        layout_kv,
-        ori_kv,
-        cmp_kv if has_cmp else ori_kv,
-        ori_block_table,
-        cmp_block_table if has_cmp else None,
-        ori_w,
-        cmp_w,
+        route, layout_kv, ori_kv, cmp_kv if has_cmp else ori_kv, ori_block_table,
+        cmp_block_table if has_cmp else None, ori_w, cmp_w,
     )
     tiling = _scratch(device, 4, i32, zero=True)
     if not (split_records or batched_records):
@@ -13303,21 +10051,8 @@ def attention_run(
         cmp_topk = [int(v) for v in cmp_topk_length.reshape(-1).tolist()] if cmp_topk_length is not None else None
         resid_list = [int(v) for v in resid.reshape(-1).tolist()]
         tiling[1] = _fa_s2_max_num(
-            route,
-            cu_q,
-            cu_kv,
-            cu_cmp,
-            ori_topk,
-            cmp_topk,
-            ori_w,
-            cmp_w,
-            ori_mask_mode,
-            int(ori_win_left),
-            int(ori_win_right),
-            cmp_mask_mode,
-            cmp_ratio,
-            resid_list,
-            block_num,
+            route, cu_q, cu_kv, cu_cmp, ori_topk, cmp_topk, ori_w, cmp_w, ori_mask_mode,
+            int(ori_win_left), int(ori_win_right), cmp_mask_mode, cmp_ratio, resid_list, block_num,
             g_split,
         )
     scale_t = tla.Float32(scale_value)
@@ -13364,30 +10099,14 @@ def attention_run(
         bc_stride = m_rows * HEAD_DIM + rows8 * 2
         bc_ws = _scratch(device, block_num * 2 * bc_stride, f32)
         tensor_args = (
-            _tla_tensor(q2),
-            t_kv,
-            _tla_tensor(bt_o_t),
-            _tla_tensor(sinks_use),
-            _tla_tensor(cu_q_t),
-            _tla_tensor(cu_kv_t),
-            _tla_tensor(out2),
-            _tla_tensor(lse_flat),
-            _tla_tensor(tiling),
+            _tla_tensor(q2), t_kv, _tla_tensor(bt_o_t), _tla_tensor(sinks_use), _tla_tensor(cu_q_t),
+            _tla_tensor(cu_kv_t), _tla_tensor(out2), _tla_tensor(lse_flat), _tla_tensor(tiling),
             _tla_tensor(bc_ws),
         )
         tensor_shapes = [
             tuple(t.shape)
             for t in (
-                q2,
-                kv2,
-                bt_o_t,
-                sinks_use,
-                cu_q_t,
-                cu_kv_t,
-                out2,
-                lse_flat,
-                tiling,
-                bc_ws,
+                q2, kv2, bt_o_t, sinks_use, cu_q_t, cu_kv_t, out2, lse_flat, tiling, bc_ws,
             )
         ]
         balance_task_ranges = rolling_records and 0 < _n_task % block_num <= block_num // 4
@@ -13445,27 +10164,11 @@ def attention_run(
         )
         if rolling_hca:
             inputs = (
-                q2,
-                kv2,
-                cmp2,
-                bt_o_t,
-                bt_c_t,
-                cu_q_t,
-                cu_kv_t,
-                cu_cmp_t,
-                sinks_use,
-                out2,
-                lse_flat,
+                q2, kv2, cmp2, bt_o_t, bt_c_t, cu_q_t, cu_kv_t, cu_cmp_t, sinks_use, out2, lse_flat,
             )
             tensor_args, tensor_shapes = _bind_launch_arguments(inputs)
             const_args = (
-                pa_o_bs,
-                pa_o_stride,
-                pa_c_bs,
-                pa_c_stride,
-                cmp_blk,
-                bool(has_sinks),
-                want_lse,
+                pa_o_bs, pa_o_stride, pa_c_bs, pa_c_stride, cmp_blk, bool(has_sinks), want_lse,
                 rolling_records,
             )
             kernel_fn = sparse_flash_mla_rolling_hca_kernel
@@ -13476,42 +10179,15 @@ def attention_run(
             lse_e = lse_use
             tensor_args, tensor_shapes = _bind_launch_arguments(
                 (
-                    q_hca,
-                    kv2,
-                    cmp2,
-                    bt_o_t,
-                    bt_c_t,
-                    cu_q_t,
-                    cu_kv_t,
-                    cu_cmp_t,
-                    resid,
-                    sinks_hca,
-                    out_e,
-                    lse_e,
-                    tiling,
+                    q_hca, kv2, cmp2, bt_o_t, bt_c_t, cu_q_t, cu_kv_t, cu_cmp_t, resid, sinks_hca,
+                    out_e, lse_e, tiling,
                 )
             )
             const_args = (
-                heads_e,
-                HEAD_DIM,
-                num_seqs,
-                cmp_ratio,
-                cmp_mask_mode,
-                ori_mask_mode,
-                int(ori_win_left),
-                int(ori_win_right),
-                pa_o_bs,
-                pa_o_stride,
-                pa_o_max,
-                pa_o_pages,
-                pa_c_bs,
-                pa_c_stride,
-                pa_c_max,
-                pa_c_pages,
-                g_split,
-                has_sinks,
-                1 if want_lse else 0,
-                int(cmp_blk),
+                heads_e, HEAD_DIM, num_seqs, cmp_ratio, cmp_mask_mode, ori_mask_mode,
+                int(ori_win_left), int(ori_win_right), pa_o_bs, pa_o_stride, pa_o_max, pa_o_pages,
+                pa_c_bs, pa_c_stride, pa_c_max, pa_c_pages, g_split, has_sinks,
+                1 if want_lse else 0, int(cmp_blk),
             )
             kernel_fn = sparse_flash_mla_hca_kernel
     elif route == "csa":
@@ -13614,17 +10290,8 @@ def attention_run(
                 _tla_tensor(idx),
                 _tla_tensor(topk),
                 _FoldConfig(
-                    run_rows,
-                    cu_kv[-1],
-                    cu_cmp[-1],
-                    cmp_w,
-                    mark_span,
-                    chunk_rows,
-                    paired_prefix,
-                    overlap_folded_pv,
-                    center_pair_tail,
-                    trailing_tail_queries,
-                    paired_fold,
+                    run_rows, cu_kv[-1], cu_cmp[-1], cmp_w, mark_span, chunk_rows, paired_prefix,
+                    overlap_folded_pv, center_pair_tail, trailing_tail_queries, paired_fold,
                 ),
             )
             idx, topk = (folded_idx, folded_topk)
@@ -13644,44 +10311,18 @@ def attention_run(
         if cmp_records:
             cmp_etype = tla.Int8 if cmp2.dtype == torch.int8 else tla.Float8E4M3FN
         tensor_args = (
-            _tla_tensor(q_use),
-            _tla_tensor(kv2, element_type=ori_etype),
-            _tla_tensor(cmp2, element_type=cmp_etype),
-            _tla_tensor(bt_o_t),
-            _tla_tensor(bt_c_t),
-            _tla_tensor(idx),
-            _tla_tensor(topk),
-            _tla_tensor(cu_q_t),
-            _tla_tensor(cu_kv_t),
-            _tla_tensor(cu_cmp_t),
-            _tla_tensor(resid),
-            _tla_tensor(sinks_use2),
-            _tla_tensor(out_use),
-            _tla_tensor(lse_use),
-            _tla_tensor(tiling),
-            _tla_tensor(ws),
+            _tla_tensor(q_use), _tla_tensor(kv2, element_type=ori_etype),
+            _tla_tensor(cmp2, element_type=cmp_etype), _tla_tensor(bt_o_t), _tla_tensor(bt_c_t),
+            _tla_tensor(idx), _tla_tensor(topk), _tla_tensor(cu_q_t), _tla_tensor(cu_kv_t),
+            _tla_tensor(cu_cmp_t), _tla_tensor(resid), _tla_tensor(sinks_use2),
+            _tla_tensor(out_use), _tla_tensor(lse_use), _tla_tensor(tiling), _tla_tensor(ws),
             _tla_tensor(cmp_phy),
         )
         tensor_shapes = [
             tuple(t.shape)
             for t in (
-                q_use,
-                kv2,
-                cmp2,
-                bt_o_t,
-                bt_c_t,
-                idx,
-                topk,
-                cu_q_t,
-                cu_kv_t,
-                cu_cmp_t,
-                resid,
-                sinks_use2,
-                out_use,
-                lse_use,
-                tiling,
-                ws,
-                cmp_phy,
+                q_use, kv2, cmp2, bt_o_t, bt_c_t, idx, topk, cu_q_t, cu_kv_t, cu_cmp_t, resid,
+                sinks_use2, out_use, lse_use, tiling, ws, cmp_phy,
             )
         ]
         q_span = cu_q[1]
@@ -13750,26 +10391,9 @@ def attention_run(
             tensor_args = tensor_args[:10] + tensor_args[11:14] + tensor_args[15:]
             tensor_shapes = tensor_shapes[:10] + tensor_shapes[11:14] + tensor_shapes[15:]
             const_args = (
-                num_seqs,
-                cmp_w,
-                pa_o_bs,
-                pa_o_max,
-                pa_c_bs,
-                pa_c_max,
-                has_sinks,
-                want_lse,
-                q_span,
-                uniform_ori,
-                uniform_cmp,
-                batched_records,
-                cmp_fp4,
-                full_ori,
-                dense_cmp,
-                dense_ori,
-                sparse_ori,
-                cmp_ratio,
-                ori_record_bytes,
-                win_span,
+                num_seqs, cmp_w, pa_o_bs, pa_o_max, pa_c_bs, pa_c_max, has_sinks, want_lse, q_span,
+                uniform_ori, uniform_cmp, batched_records, cmp_fp4, full_ori, dense_cmp, dense_ori,
+                sparse_ori, cmp_ratio, ori_record_bytes, win_span,
             )
             kernel_fn = sparse_flash_mla_csa_batched_kernel
     elif route == "os":
@@ -13778,39 +10402,14 @@ def attention_run(
         ori_phy = torch.zeros(run_rows * phy_w, dtype=torch.int64, device=device)
         tensor_args, tensor_shapes = _bind_launch_arguments(
             (
-                q2,
-                kv2,
-                bt_o_t,
-                idx,
-                topk,
-                cu_q_t,
-                cu_kv_t,
-                sinks_use,
-                out2,
-                lse_flat,
-                tiling,
-                ws,
+                q2, kv2, bt_o_t, idx, topk, cu_q_t, cu_kv_t, sinks_use, out2, lse_flat, tiling, ws,
                 ori_phy,
             )
         )
         const_args = (
-            heads,
-            HEAD_DIM,
-            num_seqs,
-            ori_w,
-            ori_mask_mode,
-            int(ori_win_left),
-            int(ori_win_right),
-            1 if want_lse else 0,
-            pa_o_bs,
-            pa_o_stride,
-            pa_o_max,
-            g_split,
-            has_sinks,
-            1,
-            kv_layout,
-            is_vec,
-            phy_w,
+            heads, HEAD_DIM, num_seqs, ori_w, ori_mask_mode, int(ori_win_left), int(ori_win_right),
+            1 if want_lse else 0, pa_o_bs, pa_o_stride, pa_o_max, g_split, has_sinks, 1, kv_layout,
+            is_vec, phy_w,
         )
         kernel_fn = sparse_flash_mla_ori_sparse_kernel
     else:
@@ -13822,73 +10421,27 @@ def attention_run(
         cmp_phy = torch.zeros(run_rows * cmp_phy_w, dtype=torch.int64, device=device)
         tensor_args, tensor_shapes = _bind_launch_arguments(
             (
-                q2,
-                kv2,
-                cmp2,
-                bt_o_t,
-                bt_c_t,
-                ori_idx,
-                ori_topk,
-                cmp_idx,
-                cmp_topk,
-                cu_q_t,
-                cu_kv_t,
-                cu_cmp_t,
-                resid,
-                sinks_use,
-                out2,
-                lse_flat,
-                tiling,
-                ws,
-                ori_phy,
-                cmp_phy,
+                q2, kv2, cmp2, bt_o_t, bt_c_t, ori_idx, ori_topk, cmp_idx, cmp_topk, cu_q_t,
+                cu_kv_t, cu_cmp_t, resid, sinks_use, out2, lse_flat, tiling, ws, ori_phy, cmp_phy,
             )
         )
         const_args = (
-            heads,
-            HEAD_DIM,
-            num_seqs,
-            ori_w,
-            cmp_w,
-            ori_mask_mode,
-            int(ori_win_left),
-            int(ori_win_right),
-            cmp_mask_mode,
-            cmp_ratio,
-            pa_o_bs,
-            pa_o_stride,
-            pa_o_max,
-            pa_c_bs,
-            pa_c_stride,
-            pa_c_max,
-            g_split,
-            has_sinks,
-            1 if want_lse else 0,
-            1,
-            kv_layout,
-            is_vec,
-            ori_phy_w,
-            cmp_phy_w,
+            heads, HEAD_DIM, num_seqs, ori_w, cmp_w, ori_mask_mode, int(ori_win_left),
+            int(ori_win_right), cmp_mask_mode, cmp_ratio, pa_o_bs, pa_o_stride, pa_o_max, pa_c_bs,
+            pa_c_stride, pa_c_max, g_split, has_sinks, 1 if want_lse else 0, 1, kv_layout, is_vec,
+            ori_phy_w, cmp_phy_w,
         )
         kernel_fn = sparse_flash_mla_ori_cmp_sparse_kernel
     if cmp_fp4 and kernel_fn is not sparse_flash_mla_csa_batched_kernel:
         raise ValueError("FP4 compressed records require the batched CSA decode path")
     key = (
-        id(kernel_fn),
-        str(device),
-        str(dtype),
-        kv2.dtype,
-        None if cmp2 is None else cmp2.dtype,
-        tuple(tensor_shapes),
-        tuple((int(v) for v in const_args)),
+        id(kernel_fn), str(device), str(dtype), kv2.dtype, None if cmp2 is None else cmp2.dtype,
+        tuple(tensor_shapes), tuple((int(v) for v in const_args)),
     )
     record_kernel = kernel_fn in (
-        sparse_flash_mla_swa_kernel,
-        sparse_flash_mla_hca_kernel,
-        sparse_flash_mla_rolling_hca_kernel,
-        sparse_flash_mla_csa_kernel,
-        sparse_flash_mla_ori_sparse_kernel,
-        sparse_flash_mla_ori_cmp_sparse_kernel,
+        sparse_flash_mla_swa_kernel, sparse_flash_mla_hca_kernel,
+        sparse_flash_mla_rolling_hca_kernel, sparse_flash_mla_csa_kernel,
+        sparse_flash_mla_ori_sparse_kernel, sparse_flash_mla_ori_cmp_sparse_kernel,
     )
     extra = ()
     if record_kernel:
@@ -13963,25 +10516,13 @@ _FUSED_MAX_Q_ROWS = 128
 _BATCHED_CSA_MAX_Q_ROWS = 16384
 _FUSED_MAX_Q_SPAN = _BATCHED_CSA_MAX_Q_ROWS
 _FUSED_MAX_WIN = 512
-# 纯 SWA：≤64 行走廊窗口记录 kernel（单条 query 延迟更低），更大 T 改走 CSA 批量
-# 记录 kernel（合成 0 长度压缩侧），其内部反量化流水吞吐更高。
-_SWA_RECORDS_MAX_ROWS = 64
 # 纯 SWA 大 T 复用 CSA 批量 kernel 时合成的全零压缩侧缓存（每设备一份）。
 _SWA_CMP_ZERO = {}
 
 
 def _fused_dequant_ok(
-    q,
-    ori_kv,
-    cmp_kv,
-    layout_kv,
-    ori_sparse_indices,
-    cmp_sparse_indices,
-    ori_mask_mode,
-    ori_win_left,
-    topk_value_mode,
-    *,
-    batched_decode=False,
+    q, ori_kv, cmp_kv, layout_kv, ori_sparse_indices, cmp_sparse_indices, ori_mask_mode,
+    ori_win_left, topk_value_mode, *, batched_decode=False,
 ):
     if not _FUSED_DEQUANT:
         return False
@@ -14011,20 +10552,8 @@ def _fused_dequant_ok(
 
 
 def _batched_csa_ok(
-    q,
-    ori_kv,
-    cmp_kv,
-    cmp_idx,
-    layout_q,
-    layout_kv,
-    ori_mask,
-    cmp_mask,
-    win_left,
-    win_right,
-    cu_q,
-    q_used,
-    cu_ori,
-    ori_used,
+    q, ori_kv, cmp_kv, cmp_idx, layout_q, layout_kv, ori_mask, cmp_mask, win_left, win_right, cu_q,
+    q_used, cu_ori, ori_used,
 ):
     if (
         layout_q not in ("TND", "BSND")
@@ -14101,12 +10630,7 @@ def _flat_window_pages(src_kv, seqused, act_q, win_left, win_right, cu=None):
     """Pages of a packed TND buffer that a causal window can touch, in row space."""
     rows = int(src_kv.shape[0])
     key = (
-        "flat_window",
-        _metadata_cache_key(seqused),
-        _metadata_cache_key(cu),
-        rows,
-        act_q,
-        win_left,
+        "flat_window", _metadata_cache_key(seqused), _metadata_cache_key(cu), rows, act_q, win_left,
         win_right,
     )
     hit = _PAGE_CACHE.get(key)
@@ -14153,20 +10677,8 @@ def _flat_window_pages(src_kv, seqused, act_q, win_left, win_right, cu=None):
 
 
 def _used_pages(
-    src_kv,
-    layout_kv,
-    seqused,
-    block_table,
-    ratio=1,
-    residual=None,
-    side="ori",
-    mask_mode=0,
-    win_left=-1,
-    win_right=-1,
-    act_q=0,
-    has_sparse=False,
-    flat_pages=False,
-    flat_cu=None,
+    src_kv, layout_kv, seqused, block_table, ratio=1, residual=None, side="ori", mask_mode=0,
+    win_left=-1, win_right=-1, act_q=0, has_sparse=False, flat_pages=False, flat_cu=None,
 ):
     if layout_kv != "PA_BBND":
         if (
@@ -14184,28 +10696,15 @@ def _used_pages(
             and int(src_kv.shape[0]) % KV_BLOCK == 0
         ):
             return _flat_window_pages(
-                src_kv,
-                seqused,
-                int(act_q),
-                int(win_left),
-                int(win_right),
-                flat_cu,
+                src_kv, seqused, int(act_q), int(win_left), int(win_right), flat_cu,
             )
         return None
     if seqused is None or block_table is None:
         return None
     key = (
-        _metadata_cache_key(block_table),
-        _metadata_cache_key(seqused),
-        _metadata_cache_key(residual),
-        tuple(block_table.shape),
-        int(ratio),
-        side,
-        int(mask_mode),
-        int(win_left),
-        int(win_right),
-        int(act_q),
-        bool(has_sparse),
+        _metadata_cache_key(block_table), _metadata_cache_key(seqused),
+        _metadata_cache_key(residual), tuple(block_table.shape), int(ratio), side, int(mask_mode),
+        int(win_left), int(win_right), int(act_q), bool(has_sparse),
     )
     hit = _PAGE_CACHE.get(key)
     if hit is not None and hit[0] is block_table and (hit[1] is seqused) and (hit[2] is residual):
@@ -14291,45 +10790,19 @@ def _topk_length(indices, given, dtype=torch.int32):
 
 
 def run(
-    q,
-    quant_mode,
-    ori_kv=None,
-    cmp_kv=None,
-    ori_sparse_indices=None,
-    cmp_sparse_indices=None,
-    ori_block_table=None,
-    cmp_block_table=None,
-    cu_seqlens_q=None,
-    cu_seqlens_ori_kv=None,
-    cu_seqlens_cmp_kv=None,
-    seqused_q=None,
-    seqused_ori_kv=None,
-    seqused_cmp_kv=None,
-    cmp_residual_kv=None,
-    ori_topk_length=None,
-    cmp_topk_length=None,
-    sinks=None,
-    metadata=None,
-    rope_head_dim=None,
-    softmax_scale=None,
-    cmp_ratio=1,
-    ori_mask_mode=0,
-    cmp_mask_mode=0,
-    ori_win_left=-1,
-    ori_win_right=-1,
-    layout_q="BSND",
-    layout_kv="BSND",
-    topk_value_mode=1,
-    return_softmax_lse=False,
-    return_plan=False,
-    _sparse_ori=False,
+    q, quant_mode, ori_kv=None, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=None,
+    ori_block_table=None, cmp_block_table=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None,
+    cu_seqlens_cmp_kv=None, seqused_q=None, seqused_ori_kv=None, seqused_cmp_kv=None,
+    cmp_residual_kv=None, ori_topk_length=None, cmp_topk_length=None, sinks=None, metadata=None,
+    rope_head_dim=None, softmax_scale=None, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
+    ori_win_left=-1, ori_win_right=-1, layout_q="BSND", layout_kv="BSND", topk_value_mode=1,
+    return_softmax_lse=False, return_plan=False, _sparse_ori=False,
 ):
     """Run mixed-quantized MLA on the current NPU stream."""
     # 记录路径固定为 544B/320B：纯 SWA 窗口（无 cmp）也可直供 swa kernel 内联反量化。
     rolling_records = _swa_records_ok(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-        layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-        ori_win_left, ori_win_right, topk_value_mode,
+        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+        ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
     )
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
@@ -14385,7 +10858,6 @@ def run(
             return (_empty_out, _empty_lse,
                     (lambda: None, lambda: None, _empty_out, _empty_lse))
         return (_empty_out, _empty_lse)
-    dtype_q = q.dtype
     # heads<4（例如 n1=1）时 m=head_num//g_split<4，PV/score 的 M 无法落进 cube 的
     # 16 行分形与 SPLIT_M 半区（实测 heads=1 触发 CUBE 指令非法）。这里在 host 侧
     # 把 head 维补到 16：q 补零、sinks 补 -inf，算完只回写真实 head。
@@ -14449,71 +10921,47 @@ def run(
     # 纯 SWA 大 T：合成 0 长度压缩侧，复用 CSA 批量记录 kernel 的吞吐流水。
     if not rolling_records:
         _swa_cmp = _swa_via_csa_args(
-            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-            layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-            ori_win_left, ori_win_right, topk_value_mode,
+            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+            ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
             cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
         )
         if _swa_cmp is not None:
             _c_kv, _c_bt, _c_idx, _c_topk, _c_used = _swa_cmp
             return run(
-                q, quant_mode,
-                ori_kv=ori_kv, cmp_kv=_c_kv,
-                ori_sparse_indices=ori_sparse_indices,
-                cmp_sparse_indices=_c_idx,
-                ori_block_table=ori_block_table, cmp_block_table=_c_bt,
-                cu_seqlens_q=cu_seqlens_q,
-                cu_seqlens_ori_kv=cu_seqlens_ori_kv,
-                cu_seqlens_cmp_kv=None,
-                seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
-                seqused_cmp_kv=_c_used,
-                cmp_residual_kv=None,
-                ori_topk_length=ori_topk_length,
-                cmp_topk_length=_c_topk,
-                sinks=sinks, metadata=metadata, rope_head_dim=rope_head_dim,
-                softmax_scale=softmax_scale, cmp_ratio=1,
-                ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode,
-                ori_win_left=ori_win_left, ori_win_right=ori_win_right,
-                layout_q=layout_q, layout_kv=layout_kv,
-                topk_value_mode=topk_value_mode,
-                return_softmax_lse=return_softmax_lse,
+                q, quant_mode, ori_kv=ori_kv, cmp_kv=_c_kv, ori_sparse_indices=ori_sparse_indices,
+                cmp_sparse_indices=_c_idx, ori_block_table=ori_block_table, cmp_block_table=_c_bt,
+                cu_seqlens_q=cu_seqlens_q, cu_seqlens_ori_kv=cu_seqlens_ori_kv,
+                cu_seqlens_cmp_kv=None, seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
+                seqused_cmp_kv=_c_used, cmp_residual_kv=None, ori_topk_length=ori_topk_length,
+                cmp_topk_length=_c_topk, sinks=sinks, metadata=metadata,
+                rope_head_dim=rope_head_dim, softmax_scale=softmax_scale, cmp_ratio=1,
+                ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
+                ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
+                topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
                 return_plan=return_plan,
             )
     # OS 稀疏索引（无 cmp）：合成 0 长度压缩侧，改走 CSA 批量记录 kernel。
     if not rolling_records and not _sparse_ori:
         _os_cmp = _os_via_csa_args(
-            q, ori_kv, ori_sparse_indices, ori_topk_length,
-            layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-            ori_win_left, ori_win_right, topk_value_mode,
-            cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
+            q, ori_kv, ori_sparse_indices, ori_topk_length, layout_q, layout_kv, ori_mask_mode,
+            cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
+            cu_seqlens_ori_kv, seqused_ori_kv,
         )
         if _os_cmp is not None:
             _o_kv, _o_bt, _o_used = _os_cmp
             return run(
-                q, quant_mode,
-                ori_kv=ori_kv, cmp_kv=_o_kv,
-                ori_sparse_indices=None,
-                cmp_sparse_indices=ori_sparse_indices,
-                ori_block_table=ori_block_table, cmp_block_table=_o_bt,
-                cu_seqlens_q=cu_seqlens_q,
-                cu_seqlens_ori_kv=cu_seqlens_ori_kv,
-                cu_seqlens_cmp_kv=None,
-                seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
-                seqused_cmp_kv=_o_used,
-                cmp_residual_kv=None,
-                ori_topk_length=None,
-                cmp_topk_length=ori_topk_length,
-                sinks=sinks, metadata=metadata, rope_head_dim=rope_head_dim,
-                softmax_scale=softmax_scale, cmp_ratio=1,
-                ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode,
-                ori_win_left=ori_win_left, ori_win_right=ori_win_right,
-                layout_q=layout_q, layout_kv=layout_kv,
-                topk_value_mode=topk_value_mode,
-                return_softmax_lse=return_softmax_lse,
-                return_plan=return_plan,
-                _sparse_ori=True,
+                q, quant_mode, ori_kv=ori_kv, cmp_kv=_o_kv, ori_sparse_indices=None,
+                cmp_sparse_indices=ori_sparse_indices, ori_block_table=ori_block_table,
+                cmp_block_table=_o_bt, cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=None, seqused_q=seqused_q,
+                seqused_ori_kv=seqused_ori_kv, seqused_cmp_kv=_o_used, cmp_residual_kv=None,
+                ori_topk_length=None, cmp_topk_length=ori_topk_length, sinks=sinks,
+                metadata=metadata, rope_head_dim=rope_head_dim, softmax_scale=softmax_scale,
+                cmp_ratio=1, ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode,
+                ori_win_left=ori_win_left, ori_win_right=ori_win_right, layout_q=layout_q,
+                layout_kv=layout_kv, topk_value_mode=topk_value_mode,
+                return_softmax_lse=return_softmax_lse, return_plan=return_plan, _sparse_ori=True,
             )
-    dtype_q = q.dtype
     # 纯窗口 no-cmp 场景由 544 记录入口先做反量化；大 T 已在上面转批量 kernel。
     fused = _fused_dequant_ok(
         q,
@@ -14526,37 +10974,16 @@ def run(
         ori_win_left,
         topk_value_mode,
         batched_decode=_batched_csa_ok(
-            q,
-            ori_kv,
-            cmp_kv,
-            cmp_sparse_indices,
-            layout_q,
-            layout_kv,
-            ori_mask_mode,
-            cmp_mask_mode,
-            ori_win_left,
-            ori_win_right,
-            cu_seqlens_q,
-            seqused_q,
-            cu_seqlens_ori_kv,
+            q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+            cmp_mask_mode, ori_win_left, ori_win_right, cu_seqlens_q, seqused_q, cu_seqlens_ori_kv,
             seqused_ori_kv,
         ),
-    )
-    sparse_short = (
-        cmp_kv is not None
-        and cmp_sparse_indices is not None
-        and (cmp_topk_length is not None)
-        and (cmp_sparse_indices.dtype == cmp_topk_length.dtype == torch.int32)
-        and (cmp_sparse_indices.numel() >= 64)
-        and (cmp_topk_length.numel() == 1)
-        and (int(topk_value_mode) == 1)
     )
     if rolling_records:
         fused = 2 if cmp_kv is None else 3
     elif fused == 0 and _os_records_ok(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-        layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-        ori_win_left, ori_win_right, topk_value_mode,
+        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+        ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
     ):
         # OS 路由：544B 记录直供 ori-sparse kernel（按索引 gather + 内联反量化）。
         fused = 2
@@ -14594,37 +11021,13 @@ def run(
             _META_VIEW[key] = (metadata, meta)
     scale = 512 ** (-0.5) if softmax_scale is None else float(softmax_scale)
     return attention_run(
-        q,
-        ori_k,
-        cmp_k,
-        ori_sparse_indices,
-        cmp_sparse_indices,
-        ori_bt_use,
-        cmp_bt_use,
-        cu_seqlens_q,
-        cu_seqlens_ori_kv,
-        cu_seqlens_cmp_kv,
-        seqused_q,
-        seqused_ori_kv,
-        seqused_cmp_kv,
-        cmp_residual_kv,
-        _topk_length(ori_sparse_indices, ori_topk_length),
-        _topk_length(cmp_sparse_indices, cmp_topk_length),
-        sinks,
-        meta,
-        scale,
-        int(cmp_ratio),
-        int(ori_mask_mode),
-        int(cmp_mask_mode),
-        int(ori_win_left),
-        int(ori_win_right),
-        layout_q,
-        layout_kv,
-        bool(return_softmax_lse),
-        return_plan=bool(return_plan),
-        fused_dequant=fused,
-        rolling_records=rolling_records,
-        sparse_ori=bool(_sparse_ori),
+        q, ori_k, cmp_k, ori_sparse_indices, cmp_sparse_indices, ori_bt_use, cmp_bt_use,
+        cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv,
+        seqused_cmp_kv, cmp_residual_kv, _topk_length(ori_sparse_indices, ori_topk_length),
+        _topk_length(cmp_sparse_indices, cmp_topk_length), sinks, meta, scale, int(cmp_ratio),
+        int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), layout_q,
+        layout_kv, bool(return_softmax_lse), return_plan=bool(return_plan), fused_dequant=fused,
+        rolling_records=rolling_records, sparse_ori=bool(_sparse_ori),
     )
 
 
@@ -14687,8 +11090,7 @@ CMP_GROUP = 16
 
 # FP4 E2M1 的 16 个编码值（bit3 为符号位，低 3 位为指数/尾数）。
 _FP4_TABLE = (
-    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
-    -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
 )
 _FP4_LUT = {}
 
@@ -14870,24 +11272,21 @@ extern "C" {
 @tla.extern(source=_DEQUANT_SOURCE, name="dequant_ori_rows_nd")
 def _dequant_ori_rows_nd(
     raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
-    rows: tla.Int32,
+    out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub], rows: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_DEQUANT_SOURCE, name="dequant_ori_rows_nd_f16")
 def _dequant_ori_rows_nd_f16(
     raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    out: tla.Pointer[tla.Float16, tla.AddressSpace.ub],
-    rows: tla.Int32,
+    out: tla.Pointer[tla.Float16, tla.AddressSpace.ub], rows: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_DEQUANT_SOURCE, name="dequant_cmp_rows_nd")
 def _dequant_cmp_rows_nd(
     raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
-    rows: tla.Int32,
+    out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub], rows: tla.Int32,
 ) -> None: ...
 
 
@@ -14900,13 +11299,8 @@ def _row_major(ptr, rows, cols):
 
 @tla.kernel
 def dequant_records_kernel(
-    records: tla.Tensor,
-    out: tla.Tensor,
-    total: tla.Constexpr[int],
-    tiles: tla.Constexpr[int],
-    tile_rows: tla.Constexpr[int],
-    fp4: tla.Constexpr[bool],
-    f16: tla.Constexpr[bool],
+    records: tla.Tensor, out: tla.Tensor, total: tla.Constexpr[int], tiles: tla.Constexpr[int],
+    tile_rows: tla.Constexpr[int], fp4: tla.Constexpr[bool], f16: tla.Constexpr[bool],
 ) -> None:
     """把 [total, 544/320] 记录反量化为 [total, 512] bf16/fp16。"""
     rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
@@ -15012,15 +11406,8 @@ def _dequant_launch(kv, fp4, dtype=torch.bfloat16):
     bufout = from_dlpack(out, layout_tag=tla.arch.RowMajor)
     if executor is None:
         executor = tla.compile(
-            dequant_records_kernel,
-            bufin,
-            bufout,
-            total,
-            tiles,
-            tile_rows,
-            bool(fp4),
-            bool(use_f16),
-            options="--npu-arch 3510",
+            dequant_records_kernel, bufin, bufout, total, tiles, tile_rows, bool(fp4),
+            bool(use_f16), options="--npu-arch 3510",
         )
         if len(_DEQUANT_EXEC) >= 32:
             _DEQUANT_EXEC.clear()
@@ -15290,67 +11677,21 @@ def _compact_records(kv, pages, fp4, dtype=torch.bfloat16):
 
 
 def _swa_records_ok(
-    q,
-    ori_kv,
-    cmp_kv,
-    ori_sparse_indices,
-    cmp_sparse_indices,
-    layout_q,
-    layout_kv,
-    ori_mask_mode,
-    cmp_mask_mode,
-    ori_win_left,
-    ori_win_right,
-    topk_value_mode,
+    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+    cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
 ):
-    """纯 SWA（无 cmp）能否把 544B 记录直接喂给 swa kernel 的窗口内联反量化。
+    """纯 SWA 的 544B 记录直供路径（swa kernel 窗口内联反量化）暂不启用。
 
-    swa kernel 的归一化向量段按 m=64（每 AIV 32 行）展开，且一次 softmax 只覆盖
-    一个 KV tile，因此这里只放行 heads=64、单 tile 可见窗口的形态；其余仍走稠密
-    反量化路径，保证任意场景都能算。
+    该路径在多 query 行的 mask4 窗口下会把窗口/sinks 状态算错（实测整行输出错误），
+    因此纯 SWA 记录统一走：run_records 的稠密物化，或 run() 内 `_swa_via_csa_args`
+    合成的 CSA 批量路径。修复窗口寻址后再恢复本函数。
     """
-    if not _FUSED_DEQUANT:
-        return False
-    if cmp_kv is not None or cmp_sparse_indices is not None:
-        return False
-    if ori_kv is None or ori_kv.dtype != torch.uint8 or not ori_kv.is_contiguous():
-        return False
-    if (
-        layout_q not in ("TND", "BSND")
-        or layout_kv != "PA_BBND"
-        or ori_sparse_indices is not None
-        or int(topk_value_mode) != 1
-        or int(cmp_mask_mode) != 0
-    ):
-        return False
-    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
-        return False
-    if int(ori_mask_mode) != 4:
-        return False
-    heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
-    if heads != 64:
-        return False
-    rows = int(q.shape[0]) if layout_q == "TND" else int(q.shape[0]) * int(q.shape[1])
-    # rows==1 时 run() 会把 g_split 提到 4，m 不再是 64。
-    if rows <= 1 or rows > _SWA_RECORDS_MAX_ROWS:
-        return False
-    # 单 tile 窗口：right==0 且窗口不超过一个 KV tile，softmax 才只覆盖一次。
-    return int(ori_win_right) == 0 and 0 <= int(ori_win_left) <= KV_BLOCK - 1
+    return False
 
 
 def _os_records_ok(
-    q,
-    ori_kv,
-    cmp_kv,
-    ori_sparse_indices,
-    cmp_sparse_indices,
-    layout_q,
-    layout_kv,
-    ori_mask_mode,
-    cmp_mask_mode,
-    ori_win_left,
-    ori_win_right,
-    topk_value_mode,
+    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+    cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
 ):
     """OS（ori 稀疏索引、无 cmp）能否把 544B 记录直供 kernel 内联反量化。"""
     if cmp_kv is not None or cmp_sparse_indices is not None:
@@ -15390,8 +11731,7 @@ def _swa_cmp_zeros(rows, batch, device):
         cap_idx = max(need_idx, 2048 * KV_BLOCK)
         cap_bt = max(need_bt, 256)
         hit = (
-            cap_idx,
-            cap_bt,
+            cap_idx, cap_bt,
             torch.zeros((1, KV_BLOCK, 1, FP4_REC_BYTES), dtype=torch.uint8, device=device),
             torch.zeros((cap_bt,), dtype=torch.int32, device=device),
             torch.zeros((cap_idx,), dtype=torch.int32, device=device),
@@ -15402,11 +11742,8 @@ def _swa_cmp_zeros(rows, batch, device):
         _SWA_CMP_ZERO[str(device)] = hit
     _, _, cmp_kv, bt_flat, idx_flat, topk_flat = hit
     return (
-        cmp_kv,
-        bt_flat[:batch].view(batch, 1),
-        idx_flat[: need_idx].view(rows, KV_BLOCK),
-        topk_flat[:rows].view(rows, 1),
-        bt_flat[:batch],
+        cmp_kv, bt_flat[:batch].view(batch, 1), idx_flat[: need_idx].view(rows, KV_BLOCK),
+        topk_flat[:rows].view(rows, 1), bt_flat[:batch],
     )
 
 
@@ -15443,22 +11780,9 @@ def _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q):
 
 
 def _swa_via_csa_args(
-    q,
-    ori_kv,
-    cmp_kv,
-    ori_sparse_indices,
-    cmp_sparse_indices,
-    layout_q,
-    layout_kv,
-    ori_mask_mode,
-    cmp_mask_mode,
-    ori_win_left,
-    ori_win_right,
-    topk_value_mode,
-    cu_seqlens_q,
-    seqused_q,
-    cu_seqlens_ori_kv,
-    seqused_ori_kv,
+    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+    cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
+    cu_seqlens_ori_kv, seqused_ori_kv,
 ):
     """纯 SWA（无 cmp）大 T 时，合成 0 长度压缩侧改走 CSA 批量记录 kernel。
 
@@ -15487,39 +11811,27 @@ def _swa_via_csa_args(
     if info is None:
         return None
     batch, q_span, rows = info
-    if rows < 65:
+    if rows < 2:
         return None
     cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z = _swa_cmp_zeros(rows, batch, q.device)
     if not _batched_csa_ok(
-        q, ori_kv, cmp_kv_z, cmp_idx_z, layout_q, layout_kv,
-        int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right),
-        cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
+        q, ori_kv, cmp_kv_z, cmp_idx_z, layout_q, layout_kv, int(ori_mask_mode), int(cmp_mask_mode),
+        int(ori_win_left), int(ori_win_right), cu_seqlens_q, seqused_q, cu_seqlens_ori_kv,
+        seqused_ori_kv,
     ):
         return None
     if not _fused_dequant_ok(
-        q, ori_kv, cmp_kv_z, layout_kv, None, cmp_idx_z,
-        int(ori_mask_mode), int(ori_win_left), int(topk_value_mode), batched_decode=True,
+        q, ori_kv, cmp_kv_z, layout_kv, None, cmp_idx_z, int(ori_mask_mode), int(ori_win_left),
+        int(topk_value_mode), batched_decode=True,
     ):
         return None
     return (cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z)
 
 
 def _os_via_csa_args(
-    q,
-    ori_kv,
-    ori_sparse_indices,
-    ori_topk_length,
-    layout_q,
-    layout_kv,
-    ori_mask_mode,
-    cmp_mask_mode,
-    ori_win_left,
-    ori_win_right,
-    topk_value_mode,
-    cu_seqlens_q,
-    seqused_q,
-    cu_seqlens_ori_kv,
-    seqused_ori_kv,
+    q, ori_kv, ori_sparse_indices, ori_topk_length, layout_q, layout_kv, ori_mask_mode,
+    cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
+    cu_seqlens_ori_kv, seqused_ori_kv,
 ):
     """OS 稀疏索引（无 cmp）改走 CSA 批量记录 kernel 的资格判定。
 
@@ -15556,36 +11868,23 @@ def _os_via_csa_args(
     )
     # 以 ori 索引作为 kernel idx 槽做资格校验（宽度需为 KV_BLOCK 的整数倍）。
     if not _batched_csa_ok(
-        q, ori_kv, cmp_kv_z, ori_sparse_indices, layout_q, layout_kv,
-        int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right),
-        cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
+        q, ori_kv, cmp_kv_z, ori_sparse_indices, layout_q, layout_kv, int(ori_mask_mode),
+        int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), cu_seqlens_q, seqused_q,
+        cu_seqlens_ori_kv, seqused_ori_kv,
     ):
         return None
     if not _fused_dequant_ok(
-        q, ori_kv, cmp_kv_z, layout_kv, None, ori_sparse_indices,
-        int(ori_mask_mode), int(ori_win_left), int(topk_value_mode), batched_decode=True,
+        q, ori_kv, cmp_kv_z, layout_kv, None, ori_sparse_indices, int(ori_mask_mode),
+        int(ori_win_left), int(topk_value_mode), batched_decode=True,
     ):
         return None
     return (cmp_kv_z, cmp_bt_z, cmp_used_z)
 
 
 def _fused_records_ok(
-    q,
-    ori_kv,
-    cmp_kv,
-    ori_sparse_indices,
-    cmp_sparse_indices,
-    layout_q,
-    layout_kv,
-    ori_mask_mode,
-    cmp_mask_mode,
-    ori_win_left,
-    ori_win_right,
-    topk_value_mode,
-    cu_seqlens_q,
-    seqused_q,
-    cu_seqlens_ori_kv,
-    seqused_ori_kv,
+    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+    cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
+    cu_seqlens_ori_kv, seqused_ori_kv,
 ):
     """544B 记录能否直接喂给 kernels.run 的融合路径（不物化 bf16）。
 
@@ -15594,22 +11893,19 @@ def _fused_records_ok(
     其他形态仍走本文件的稠密反量化路径，避免错误复用专用 kernel。
     """
     if cmp_kv is None:
-        if _swa_records_ok(
-            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-            layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-            ori_win_left, ori_win_right, topk_value_mode,
-        ):
-            return True
+        if ori_sparse_indices is not None:
+            return _os_records_ok(
+                q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+                ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
+            )
+        # 纯 SWA：`_swa_records_ok` 的 544B 直供路径在多 query 行的 mask4 窗口下
+        # 算出错误结果（sinks/窗口未就绪），改为只保留 rows>=65 的 CSA 批量路径，
+        # 其余走稠密物化，保证 SWA 窗口结果正确。
         return _swa_via_csa_args(
-            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-            layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-            ori_win_left, ori_win_right, topk_value_mode,
+            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+            ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
             cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
-        ) is not None or _os_records_ok(
-            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-            layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-            ori_win_left, ori_win_right, topk_value_mode,
-        )
+        ) is not None
     if layout_kv != "PA_BBND" or cmp_kv is None or cmp_sparse_indices is None:
         return False
     if ori_sparse_indices is not None:
@@ -15619,34 +11915,14 @@ def _fused_records_ok(
     if int(topk_value_mode) != 1:
         return False
     batched = _batched_csa_ok(
-        q,
-        ori_kv,
-        cmp_kv,
-        cmp_sparse_indices,
-        layout_q,
-        layout_kv,
-        ori_mask_mode,
-        cmp_mask_mode,
-        ori_win_left,
-        ori_win_right,
-        cu_seqlens_q,
-        seqused_q,
-        cu_seqlens_ori_kv,
-        seqused_ori_kv,
+        q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
+        ori_win_left, ori_win_right, cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
     )
     if not batched:
         return False
     return bool(_fused_dequant_ok(
-        q,
-        ori_kv,
-        cmp_kv,
-        layout_kv,
-        ori_sparse_indices,
-        cmp_sparse_indices,
-        ori_mask_mode,
-        ori_win_left,
-        topk_value_mode,
-        batched_decode=batched,
+        q, ori_kv, cmp_kv, layout_kv, ori_sparse_indices, cmp_sparse_indices, ori_mask_mode,
+        ori_win_left, topk_value_mode, batched_decode=batched,
     ))
 
 
@@ -15654,10 +11930,9 @@ def _record_kwargs(kwargs):
     """融合路径透传所需的 KV/索引/布局参数。"""
     keys = (
         "ori_sparse_indices", "cmp_sparse_indices", "ori_block_table", "cmp_block_table",
-        "cu_seqlens_q", "cu_seqlens_ori_kv", "cu_seqlens_cmp_kv",
-        "seqused_q", "seqused_ori_kv", "seqused_cmp_kv",
-        "cmp_residual_kv", "ori_topk_length", "cmp_topk_length", "sinks", "metadata",
-        "rope_head_dim", "softmax_scale", "cmp_ratio", "ori_mask_mode", "cmp_mask_mode",
+        "cu_seqlens_q", "cu_seqlens_ori_kv", "cu_seqlens_cmp_kv", "seqused_q", "seqused_ori_kv",
+        "seqused_cmp_kv", "cmp_residual_kv", "ori_topk_length", "cmp_topk_length", "sinks",
+        "metadata", "rope_head_dim", "softmax_scale", "cmp_ratio", "ori_mask_mode", "cmp_mask_mode",
         "ori_win_left", "ori_win_right", "layout_q", "layout_kv", "topk_value_mode",
         "return_softmax_lse",
     )
@@ -15665,37 +11940,13 @@ def _record_kwargs(kwargs):
 
 
 def run_records(
-    q,
-    quant_mode,
-    ori_kv=None,
-    cmp_kv=None,
-    ori_sparse_indices=None,
-    cmp_sparse_indices=None,
-    ori_block_table=None,
-    cmp_block_table=None,
-    cu_seqlens_q=None,
-    cu_seqlens_ori_kv=None,
-    cu_seqlens_cmp_kv=None,
-    seqused_q=None,
-    seqused_ori_kv=None,
-    seqused_cmp_kv=None,
-    cmp_residual_kv=None,
-    ori_topk_length=None,
-    cmp_topk_length=None,
-    sinks=None,
-    metadata=None,
-    rope_head_dim=None,
-    softmax_scale=None,
-    cmp_ratio=1,
-    ori_mask_mode=0,
-    cmp_mask_mode=0,
-    ori_win_left=-1,
-    ori_win_right=-1,
-    layout_q="BSND",
-    layout_kv="BSND",
-    topk_value_mode=1,
-    return_softmax_lse=False,
-    return_plan=False,
+    q, quant_mode, ori_kv=None, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=None,
+    ori_block_table=None, cmp_block_table=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None,
+    cu_seqlens_cmp_kv=None, seqused_q=None, seqused_ori_kv=None, seqused_cmp_kv=None,
+    cmp_residual_kv=None, ori_topk_length=None, cmp_topk_length=None, sinks=None, metadata=None,
+    rope_head_dim=None, softmax_scale=None, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
+    ori_win_left=-1, ori_win_right=-1, layout_q="BSND", layout_kv="BSND", topk_value_mode=1,
+    return_softmax_lse=False, return_plan=False,
 ):
     """544B/320B 记录的 mixed-quant sparse MLA（cmp 可缺省）。"""
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
@@ -15727,43 +11978,23 @@ def run_records(
     # （decode / MTP draft / 短 prefill 块）都可用；
     # 其余形态（非 PA_BBND、无压缩侧、超长 q 等）仍走下面的稠密反量化路径。
     if _fused_records_ok(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
-        layout_q, layout_kv, ori_mask_mode, cmp_mask_mode,
-        ori_win_left, ori_win_right, topk_value_mode,
-        cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
+        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+        ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q,
+        seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
     ):
         try:
             return run(
-                q,
-                quant_mode,
-                ori_kv=ori_kv,
-                cmp_kv=cmp_kv,
-                ori_sparse_indices=ori_sparse_indices,
-                cmp_sparse_indices=cmp_sparse_indices,
-                ori_block_table=ori_block_table,
-                cmp_block_table=cmp_block_table,
-                cu_seqlens_q=cu_seqlens_q,
-                cu_seqlens_ori_kv=cu_seqlens_ori_kv,
-                cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
-                seqused_q=seqused_q,
-                seqused_ori_kv=seqused_ori_kv,
-                seqused_cmp_kv=seqused_cmp_kv,
-                cmp_residual_kv=cmp_residual_kv,
-                ori_topk_length=ori_topk_length,
-                cmp_topk_length=cmp_topk_length,
-                sinks=sinks,
-                metadata=metadata,
-                rope_head_dim=rope_head_dim,
-                softmax_scale=softmax_scale,
-                cmp_ratio=cmp_ratio,
-                ori_mask_mode=ori_mask_mode,
-                cmp_mask_mode=cmp_mask_mode,
-                ori_win_left=ori_win_left,
-                ori_win_right=ori_win_right,
-                layout_q=layout_q,
-                layout_kv=layout_kv,
-                topk_value_mode=topk_value_mode,
-                return_softmax_lse=return_softmax_lse,
+                q, quant_mode, ori_kv=ori_kv, cmp_kv=cmp_kv, ori_sparse_indices=ori_sparse_indices,
+                cmp_sparse_indices=cmp_sparse_indices, ori_block_table=ori_block_table,
+                cmp_block_table=cmp_block_table, cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
+                seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv, seqused_cmp_kv=seqused_cmp_kv,
+                cmp_residual_kv=cmp_residual_kv, ori_topk_length=ori_topk_length,
+                cmp_topk_length=cmp_topk_length, sinks=sinks, metadata=metadata,
+                rope_head_dim=rope_head_dim, softmax_scale=softmax_scale, cmp_ratio=cmp_ratio,
+                ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
+                ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
+                topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
                 return_plan=return_plan,
             )
         except ValueError as exc:
@@ -15808,16 +12039,9 @@ def run_records(
             ori_dense = _decode_indexed(ori_kv, ori_rows, fp4=False, dtype=q.dtype)
     else:
         ori_pages = _used_pages(
-            ori_kv,
-            layout_kv,
-            seqused_ori_kv,
-            ori_block_table,
-            side="ori",
-            mask_mode=int(ori_mask_mode),
-            win_left=int(ori_win_left),
-            win_right=int(ori_win_right),
-            act_q=act_q,
-            has_sparse=ori_sparse_indices is not None,
+            ori_kv, layout_kv, seqused_ori_kv, ori_block_table, side="ori",
+            mask_mode=int(ori_mask_mode), win_left=int(ori_win_left), win_right=int(ori_win_right),
+            act_q=act_q, has_sparse=ori_sparse_indices is not None,
             flat_pages=(ori_sparse_indices is None),
             flat_cu=(cu_seqlens_ori_kv if layout_kv == "TND" else None),
         )
@@ -15853,12 +12077,7 @@ def run_records(
                 cmp_dense = _decode_indexed(cmp_kv, cmp_rows, fp4=True)
         else:
             cmp_pages = _used_pages(
-                cmp_kv,
-                layout_kv,
-                seqused_cmp_kv,
-                cmp_block_table,
-                int(cmp_ratio),
-                cmp_residual_kv,
+                cmp_kv, layout_kv, seqused_cmp_kv, cmp_block_table, int(cmp_ratio), cmp_residual_kv,
                 side="cmp",
             )
             cmp_dense, cmp_compact = _compact_records(cmp_kv, cmp_pages, fp4=True)
@@ -15870,36 +12089,16 @@ def run_records(
         if cmp_dense is not None and cmp_dense.dtype != q.dtype:
             cmp_dense = cmp_dense.to(q.dtype)
     return run(
-        q,
-        quant_mode,
-        ori_kv=ori_dense,
-        cmp_kv=cmp_dense,
-        ori_sparse_indices=ori_sparse_indices,
-        cmp_sparse_indices=cmp_sparse_indices,
-        ori_block_table=ori_bt_use,
-        cmp_block_table=cmp_bt_use,
-        cu_seqlens_q=cu_seqlens_q,
-        cu_seqlens_ori_kv=cu_seqlens_ori_kv,
-        cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
-        seqused_q=seqused_q,
-        seqused_ori_kv=seqused_ori_kv,
-        seqused_cmp_kv=seqused_cmp_kv,
-        cmp_residual_kv=cmp_residual_kv,
-        ori_topk_length=ori_topk_length,
-        cmp_topk_length=cmp_topk_length,
-        sinks=sinks,
-        metadata=metadata,
-        rope_head_dim=rope_head_dim,
-        softmax_scale=softmax_scale,
-        cmp_ratio=cmp_ratio,
-        ori_mask_mode=ori_mask_mode,
-        cmp_mask_mode=cmp_mask_mode,
-        ori_win_left=ori_win_left,
-        ori_win_right=ori_win_right,
-        layout_q=layout_q,
-        layout_kv=layout_kv,
-        topk_value_mode=topk_value_mode,
-        return_softmax_lse=return_softmax_lse,
+        q, quant_mode, ori_kv=ori_dense, cmp_kv=cmp_dense, ori_sparse_indices=ori_sparse_indices,
+        cmp_sparse_indices=cmp_sparse_indices, ori_block_table=ori_bt_use,
+        cmp_block_table=cmp_bt_use, cu_seqlens_q=cu_seqlens_q, cu_seqlens_ori_kv=cu_seqlens_ori_kv,
+        cu_seqlens_cmp_kv=cu_seqlens_cmp_kv, seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
+        seqused_cmp_kv=seqused_cmp_kv, cmp_residual_kv=cmp_residual_kv,
+        ori_topk_length=ori_topk_length, cmp_topk_length=cmp_topk_length, sinks=sinks,
+        metadata=metadata, rope_head_dim=rope_head_dim, softmax_scale=softmax_scale,
+        cmp_ratio=cmp_ratio, ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode,
+        ori_win_left=ori_win_left, ori_win_right=ori_win_right, layout_q=layout_q,
+        layout_kv=layout_kv, topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
         return_plan=return_plan,
     )
 
@@ -15954,12 +12153,10 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         kwargs["topk_value_mode"] = 1
     mask = int(kwargs.get("ori_mask_mode", 0))
     if _fused_records_ok(
-        q, ori_kv, cmp_kv,
-        kwargs.get("ori_sparse_indices"), kwargs.get("cmp_sparse_indices"),
+        q, ori_kv, cmp_kv, kwargs.get("ori_sparse_indices"), kwargs.get("cmp_sparse_indices"),
         layout_q, layout_kv, mask, int(kwargs.get("cmp_mask_mode", 0)),
         int(kwargs.get("ori_win_left", -1)), int(kwargs.get("ori_win_right", -1)),
-        int(kwargs.get("topk_value_mode", 1)),
-        kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"),
+        int(kwargs.get("topk_value_mode", 1)), kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"),
         kwargs.get("cu_seqlens_ori_kv"), kwargs.get("seqused_ori_kv"),
     ):
         try:
@@ -15977,15 +12174,9 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         act_q = _act_q_max(
             q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
     ori_pages = _used_pages(
-        ori_kv,
-        layout_kv,
-        kwargs.get("seqused_ori_kv"),
-        kwargs.get("ori_block_table"),
-        side="ori",
-        mask_mode=mask,
-        win_left=int(kwargs.get("ori_win_left", -1)),
-        win_right=int(kwargs.get("ori_win_right", -1)),
-        act_q=act_q,
+        ori_kv, layout_kv, kwargs.get("seqused_ori_kv"), kwargs.get("ori_block_table"), side="ori",
+        mask_mode=mask, win_left=int(kwargs.get("ori_win_left", -1)),
+        win_right=int(kwargs.get("ori_win_right", -1)), act_q=act_q,
         has_sparse=kwargs.get("ori_sparse_indices") is not None,
         flat_pages=(kwargs.get("ori_sparse_indices") is None),
         flat_cu=(kwargs.get("cu_seqlens_ori_kv") if layout_kv == "TND" else None),
@@ -15999,13 +12190,8 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
     cmp_dense = None
     if cmp_kv is not None:
         cmp_pages = _used_pages(
-            cmp_kv,
-            layout_kv,
-            kwargs.get("seqused_cmp_kv"),
-            kwargs.get("cmp_block_table"),
-            int(kwargs.get("cmp_ratio", 1)),
-            kwargs.get("cmp_residual_kv"),
-            side="cmp",
+            cmp_kv, layout_kv, kwargs.get("seqused_cmp_kv"), kwargs.get("cmp_block_table"),
+            int(kwargs.get("cmp_ratio", 1)), kwargs.get("cmp_residual_kv"), side="cmp",
         )
         cmp_source, cmp_index, cmp_gather = _gather_plan(cmp_kv, cmp_pages)
         cmp_dense, cmp_launch = _dequant_launch(cmp_source, fp4=True)
