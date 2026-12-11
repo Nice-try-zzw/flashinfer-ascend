@@ -746,7 +746,8 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
              cached_scales=False, retained_panels: tla.Constexpr[int] = 0,
              fill_retained: tla.Constexpr[bool] = False,
              packed_a: tla.Constexpr[bool] = False,
-             seed_retained: tla.Constexpr[bool] = False, acc_free=None):
+             seed_retained: tla.Constexpr[bool] = False, acc_free=None,
+             acc_free_next=None, acc_slot=0):
     l1, a0, b0 = buffers
     a0 = tla.recast_ptr(a0, dtype=FP8)
     b0 = tla.recast_ptr(b0, dtype=FP8)
@@ -865,7 +866,13 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                             unit = 0
                         if tla.const_expr(acc_free is not None):
                             if init:
-                                tla.wait_flag(acc_free)
+                                if tla.const_expr(acc_free_next is None):
+                                    tla.wait_flag(acc_free)
+                                else:
+                                    if acc_slot != 0:
+                                        tla.wait_flag(acc_free_next)
+                                    else:
+                                        tla.wait_flag(acc_free)
                         tla.mmad_mx(out, lhs, rhs, init_c=init, unit_flag=unit)
                         tla.set_flag(av0[lane])
                     reload_panel = panel_id + l1_slots if remainder else base + l1_slots
@@ -897,7 +904,8 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
                wait_for_rows: tla.Constexpr[bool] = False,
                retained_panels: tla.Constexpr[int] = 0,
                fill_retained: tla.Constexpr[bool] = False,
-               seed_retained: tla.Constexpr[bool] = False, acc_free=None):
+               seed_retained: tla.Constexpr[bool] = False, acc_free=None,
+               acc_free_next=None, acc_slot=0):
     """Grouped BF16 GEMM with FP32 accumulation and no MX scales."""
     l1, a0, b0 = buffers
     a0 = tla.recast_ptr(a0, dtype=BF16)
@@ -986,7 +994,13 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
                             unit = 0
                         if tla.const_expr(acc_free is not None):
                             if init:
-                                tla.wait_flag(acc_free)
+                                if tla.const_expr(acc_free_next is None):
+                                    tla.wait_flag(acc_free)
+                                else:
+                                    if acc_slot != 0:
+                                        tla.wait_flag(acc_free_next)
+                                    else:
+                                        tla.wait_flag(acc_free)
                         tla.mmad(out, lhs, rhs, init_c=init, unit_flag=unit)
                         tla.set_flag(av0[lane])
                     reload_panel = panel_id + l1_slots if remainder else base + l1_slots
@@ -1197,7 +1211,8 @@ def _project_intermediate(acc, ub_acc, a, w, bufs, flags, ready,
                           input_bands: tla.Constexpr[tuple] = (), next_weights=(),
                           cached_scales=False,
                           retain_weights: tla.Constexpr[bool] = False,
-                          seed_retained: tla.Constexpr[bool] = False, acc_free=None):
+                          seed_retained: tla.Constexpr[bool] = False, acc_free=None,
+                          acc_free_next=None, acc_slot=0):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
     warm_w1 = p.balance_first and 33 <= p.rows <= 128
     tall_tile = p.balanced_large and p.rows >= 305
@@ -1222,7 +1237,8 @@ def _project_intermediate(acc, ub_acc, a, w, bufs, flags, ready,
                p.l1_slots1, 0, input_bands,
                preload, stream_last_groups, next_weights,
                preload_limit=preload_limit, retained_panels=retained_panels,
-               seed_retained=seed_retained, acc_free=acc_free)
+               seed_retained=seed_retained, acc_free=acc_free,
+               acc_free_next=acc_free_next, acc_slot=acc_slot)
     if reuse_ub:
         tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
     if tla.const_expr(m == 1):
@@ -1476,8 +1492,8 @@ class AttentionEpilogue:
                         if active:
                             vr, unused_group, vc, vec_kind = _first_coords(vec_task, tiles1, widths, p)
                             ep_slot = (slot // cores) % 2 if p.pipeline_epilogue else 0
-                            current_drained = drained_next if ep_slot else drained
-                            current_ub_free = ub_free_next if ep_slot else ub_free
+                            current_drained = drained_next if ep_slot != 0 else drained
+                            current_ub_free = ub_free_next if ep_slot != 0 else ub_free
                             current_ub_acc = ub_acc + ep_slot * ep_elems
                             current_f8 = f8 + ep_slot * ep_elems
                             current_e8 = e8 + ep_slot * (ep_elems // MX)
@@ -1540,9 +1556,9 @@ class AttentionEpilogue:
                     ep_slot = (slot // cores) % 2 if p.pipeline_epilogue else 0
                     acc = acc_arena + ep_slot * padded_m * max_n
                     current_ub_acc = ub_acc + ep_slot * ep_elems
-                    current_ub_free = ub_free_next if ep_slot else ub_free
-                    current_drained = drained_next if ep_slot else drained
-                    acc_free = acc_free_next if ep_slot else acc_free_arena
+                    current_ub_free = ub_free_next if ep_slot != 0 else ub_free
+                    current_drained = drained_next if ep_slot != 0 else drained
+                    acc_free = acc_free_arena
                     # The first two tiles use independent UB slots. Later tiles
                     # only wait for the Vector pass that used the same slot.
                     reuse_ub = first_task != core
@@ -1557,12 +1573,12 @@ class AttentionEpilogue:
                             _project_intermediate(acc, current_ub_acc, bf16_x, w1, bufs, flags,
                                                   ready_x_prefix_by_row[a_wave], current_ub_free, first_complete,
                                                   tla.as_numeric(True), reuse_ub,
-                                                  c, m, n1, p, l0_slots1, bf16_fixpipe, cached_scales=reuse_scales, acc_free=acc_free)
+                                                  c, m, n1, p, l0_slots1, bf16_fixpipe, cached_scales=reuse_scales, acc_free=acc_free, acc_free_next=(acc_free_next if p.pipeline_epilogue else None), acc_slot=ep_slot)
                         else:
                             _project_intermediate(acc, current_ub_acc, bf16_x, w1, bufs, flags,
                                                   ready_x[a_wave], current_ub_free, first_complete,
                                                   tla.as_numeric(True), reuse_ub,
-                                                  c, m, n1, p, l0_slots1, bf16_fixpipe, cached_scales=reuse_scales, acc_free=acc_free)
+                                                  c, m, n1, p, l0_slots1, bf16_fixpipe, cached_scales=reuse_scales, acc_free=acc_free, acc_free_next=(acc_free_next if p.pipeline_epilogue else None), acc_slot=ep_slot)
                     elif tla.const_expr(p.large_m_prefix or p.group_prefix_32):
                         for group_part in tla.range_constexpr(2):
                             if (first_local < prefix_tasks) == (group_part == 0):
@@ -1583,7 +1599,7 @@ class AttentionEpilogue:
                                                               part_ready, current_ub_free, first_complete,
                                                               group_first, reuse_ub, c, m,
                                                               widths[cube_variant], p, l0_slots1, bf16_fixpipe,
-                                                              band_layout, next_weights, acc_free=acc_free)
+                                                              band_layout, next_weights, acc_free=acc_free, acc_free_next=(acc_free_next if p.pipeline_epilogue else None), acc_slot=ep_slot)
                     else:
                         for cube_variant in tla.range_constexpr(len(widths)):
                             if tla.const_expr(len(widths) == 1):
@@ -1591,7 +1607,7 @@ class AttentionEpilogue:
                                                       ready_x[a_wave], current_ub_free, first_complete,
                                                       slot == cube_first, reuse_ub,
                                                       c, m, widths[cube_variant], p, l0_slots1,
-                                                      bf16_fixpipe, p.prefix_bands, acc_free=acc_free,
+                                                      bf16_fixpipe, p.prefix_bands, acc_free=acc_free, acc_free_next=(acc_free_next if p.pipeline_epilogue else None), acc_slot=ep_slot,
                                                       cached_scales=(retain_long_w1
                                                                      and first_task != core),
                                                       retain_weights=retain_long_w1,
@@ -1613,13 +1629,19 @@ class AttentionEpilogue:
                                         _project_intermediate(acc, current_ub_acc, bf16_x, w1, bufs, flags,
                                                               ready_group, current_ub_free, first_complete,
                                                               first_for_group, reuse_ub, c, m, widths[cube_variant], p,
-                                                              l0_slots1, bf16_fixpipe, bands, next_weights, acc_free=acc_free,
+                                                              l0_slots1, bf16_fixpipe, bands, next_weights, acc_free=acc_free, acc_free_next=(acc_free_next if p.pipeline_epilogue else None), acc_slot=ep_slot,
                                                               cached_scales=False,
                                                               retain_weights=retain_long_w1)
                     tla.cross_core_set_flag(current_drained, tla.pipes.FIX)
-                    tla.set_flag(acc_free)
+                    if tla.const_expr(p.pipeline_epilogue):
+                        if ep_slot != 0:
+                            tla.set_flag(acc_free_next)
+                        else:
+                            tla.set_flag(acc_free_arena)
+                    else:
+                        tla.set_flag(acc_free_arena)
             if not p.row_pipeline and not p.pipeline_epilogue and core < tasks_per_wave:
-                tla.cross_core_wait_flag(current_ub_free, tla.pipes.FIX)
+                tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
 
             if tla.const_expr(p.group_prefix_32 and p.rows >= 48):
                 next_col, next_kind = _output_coords(core, widths2, p)
@@ -1655,7 +1677,7 @@ class AttentionEpilogue:
                 for second_task in tla.range(first_output, work, cores):
                     out_slot = (second_task // cores) % 2 if p.pipeline_epilogue else 0
                     acc = acc_arena + out_slot * padded_m * max_n
-                    acc_free = acc_free_next if out_slot else acc_free_arena
+                    acc_free = acc_free_arena
                     yr = (out_wave if p.row_pipeline else second_task // count2) * m
                     tile_index = second_task % count2
                     yc, kind = _output_coords(tile_index, widths2, p)
@@ -1678,21 +1700,27 @@ class AttentionEpilogue:
                                              prefetch_slack[out_variant] // (widths2[out_variant] * p.k2)),
                                          cached_scales=reuse_scales,
                                          retain_weights=((full_row_output and out_variant > 0) or (p.row_pipeline_32 and count2 == 32)),
-                                         fill_retained=out_wave == 0, packed_a=packed_y, acc_free=acc_free)
-                    tla.set_flag(acc_free)
+                                         fill_retained=out_wave == 0, packed_a=packed_y, acc_free=acc_free, acc_free_next=(acc_free_next if p.pipeline_epilogue else None), acc_slot=out_slot)
+                    if tla.const_expr(p.pipeline_epilogue):
+                        if out_slot != 0:
+                            tla.set_flag(acc_free_next)
+                        else:
+                            tla.set_flag(acc_free_arena)
+                    else:
+                        tla.set_flag(acc_free_arena)
             if tla.const_expr(full_row_output):
                 # The cores with a W1 tail cover both row slabs using one narrower W2 tile.
                 if core < 8:
-                    tla.wait_flag(acc_free)
+                    tla.wait_flag(acc_free_arena)
                     _project_out(acc, out, yq.ptr, ysc.ptr, w2, s2, bufs, flags, ready_y, first_complete,
                                  tla.as_numeric(True), 0, core * full_n, p.rows, full_m, full_n, k2,
                                  p.k2, 64, 2, True, True, 2, row_y_prefix, True, True, 0, wait_for_rows=True)
-                    tla.set_flag(acc_free)
+                    tla.set_flag(acc_free_arena)
             if tla.const_expr(p.pipeline_epilogue):
                 tla.wait_flag(acc_free_arena)
                 tla.wait_flag(acc_free_next)
             else:
-                tla.wait_flag(acc_free)
+                tla.wait_flag(acc_free_arena)
             if p.row_pipeline and core < tasks_per_wave:
                 tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
             if tla.const_expr(p.large_m_prefix):
@@ -1788,7 +1816,8 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                  seeded: tla.Constexpr[int], wait_for_rows: tla.Constexpr[bool] = False,
                  cached_scales=False, retain_weights: tla.Constexpr[bool] = False,
                  fill_retained: tla.Constexpr[bool] = False,
-                 packed_a: tla.Constexpr[bool] = False, acc_free=None):
+                 packed_a: tla.Constexpr[bool] = False, acc_free=None,
+                 acc_free_next=None, acc_slot=0):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
     if tla.const_expr(retain_weights):
         used = _l1_bytes(m, n, k, panel, resident_scales, resident_a, l1_slots)
@@ -1803,7 +1832,8 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
              resident_scales, m != 1, resident_a, l1_slots, prefix_k, (), preload_weights,
              bypass_weights, (), seeded=seeded, wait_for_rows=wait_for_rows, cached_scales=cached_scales,
              retained_panels=retained_panels, fill_retained=fill_retained, packed_a=packed_a,
-              preload_limit=warm_panels, acc_free=acc_free)
+              preload_limit=warm_panels, acc_free=acc_free,
+              acc_free_next=acc_free_next, acc_slot=acc_slot)
     if tla.const_expr(m == 1):
         tla.set_flag(complete)
         tla.wait_flag(complete)
