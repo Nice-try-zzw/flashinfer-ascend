@@ -1,4 +1,4 @@
-"""Reviewed catalog entry for Ascend950 MXFP8 attention epilogue."""
+"""Reviewed catalog entry for the Ascend950 BF16/MXFP8 attention epilogue."""
 
 from flashinfer.runtime import CapabilitySpec, InputSignature
 from tests.inventory import ReviewedKernel
@@ -9,7 +9,7 @@ KERNELS = (
         "catlass_dsl/attention/attn_epilogue/Ascend950",
         CapabilitySpec(
             op="attention.attn_epilogue",
-            dtypes=("bfloat16", "float8_e4m3fn", "float8_e8m0fnu", "float32"),
+            dtypes=("bfloat16", "float8_e4m3fn", "float8_e8m0fnu"),
             soc_models=("Ascend950",),
             physical_layouts=("ND",),
             specializations=(("tensor_contract", ("supported",)),),
@@ -19,14 +19,10 @@ KERNELS = (
         smoke_signature=InputSignature(
             "attention.attn_epilogue",
             dtypes=(
-                "bfloat16", "float8_e4m3fn", "float8_e4m3fn",
-                "float8_e8m0fnu", "float8_e8m0fnu", "float32", "float32",
+                "bfloat16", "bfloat16", "float8_e4m3fn", "float8_e8m0fnu",
             ),
-            shapes=(
-                (96, 64, 512), (8192, 4096), (5120, 8192),
-                (8192, 128), (5120, 256), (96, 64), (96, 64),
-            ),
-            physical_layouts=("ND",) * 7,
+            shapes=((96, 64, 512), (8192, 4096), (5120, 8192), (5120, 256)),
+            physical_layouts=("ND",) * 4,
             specializations=(("tensor_contract", "supported"),),
         ),
     ),

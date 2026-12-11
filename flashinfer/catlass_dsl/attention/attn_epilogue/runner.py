@@ -14,7 +14,7 @@ class CatlassDslAttnEpilogueRunner:
             for left, right in zip(expected, actual)
         )
 
-    def prepare(self, x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos):
+    def prepare(self, x, woa, wob, descale_wob):
         """Compile and bind one fixed input set outside graph capture."""
         if config.jit_disabled():
             raise RuntimeError("CATLASS DSL requires JIT (FLASHINFER_NPU_JIT_DISABLE=1)")
@@ -33,11 +33,11 @@ class CatlassDslAttnEpilogueRunner:
             raise ValueError("Attention epilogue requires NPU inputs")
         with torch.npu.device(x.device):
             self._prepared = prepare_attn_epilogue(
-                x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos
+                x, woa, wob, descale_wob
             )
         return self._prepared
 
-    def __call__(self, x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos):
+    def __call__(self, x, woa, wob, descale_wob):
         if config.jit_disabled():
             raise RuntimeError("CATLASS DSL requires JIT (FLASHINFER_NPU_JIT_DISABLE=1)")
         try:
@@ -55,7 +55,7 @@ class CatlassDslAttnEpilogueRunner:
         if x.device.type != "npu":
             raise ValueError("Attention epilogue requires NPU inputs")
         with torch.npu.device(x.device):
-            inputs = (x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos)
+            inputs = (x, woa, wob, descale_wob)
             if torch_npu.npu.is_current_stream_capturing():
                 if (
                     self._prepared is None
@@ -71,4 +71,4 @@ class CatlassDslAttnEpilogueRunner:
                 and self._same_inputs(self._prepared.inputs, inputs)
             ):
                 return self._prepared.run()
-            return run(x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos)
+            return run(x, woa, wob, descale_wob)

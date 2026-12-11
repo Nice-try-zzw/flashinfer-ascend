@@ -1,4 +1,4 @@
-"""Route and execute the Ascend950 MXFP8 attention epilogue."""
+"""Route and execute the Ascend950 BF16/MXFP8 attention epilogue."""
 
 import os
 from dataclasses import replace
@@ -37,31 +37,25 @@ def test_attn_epilogue_catalog(monkeypatch):
         )
     with pytest.raises(DispatchError):
         dispatch(
-            replace(KERNEL.smoke_signature, physical_layouts=("NZ",) * 7),
+            replace(KERNEL.smoke_signature, physical_layouts=("NZ",) * 4),
             HardwareSignature("Ascend950", 28), kernel_id=KERNEL.kernel_id,
         )
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "1")
     with pytest.raises(RuntimeError, match="FLASHINFER_NPU_JIT_DISABLE"):
-        descriptor.runner(*((None,) * 7))
+        descriptor.runner(*((None,) * 4))
 
 
 def _make_inputs(device, t, ng):
     import torch
 
-    # Zeroed activations keep every MX group exact: the payloads, the E8M0
-    # scales and the requantized K-dimension result all stay at zero.
+    # Zeroed inputs keep both GEMMs and the intermediate MX quantization exact.
     x = torch.zeros((t, ng * 8, 512), dtype=torch.bfloat16, device=device)
-    woa = torch.zeros((ng * 1024, 4096), dtype=torch.float8_e4m3fn, device=device)
+    woa = torch.zeros((ng * 1024, 4096), dtype=torch.bfloat16, device=device)
     wob = torch.zeros((5120, ng * 1024), dtype=torch.float8_e4m3fn, device=device)
-    descale_woa = torch.full(
-        (ng * 1024, 128), 127, dtype=torch.uint8, device=device,
-    ).view(torch.float8_e8m0fnu)
     descale_wob = torch.full(
         (5120, ng * 32), 127, dtype=torch.uint8, device=device,
     ).view(torch.float8_e8m0fnu)
-    rope_sin = torch.zeros((t, 64), dtype=torch.float32, device=device)
-    rope_cos = torch.ones((t, 64), dtype=torch.float32, device=device)
-    return (x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos)
+    return (x, woa, wob, descale_wob)
 
 
 @pytest.mark.real_compile
@@ -108,7 +102,7 @@ def test_t256_attention_epilogue_uses_full_cube_grid(monkeypatch):
 @pytest.mark.requires_soc("Ascend950")
 @pytest.mark.parametrize("t, ng", [(8, 1), (16, 2)])
 def test_generic_pipeline_on_device(monkeypatch, t, ng):
-    """Shapes outside the single-tile fused path use the four kernel pipeline."""
+    """Exercise the generic grouped schedule outside the single-tile path."""
     import torch
 
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
@@ -143,6 +137,8 @@ def test_graph_capture_replay_matches_eager(monkeypatch):
 
     prepared = descriptor.runner.prepare(*args)
     assert all(left is right for left, right in zip(prepared.inputs, args))
+    prepared.output.zero_()
+    torch.npu.synchronize()
     graph = torch.npu.NPUGraph()
     capture_stream = torch.npu.Stream(device=device)
     with torch.npu.graph(

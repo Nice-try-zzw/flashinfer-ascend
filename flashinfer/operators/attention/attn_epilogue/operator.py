@@ -1,4 +1,4 @@
-"""Logical contract for the prequantized attention epilogue."""
+"""Logical contract for the BF16 and MXFP8 attention epilogue."""
 
 from flashinfer.operators.definition import OperatorDefinition
 
@@ -8,11 +8,10 @@ OPERATOR = OperatorDefinition(
     domain="attention",
     op="attention.attn_epilogue",
     description=(
-        "MXFP8 attention epilogue for grouped attention outputs. Applies the "
-        "inverse tail RoPE, quantizes the (T, NG * 8, 512) BF16 activation to "
-        "E4M3FN with E8M0 group scales, runs the grouped MXFP8 GEMM against WoA "
-        "into NG * 1024 columns, requantizes that result, and runs the second "
-        "MXFP8 GEMM against WoB into 5120 columns. Returns the (T, 5120) BF16 "
-        "output."
+        "Attention epilogue for grouped attention outputs. Runs a grouped BF16 "
+        "GEMM from the (T, NG * 8, 512) activation against BF16 WoA into NG * "
+        "1024 columns, rounds to BF16 and quantizes that result to MXFP8, then "
+        "runs the MXFP8 GEMM against WoB into 5120 columns. Returns the (T, "
+        "5120) BF16 output."
     ),
 )
