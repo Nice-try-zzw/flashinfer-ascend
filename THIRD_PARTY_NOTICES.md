@@ -9,20 +9,15 @@ distributions.
 | Local source | Upstream source | Imported revision |
 | --- | --- | --- |
 | `csrc/kernels/attention/flash_attention/` | CATLASS, `examples/40_flash_attention_infer_tla/` and `examples/49_ascend950_flash_attention_infer/` | v2.2.0, `6c0a3242b2effd861ac91aab1999f2226b643614` |
-| `csrc/kernels/attention/mla_qkv_prolog/op_kernel/ordered_kv_a_mmad.h` | CATLASS, `include/catlass/gemm/block/block_mmad_pingpong.hpp` | v2.2.0, `6c0a3242b2effd861ac91aab1999f2226b643614` |
 | `tests/support/catlass_golden.py` | CATLASS, `examples/49_ascend950_flash_attention_infer/gen_data.py` | `41bf90da655bba3c66d0acd7e00abe33960ecfd6` (frozen numerical reference) |
 | `csrc/kernels/gemm/grouped_matmul_swiglu_quant/` | vllm-ascend, `csrc/gmm/grouped_matmul_swiglu_quant/` | `535ae0bb911cb378819f52fcf2e7c8b67fde3f51` |
 | `csrc/kernels/gemm/grouped_matmul_k_dim/` | cann/ops-transformer, `experimental/gmm/gmm_k_dim/` (merge request !12993) | merge commit `2719e3859` |
 | `csrc/kernels/attention/sparse_flash_attention/` | vllm-ascend, `csrc/attention/sparse_flash_attention/` (arch22) | `535ae0bb911cb378819f52fcf2e7c8b67fde3f51` |
-| `csrc/kernels/attention/lightning_indexer_grad_kl_loss/` | cann/ops-transformer, `experimental/attention/lightning_indexer_grad_kl_loss/` (merge request !12993) | `2719e38591f4dcb534e7de4ac78296cb28243c15` |
-| `csrc/kernels/attention/lightning_indexer/` | cann/ops-transformer, `experimental/attention/lightning_indexer/` (merge request !12993) | `2719e38591f4dcb534e7de4ac78296cb28243c15` |
 | `csrc/kernels/attention/dsa_sparse_prolog/` | ops-transformer, `experimental/attention/dsa_sparse_prolog/` | `ffe97f6b7b08e4a8e7d8d2abee6f39cbe3a0c490` |
 | `csrc/kernels/attention/permute_qkv/` | ops-transformer, `experimental/attention/permute_qkv/` | `ffe97f6b7b08e4a8e7d8d2abee6f39cbe3a0c490` |
 | `csrc/kernels/attention/unpermute_qkv/` | ops-transformer, `experimental/attention/unpermute_qkv/` | `ffe97f6b7b08e4a8e7d8d2abee6f39cbe3a0c490` |
 | `csrc/kernels/moe/histgram/` | ops-transformer, `experimental/moe/histgram/` | `ffe97f6b7b08e4a8e7d8d2abee6f39cbe3a0c490` |
 | `csrc/kernels/moe/merge_chunk2/` | ops-transformer, `experimental/moe/merge_chunk2/` | `ffe97f6b7b08e4a8e7d8d2abee6f39cbe3a0c490` |
-| `csrc/kernels/attention/indexer_prologue_qw/` | IndexerPrologue upstream, `attention/indexer_prologue_qw/` | `63657dc9184afa55cd62c397b073b0f7b8324c80` |
-| `csrc/kernels/attention/indexer_prologue_k/` | IndexerPrologue upstream, `attention/indexer_prologue_k_full_fusion/` | `63657dc9184afa55cd62c397b073b0f7b8324c80` |
 | `csrc/kernels/gemm/gmm_local_exp/` | ops-transformer, `experimental/gmm/gmm_local_exp/` and `experimental/gmm/common/tiling_utils.h` | `11d635fadd0cb2eed327b8a40457c2c33cf8e4cd` (PR #12993) |
 | `csrc/kernels/gemm/gmm_local_exp_with_zero/` | ops-transformer, `experimental/gmm/gmm_local_exp_with_zero/` and `experimental/gmm/common/tiling_utils.h` | `11d635fadd0cb2eed327b8a40457c2c33cf8e4cd` (PR #12993) |
 | `csrc/kernels/attention/block_indexer_rearrange/` | cann/ops-transformer, `experimental/attention/block_indexer_rearrange/` | master commit `0a67a402de04fd451a6537883bdb214e4fb49bfb` |

@@ -13,8 +13,6 @@
 | MLA sparse | `sparse_flash_attention` | Ascend910B/Ascend910C 共用 arch22、本仓 AOT-only；没有同 op 的 CANN/Triton 生产实现 |
 | C4A4 分页 GQA | `quant_flash_attn_metadata`、`quant_flash_attn` | 面向 Ascend950 的 AICPU 调度与 Ascend C AOT 实现 |
 | 分组 QKV 重排 | `permute_qkv(q, k, v, split_size)` | Ascend910B/Ascend910C，arch22 向量核 AOT |
-| IndexerPrologue QW | `indexer_prologue_qw`（dense BF16） | Ascend910B/Ascend910C，单 mixed launch；activation/weight DynamicQuant 均在 launch 内完成 |
-| IndexerPrologue K | `indexer_prologue_k` | Ascend910B/Ascend910C，单 mixed launch；原地更新调用方的独立-strided key/scale cache，返回 `None` |
 
 普通 single 的 auto 会读取全局默认，普通 batch Tensor 的非 reference plan 分支固定请求 cann；它们不是任意后端的统一占位接口。完整规则见 [后端路由](../concepts/backend-routing.md)。
 
@@ -70,31 +68,6 @@ attention_out, softmax_max, softmax_sum = flashinfer.sparse_flash_attention(
 索引、长度与页表的值约束由公共 validate_values 校验；native ABI 的正尺寸约束保持不变，关闭辅助输出时由 runner 提供内部占位缓冲。当前图声明为 NOT_CAPTURABLE，不从 eager 或编译成功推导图支持。
 
 A2/A3 使用相同公共接口与 runner，910B 包含各自的冻结原生产物；A3 真机数值未验证。
-
-## arch22 IndexerPrologue
-
-Dense QW 接口为：
-
-```python
-q, q_scale, w = flashinfer.indexer_prologue_qw(
-    x, qr, w_qb, w_w, rope_sin, rope_cos, softmax_scale=128 ** -0.5,
-)
-```
-
-`x[T,5120]`、`qr[T,1280]`、`w_qb[4096,1280]`、`w_w[32,5120]` 为连续 BF16 ND；RoPE 表为 FP32 `[T,64]`。返回 INT8 `q[T,32,128]`、FP16 `q_scale/w[T,32]`。activation/weight DynamicQuant、量化矩阵乘、RoPE、W projection 和 query quantization 均在同一次 mixed launch 内完成。
-
-K 的 rich mutation 接口为：
-
-```python
-flashinfer.indexer_prologue_k(
-    latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
-    kv_cache, kv_scale_cache, norm_eps=1e-6,
-)
-```
-
-`latent/w_k` 为 BF16 `[T,512]`/`[128,512]`，`norm_weight_k` 为 BF16 或 FP32 `[128]`，RoPE 表为 FP32 `[T,1,1,64]`。INT32 `cache_index[T,2]` 保存 `[block_id,block_offset]`，仅精确 `[-1,-1]` 表示 padding。`kv_cache`/`kv_scale_cache` 分别为 INT8 `[P,B,1,128]` 和 FP16 `[P,B,1,1]`，使用相同逻辑分页几何，允许独立的非连续 block/slot stride，最后一维必须连续。该入口原地更新 cache、返回 `None`，不提供 `out=`；`T=0` 只做静态检查，不加载 AOT 或启动 kernel。重复有效 slot 不属于已声明的输入域。
-
-两个入口的 descriptor 为 `CAPTURE_SAFE`。K 在 capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验；`[-1,-1]` 由 kernel 处理，非法 slot 仍是调用方契约之外。QW 输出分配在 graph pool 内完成。
 
 ## arch35 C4A4 QuantFlashAttention
 
@@ -202,20 +175,6 @@ output, lse = flashinfer.quant_flash_attn(
 Ascend950 上可以在同一张 ACLGraph 中先调用 `quant_flash_attn_metadata`，再把返回的调度表传给 `quant_flash_attn`。metadata 支持直接使用返回值，也支持传入预分配的 `out`。每次 replay 前可在原 `seqused_kv` 张量上原位更新有效 KV 长度，长度须在已分配的页表和缓存容量内。回放时 AICPU 重新生成调度表，随后 QFA 消费本次结果。调度固定时，也可以在图外生成 metadata 并复用。
 
 调用方负责维持图所引用张量的生命周期、地址、形状、数据类型和布局，并固定 batch 大小与捕获时的标量参数（含 `quant_schema`）。QFA 使用预分配的 `out`。 [ACLGraph 调用条件](../npu_graph_extensions.md)
-
-## arch22 LightningIndexer
-
-公共入口为 `flashinfer.lightning_indexer`，由 gitcode `cann/ops-transformer` `experimental/attention/lightning_indexer`（!12993）迁移：头加权 ReLU(QK) 归约分数按 `kv_block_len` 聚合成块分数后 TopK，返回 `(sparse_indices, sparse_values)`。
-
-- query 为 TND `[Tq,H,128]`（当前唯一已验证 query 布局）；key 为 TND `[Tkv,1,128]` 或 PA_BSND `[pages,block,1,128]`（block 为 16 的倍数且 ≤4096）；FP16/BF16，KV head=1。
-- 长度张量为 INT64 **累积前缀和 `[B+1]`**；分页 key 需要 INT32 `block_table [B,max_blocks]`。
-- `sparse_count` 为 `[1,4096]` 且 128 的倍数；`kv_block_len` 取 1/2/4/8/16；sink `init_num` ≤16、局部窗 `local_num` ≤2048，均须被 `kv_block_len` 整除；`sparse_mode` 默认 3（下三角因果）。
-- `sparse_values` 仅在 `return_value=True` 时写入实际分值，否则保持全零；`sparse_indices` INT32，无效位 -1；公共接口名与默认值与迁移源 torch schema 一致（原生属性名 `block_len` 对应公共 `kv_block_len`）。
-- BSND 布局不声明：迁移源 tiling 按 `[B]` 逐序列校验而 kernel 按 `[B+1]` 累积差分读取，二者矛盾，不存在可正确执行的 BSND 调用。
-- AOT-only、NOT_CAPTURABLE；与 torch_npu 官方 `npu_lightning_indexer` 是不同接口（`actual_seq_lengths_*`/`return_values` 命名，无块聚合与 sink/局部窗），不共用参数约定。
-
-910B 包在 910 系硬件完成真机数值验证：indices 逐 token 精确匹配 CPU golden、values 按位一致；A3 交叉编译通过，真机数值未验证。数值参考与用例见 `flashinfer/operators/attention/lightning_indexer/cases.py` 与
-[tests/operators/test_lightning_indexer.py](../../tests/operators/test_lightning_indexer.py)。
 
 ## 支持与缺口
 
