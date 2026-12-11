@@ -7229,199 +7229,6 @@ def _task_vis(
     return vis
 
 
-_SWA_NORMALIZED_SOURCE = r"""
-#include "kernel_operator.h"
-using namespace AscendC::MicroAPI;
-
-static constexpr CastTrait swa_probs = {RegLayout::ZERO, SatMode::SAT,
-                                       MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
-
-template <bool FullWindow, bool LastHalf>
-__simd_vf__ void NormalizeSwaRows(
-    __ubuf__ float* scores, __ubuf__ float* sinks, __ubuf__ bfloat16_t* prob,
-    __ubuf__ float* maxima, __ubuf__ float* sums, int32_t count, float scale) {
-    constexpr uint16_t rows = 32;
-    auto all = CreateMask<float, MaskPattern::ALL>();
-    auto bf16 = CreateMask<bfloat16_t, MaskPattern::ALL>();
-    uint32_t one_lane = 1;
-    auto one = UpdateMask<float>(one_lane);
-    uint32_t n0 = count < 64 ? count : 64;
-    uint32_t n1 = count > 64 ? count - 64 : 0;
-    auto mask0 = UpdateMask<float>(n0);
-    auto mask1 = UpdateMask<float>(n1);
-    RegTensor<float> neg_inf, unity;
-    Duplicate(neg_inf, -3.4028234663852886e38f);
-    Duplicate(unity, 1.0f);
-    UnalignRegForStore max_out, sum_out;
-    for (uint16_t row = 0; row < rows; ++row) {
-        RegTensor<float> sink, s0, s1, peak, finite, e0, e1, denom, inv;
-        LoadAlign<float, LoadDist::DIST_BRC_B32>(sink, sinks + row);
-        LoadAlign(s0, scores + row * 128);
-        Muls(s0, s0, scale, all);
-        if constexpr (LastHalf) {
-            LoadAlign(s1, scores + row * 128 + 64);
-            Muls(s1, s1, scale, all);
-            if constexpr (!FullWindow) Select(s1, s1, neg_inf, mask1);
-            Max(finite, s0, s1, all);
-        } else {
-            Select(finite, s0, neg_inf, mask0);
-        }
-        ReduceMax(peak, finite, all);
-        Duplicate(peak, peak, all);
-        Max(peak, peak, sink, all);
-        ExpSub(e0, s0, peak, mask0);
-        if constexpr (LastHalf) {
-            RegTensor<float> joined;
-            ExpSub(e1, s1, peak, mask1);
-            Add(joined, e0, e1, all);
-            ReduceSum(denom, joined, all);
-        } else {
-            ReduceSum(denom, e0, all);
-        }
-        RegTensor<float> sink_prob;
-        ExpSub(sink_prob, sink, peak, one);
-        Add(denom, denom, sink_prob, one);
-        Div(inv, unity, denom, one);
-        Duplicate(inv, inv, all);
-        RegTensor<bfloat16_t> p0, p1, packed, unused;
-        Mul(e0, e0, inv, all);
-        Cast<bfloat16_t, float, swa_probs>(p0, e0, all);
-        if constexpr (LastHalf) {
-            Mul(e1, e1, inv, all);
-            Cast<bfloat16_t, float, swa_probs>(p1, e1, all);
-        } else {
-            Duplicate(p1, 0);
-        }
-        DeInterleave(packed, unused, p0, p1);
-        auto* dst_row = prob + row * 16;
-        StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
-            dst_row, packed, rows, 1, bf16);
-        StoreUnAlign(maxima, peak, max_out, 1);
-        StoreUnAlign(sums, denom, sum_out, 1);
-    }
-    StoreUnAlignPost(maxima, max_out, 0);
-    StoreUnAlignPost(sums, sum_out, 0);
-}
-
-extern "C" [aicore] __attribute__((always_inline)) void swa_normalize(
-    uint64_t scores, uint64_t sink, uint64_t probs, uint64_t maxima, uint64_t sums,
-    int32_t count, float scale) {
-    auto* s = reinterpret_cast<__ubuf__ float*>(scores);
-    auto* h = reinterpret_cast<__ubuf__ float*>(sink);
-    auto* p = reinterpret_cast<__ubuf__ bfloat16_t*>(probs);
-    auto* m = reinterpret_cast<__ubuf__ float*>(maxima);
-    auto* z = reinterpret_cast<__ubuf__ float*>(sums);
-    if (count == 128) {
-        NormalizeSwaRows<true, true>(s, h, p, m, z, count, scale);
-    } else if (count > 64) {
-        NormalizeSwaRows<false, true>(s, h, p, m, z, count, scale);
-    } else {
-        NormalizeSwaRows<false, false>(s, h, p, m, z, count, scale);
-    }
-}
-"""
-
-
-@tla.extern(source=_SWA_NORMALIZED_SOURCE, name="swa_normalize")
-def _swa_normalize(
-    scores: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    sinks: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    probs: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
-    maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
-) -> None: ...
-
-
-_SWA_FP16_NORMALIZED_SOURCE = _SWA_NORMALIZED_SOURCE.replace("bfloat16_t", "half").replace(
-    "void swa_normalize(", "void swa_normalize_half("
-)
-
-
-@tla.extern(source=_SWA_FP16_NORMALIZED_SOURCE, name="swa_normalize_half")
-def _swa_normalize_half(
-    scores: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    sinks: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    probs: tla.Pointer[tla.Float16, tla.AddressSpace.ub],
-    maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
-    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
-) -> None: ...
-
-
-@tla.jit
-def _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks: tla.Constexpr[int]):
-    with tla.vector():
-        sub = tla.arch.sub_block_idx()
-        dst = _stats(bufs.ub_sink, rows)
-        if has_sinks:
-            src = _stats(sinks.ptr + sub * rows, rows)
-            tla.copy(dst, src)
-            _signal_pipe(sync.phy_m2v)
-        else:
-            with tla.vec.func(mode="simd"):
-                live, _ = tla.update_mask(rows, dtype=tla.Float32)
-                dst.store(tla.full(MIN_F, dtype=tla.Float32), mask=live)
-
-
-@tla.jit
-def _swa_process_normalized(sync, bufs, scale, valid, m, rows, dt, slot):
-    with tla.vector():
-        sub = tla.arch.sub_block_idx()
-        prob = _ub_p(bufs, rows)
-        _wait_both_aiv(sync.s_ready, tla.pipes.VECTOR)
-        sync.m_p.lock(pipe=tla.pipes.VECTOR)
-        normalize = _swa_normalize_half if dt == tla.Float16 else _swa_normalize
-        normalize(
-            _ub_s(bufs, rows, slot).ptr, bufs.ub_sink, prob.ptr, _max(bufs, rows, slot).ptr,
-            _sum(bufs, rows, slot).ptr, valid, scale,
-        )
-        _set_both_aiv(sync.s_free, tla.pipes.VECTOR)
-        sync.m_p.unlock(pipe=tla.pipes.VECTOR)
-        l1p = l1_p_tensor(bufs.l1_p + slot * Q_ROWS * KV_BLOCK, dt, m)
-        dst = _matrix_view(l1p, sub, 0, rows, KV_BLOCK)
-        sync.m_p.lock(pipe=tla.pipes.MTE3)
-        _signal_pipe(sync.p_data_ready)
-        tla.copy(dst, prob)
-        sync.m_p.unlock(pipe=tla.pipes.MTE3)
-        _set_both_aiv(sync.p_ready, tla.pipes.MTE3)
-
-
-@tla.jit
-def _swa_store_normalized_lse(sync, bufs, lse, task, m, rows, slot):
-    with tla.vector():
-        sub = tla.arch.sub_block_idx()
-        stats_layout = _vector_layout(VL, 1)
-        mx = tla.make_tensor(bufs.ub_max + slot * rows, stats_layout)
-        z = tla.make_tensor(bufs.ub_sum + slot * rows, stats_layout)
-        ub_lse = tla.make_tensor(bufs.ub_dm + slot * rows, stats_layout)
-        with tla.vec.func(mode="simd"):
-            active, _ = tla.update_mask(rows, dtype=tla.Float32)
-            tla.local_mem_bar(tla.params.MemType.VEC_STORE, tla.params.MemType.VEC_LOAD)
-            lse_vec = tla.add(tla.log(z.load(), mask=active), mx.load(), mask=active)
-            ub_lse.store(lse_vec, mask=active)
-        _signal_pipe(sync.lse_v_mte3)
-        target = _stats(lse.ptr + task * m + sub * rows, rows)
-        tla.copy(target, _dm(bufs, rows, slot))
-        _signal_pipe(sync.lse_mte3_v)
-
-
-@tla.jit
-def _swa_store_normalized_output(sync, bufs, out, task, m, cache_phases):
-    with tla.cube():
-        src = tla.make_tensor(
-            bufs.l0c_o, tla.make_layout_with_tag((m, HEAD_DIM), tla.Float32, tla.arch.L0Clayout),
-        )
-        dst = tla.make_tensor(
-            out.ptr + task * m * HEAD_DIM,
-            tla.make_layout_with_tag((m, HEAD_DIM), out.ptr.dtype, tla.arch.RowMajor),
-        )
-        _signal_pipe(sync.o_mm_ready0)
-        if task % _SWA_CACHE_WRITE_PHASES < cache_phases:
-            tla.copy(dst, src, cache_policy=tla.params.CachePolicy.NORMAL)
-        else:
-            tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
-        tla.set_flag(sync.o_fix_done0)
-
-
 @tla.jit
 def _swa_load_tile(
     sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx, end_idx, kv_row0,
@@ -7442,14 +7249,6 @@ def _swa_load_tile(
         load_rolling_window(
             sync, bufs, kv, ori_bt, end_idx, n_load0, slot_k0, x >= slots, ori_pa_block_size,
             ori_pa_stride,
-        )
-    elif rolling_records:
-        # 544B 记录：按块表把本 tile 的逻辑窗口 gather 到 UB（MTE2），就地反量化
-        # 成 nZ 布局后写入 L1（MTE3）。同步沿用 CSA decode 的 kv_l1_free /
-        # kv_stage_ready，省掉整段 bf16 物化与 page gather。
-        gather_decode_kv_to_l1(
-            sync, bufs, kv, ori_bt, 0, ori_bt, seq, ori_pa_max_blocks, ori_pa_block_size,
-            start_idx + i * KV_BLOCK, n_load0, slot_k0, False, record_bytes=REC_BYTES,
         )
     elif ori_pa_block_size > 0:
         ft = 1
@@ -7570,10 +7369,6 @@ def sparse_flash_mla_swa_kernel(
         with tla.cube():
             _set_both_aiv(sync.q_vector_free, tla.pipes.MTE1)
     if rolling_records:
-        with tla.cube():
-            for _ in tla.range_constexpr(2):
-                _set_both_aiv(sync.kv_l1_free, tla.pipes.MTE1)
-    if rolling_records:
         _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks)
     need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 0)
     clean_output(
@@ -7586,10 +7381,6 @@ def sparse_flash_mla_swa_kernel(
         with tla.vector():
             sync_all_cores()
     total_tasks = cu_q[num_seqs] * g_split
-    cache_phases = 0
-    if tla.const_expr(rolling_records):
-        # Budget L2 writes per launch, with a 64 KiB output per query.
-        cache_phases = (_SWA_CACHE_WRITE_PHASES * _SWA_CACHE_ROW_BUDGET) // total_tasks
     task0 = tla.arch.block_idx()
     q_bn = tla.arch.block_num()
     if balance_task_ranges:
@@ -7726,16 +7517,11 @@ def sparse_flash_mla_swa_kernel(
                             sync, bufs, sinks, task1, m, rows, dtype_in, goff1, has_sinks,
                             slot_sum=slot_s1, slot_max=slot_s1, clear_o=0,
                         )
-                    if rolling_records:
-                        _swa_process_normalized(
-                            sync, bufs, softmax_scale, n_valid1, m, rows, dtype_in, slot_s1,
-                        )
-                    else:
-                        process_vec1(
-                            sync, bufs, softmax_scale, n_valid1, m, rows, dtype_in, slot_s=slot_s1,
-                            slot_p=slot_s1, preload=1, slot_sum_rd=slot_sum_rd,
-                            slot_max_rd=slot_sum_rd,
-                        )
+                    process_vec1(
+                        sync, bufs, softmax_scale, n_valid1, m, rows, dtype_in, slot_s=slot_s1,
+                        slot_p=slot_s1, preload=1, slot_sum_rd=slot_sum_rd,
+                        slot_max_rd=slot_sum_rd,
+                    )
                     iterate_bmm1(
                         sync, bufs, slot_k1, m, is_last1, is_first1, dtype_in, slot_s=slot_s1,
                         q_slot_a=q_slot_a1, q_slot_b=q_slot_b1, two_q_slots=rolling,
@@ -7800,9 +7586,7 @@ def sparse_flash_mla_swa_kernel(
                 if rolling_records:
                     with tla.cube():
                         _set_both_aiv(sync.kv_l1_free, tla.pipes.MTE1)
-                if rolling_records:
-                    _swa_store_normalized_output(sync, bufs, out, task2, m, cache_phases)
-                elif tla.const_expr(wide):
+                if tla.const_expr(wide):
                     for seg in (0, 1, 2, 3):
                         process_vec2_seg_wide(
                             sync, bufs, seg, m, rows, dtype_in, out, task2, slot_sum=slot_p2,
@@ -7815,22 +7599,19 @@ def sparse_flash_mla_swa_kernel(
                             process_vec2_seg(
                                 sync, bufs, seg, m, rows, dtype_in, fresh_v2, slot_dm=slot_p2,
                             )
-                if not rolling_records and not tla.const_expr(wide):
+                if not tla.const_expr(wide):
                     release_k(sync, slot_k2)
                 if j2 + c1 == nt2:
-                    if not rolling_records and not tla.const_expr(wide):
+                    if not tla.const_expr(wide):
                         bmm2_data_copy_out(
                             sync, bufs, out, task2, m, rows, dtype_in, slot_sum=slot_p2,
                             fresh_from_cube=rolling,
                         )
                     if enable_lse == 1:
-                        if rolling_records:
-                            _swa_store_normalized_lse(sync, bufs, lse, task2, m, rows, slot_p2)
-                        else:
-                            lse_copy_out(
-                                sync, bufs, lse, task2, m, rows, slot=slot_p2,
-                                row_base=task2 // g_split * head_num + (task2 - task2 // g_split * g_split) * half_g,
-                            )
+                        lse_copy_out(
+                            sync, bufs, lse, task2, m, rows, slot=slot_p2,
+                            row_base=task2 // g_split * head_num + (task2 - task2 // g_split * g_split) * half_g,
+                        )
         if num_tiles > 0:
             pp_task = p_task
             pp_nt = p_nt
@@ -10799,11 +10580,9 @@ def run(
     return_softmax_lse=False, return_plan=False, _sparse_ori=False,
 ):
     """Run mixed-quantized MLA on the current NPU stream."""
-    # 记录路径固定为 544B/320B：纯 SWA 窗口（无 cmp）也可直供 swa kernel 内联反量化。
-    rolling_records = _swa_records_ok(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
-        ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
-    )
+    # 544B 直供（swa kernel 窗口内联反量化）路径已移除：纯 SWA 记录由
+    # run_records 稠密物化或 _swa_via_csa_args 的 CSA 批量路径承接。
+    rolling_records = False
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
     if rope_head_dim is not None and int(rope_head_dim) != ROPE_DIM:
@@ -11674,19 +11453,6 @@ def _compact_records(kv, pages, fp4, dtype=torch.bfloat16):
     source, index = _compact_source(kv, pages)
     dense = decode_cmp_records(source) if fp4 else decode_ori_records(source, dtype)
     return dense, index is not None
-
-
-def _swa_records_ok(
-    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
-    cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
-):
-    """纯 SWA 的 544B 记录直供路径（swa kernel 窗口内联反量化）暂不启用。
-
-    该路径在多 query 行的 mask4 窗口下会把窗口/sinks 状态算错（实测整行输出错误），
-    因此纯 SWA 记录统一走：run_records 的稠密物化，或 run() 内 `_swa_via_csa_args`
-    合成的 CSA 批量路径。修复窗口寻址后再恢复本函数。
-    """
-    return False
 
 
 def _os_records_ok(
