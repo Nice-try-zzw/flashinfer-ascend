@@ -7230,7 +7230,7 @@ def _task_vis(
 @tla.jit
 def _swa_load_tile(
     sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx, end_idx, kv_row0,
-    slots, rolling: tla.Constexpr[bool] = False,
+    slots, rolling: tla.Constexpr[bool] = False, rolling_records: tla.Constexpr[bool] = False,
     reuse_initial_window: tla.Constexpr[bool] = False, any_after=0,
     ori_pa_block_size: tla.Constexpr[int] = 0, ori_pa_stride: tla.Constexpr[int] = 0,
     ori_pa_max_blocks: tla.Constexpr[int] = 0, ori_pa_pages: tla.Constexpr[int] = 0,
@@ -7241,7 +7241,7 @@ def _swa_load_tile(
     slot_k0 = x - x // slots * slots
     if rolling:
         if slot_k0 == 0:
-            load_rolling_q(sync, bufs, q, task, m, 0, bypass_cache=False)
+            load_rolling_q(sync, bufs, q, task, m, 0, bypass_cache=rolling_records)
         else:
             _swa_load_query_vector(sync, bufs, q, task, slot_k0)
         load_rolling_window(
@@ -7321,7 +7321,7 @@ def sparse_flash_mla_swa_kernel(
     ori_pa_block_size: tla.Constexpr[int], ori_pa_stride: tla.Constexpr[int],
     ori_pa_max_blocks: tla.Constexpr[int], ori_pa_pages: tla.Constexpr[int],
     g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[int],
-    rolling: tla.Constexpr[bool] = False,
+    rolling: tla.Constexpr[bool] = False, rolling_records: tla.Constexpr[bool] = False,
     balance_task_ranges: tla.Constexpr[bool] = False,
     reuse_initial_window: tla.Constexpr[bool] = False, preprocessing: _KvPreparation | None = None,
 ) -> None:
@@ -7332,23 +7332,23 @@ def sparse_flash_mla_swa_kernel(
     rows = m - m // 2
     # Wide-M path: one task owns every head and exactly one KV tile per query,
     # so each PV segment can drain straight to GM without an FP32 accumulator.
-    wide = g_split == 1 and head_num == 128 and not rolling
+    wide = g_split == 1 and head_num == 128 and not rolling and not rolling_records
     # The plain dense SWA path keeps the Q prefix resident in L0A across the
     # tile loop, so the QK pipeline re-reads only the Q suffix from L1 each tile.
-    keep_q_dense = (not rolling) and (not wide)
+    keep_q_dense = (not rolling) and (not rolling_records) and (not wide)
     half_g = head_num // g_split if head_num % g_split == 0 else head_num // g_split + 1
     sync = declare_sync(
         need_lse_war=enable_lse == 1, two_q_slots=rolling, vector_query=rolling,
-        need_fused_dequant=rolling, direct_kv=False,
+        need_fused_dequant=rolling or rolling_records, direct_kv=rolling_records,
     )
     ub_storage = None
     if tla.const_expr(preprocessing is not None):
         ub_storage = tla.allocate(_ATTENTION_UB_BYTES, tla.UInt8, tla.AddressSpace.ub, 256)
         _wait_for_preprocessed_kv()
     bufs = alloc_buffers(
-        dtype_in, rolling=rolling, kv_pad=0,
-        kv_raw_pad=0,
-        stat_pad=0, ub_arena=_phase_view(ub_storage),
+        dtype_in, rolling=rolling, kv_pad=1 if rolling_records else 0,
+        kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT if rolling_records else 0,
+        stat_pad=VL if rolling_records else 0, ub_arena=_phase_view(ub_storage),
         reuse_initial_window=reuse_initial_window, row_cap=rows if tla.const_expr(wide) else None,
         q_rows=m if tla.const_expr(wide) else Q_ROWS,
         kv_slots=2 if tla.const_expr(wide) else KV_SLOTS, keep_q=keep_q_dense, seg_out=wide,
@@ -7366,6 +7366,8 @@ def sparse_flash_mla_swa_kernel(
     if rolling:
         with tla.cube():
             _set_both_aiv(sync.q_vector_free, tla.pipes.MTE1)
+    if rolling_records:
+        _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks)
     need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 0)
     clean_output(
         sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, 0, enable_lse, dtype_in,
@@ -7453,7 +7455,7 @@ def sparse_flash_mla_swa_kernel(
                 if not tla.const_expr(wide):
                     _swa_load_tile(
                         sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx,
-                        end_idx, kv_row0, slots, rolling, reuse_initial_window,
+                        end_idx, kv_row0, slots, rolling, rolling_records, reuse_initial_window,
                         any_after, ori_pa_block_size, ori_pa_stride, ori_pa_max_blocks,
                         ori_pa_pages,
                     )
@@ -7507,7 +7509,8 @@ def sparse_flash_mla_swa_kernel(
                     is_first1 = j1 == 0
                     is_last1 = j1 + c1 == nt1
                     if is_first1:
-                        # 归一化读取 ub_sink，先把 sinks 搬进 UB。
+                        # rolling_records 的归一化同样读取 ub_sink，必须先把 sinks
+                        # 搬进 UB；否则必选 sinks 会出现未初始化值导致整行输出错误。
                         vec_init_from_sinks(
                             sync, bufs, sinks, task1, m, rows, dtype_in, goff1, has_sinks,
                             slot_sum=slot_s1, slot_max=slot_s1, clear_o=0,
@@ -7520,7 +7523,7 @@ def sparse_flash_mla_swa_kernel(
                     iterate_bmm1(
                         sync, bufs, slot_k1, m, is_last1, is_first1, dtype_in, slot_s=slot_s1,
                         q_slot_a=q_slot_a1, q_slot_b=q_slot_b1, two_q_slots=rolling,
-                        vector_query=rolling, direct_kv=False, keep_q=keep_q_dense,
+                        vector_query=rolling, direct_kv=rolling_records, keep_q=keep_q_dense,
                     )
                     if not rolling and is_last1:
                         if pft_ok == 1:
@@ -7578,6 +7581,9 @@ def sparse_flash_mla_swa_kernel(
                 else:
                     for seg in (0, 1, 2, 3):
                         iterate_bmm2_seg(sync, bufs, seg, slot_k2, m, dtype_in, slot_p=slot_p2)
+                if rolling_records:
+                    with tla.cube():
+                        _set_both_aiv(sync.kv_l1_free, tla.pipes.MTE1)
                 if tla.const_expr(wide):
                     for seg in (0, 1, 2, 3):
                         process_vec2_seg_wide(
@@ -9476,7 +9482,7 @@ def attention_run(
     cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata, softmax_scale, cmp_ratio,
     ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, layout_q, layout_kv,
     return_softmax_lse, *, compile_only=False, return_plan=False, fused_dequant=0,
-    sparse_ori=False,
+    rolling_records=False, sparse_ori=False,
 ):
     stream = None if compile_only else _stream_id(q.device)
     sig = (
@@ -9488,7 +9494,7 @@ def attention_run(
         id(cmp_residual_kv), id(ori_topk_length), id(cmp_topk_length), id(sinks), id(metadata),
         None if softmax_scale is None else float(softmax_scale), int(cmp_ratio), int(ori_mask_mode),
         int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), str(layout_q), str(layout_kv),
-        bool(return_softmax_lse), bool(compile_only), int(fused_dequant),
+        bool(return_softmax_lse), bool(compile_only), int(fused_dequant), bool(rolling_records),
         bool(sparse_ori),
     )
     plan = _LAUNCH_PLAN.get(sig)
@@ -9621,6 +9627,7 @@ def attention_run(
     if (
         (ori_records or cmp_records)
         and route not in ("csa", "os")
+        and (not rolling_records)
     ):
         raise ValueError("fused_dequant (R-15 内联反量化) 只实现于 CSA / OS 分支")
     if route == "csa" and cmp_topk_length is None:
@@ -9834,6 +9841,7 @@ def attention_run(
         g_split == 2
         and ((heads + 1) // 2) % 16 != 0
         and out_pack is None
+        and not rolling_records
         and route in ("hca", "csa")
     ):
         half_g = (heads + 1) // 2
@@ -9853,7 +9861,7 @@ def attention_run(
         pad_lse_e = lse_use
 
     if route == "swa":
-        t_kv = _tla_tensor(kv2)
+        t_kv = _tla_tensor(kv2, element_type=tla.UInt8) if rolling_records else _tla_tensor(kv2)
         m_rows = heads // g_split - heads // g_split // 2
         rows8 = (m_rows + 7) // 8 * 8
         bc_stride = m_rows * HEAD_DIM + rows8 * 2
@@ -9869,7 +9877,7 @@ def attention_run(
                 q2, kv2, bt_o_t, sinks_use, cu_q_t, cu_kv_t, out2, lse_flat, tiling, bc_ws,
             )
         ]
-        balance_task_ranges = False
+        balance_task_ranges = rolling_records and 0 < _n_task % block_num <= block_num // 4
         const_args = (
             heads,
             HEAD_DIM,
@@ -9893,9 +9901,11 @@ def attention_run(
             and (ori_win_right == 0)
             and (pa_o_bs >= KV_BLOCK)
             and (pa_o_bs % KV_BLOCK == 0)
-            and (cu_kv[-1] >= KV_BLOCK),
+            and (cu_kv[-1] >= KV_BLOCK)
+            and (not rolling_records),
+            rolling_records,
             balance_task_ranges,
-            False,
+            rolling_records and block_num == 28,
         )
         kernel_fn = sparse_flash_mla_swa_kernel
     elif route == "hca":
@@ -9927,6 +9937,7 @@ def attention_run(
             tensor_args, tensor_shapes = _bind_launch_arguments(inputs)
             const_args = (
                 pa_o_bs, pa_o_stride, pa_c_bs, pa_c_stride, cmp_blk, bool(has_sinks), want_lse,
+                rolling_records,
             )
             kernel_fn = sparse_flash_mla_rolling_hca_kernel
         else:
@@ -10556,6 +10567,9 @@ def run(
     return_softmax_lse=False, return_plan=False, _sparse_ori=False,
 ):
     """Run mixed-quantized MLA on the current NPU stream."""
+    # 544B 直供（swa kernel 窗口内联反量化）路径已移除：纯 SWA 记录由
+    # run_records 稠密物化或 _swa_via_csa_args 的 CSA 批量路径承接。
+    rolling_records = False
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
     if rope_head_dim is not None and int(rope_head_dim) != ROPE_DIM:
@@ -10671,28 +10685,29 @@ def run(
             return (_out, _lse, (_launch, _post, _out, _lse))
         return (_out, _lse)
     # 纯 SWA 大 T：合成 0 长度压缩侧，复用 CSA 批量记录 kernel 的吞吐流水。
-    _swa_cmp = _swa_via_csa_args(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
-        ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
-        cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
-    )
-    if _swa_cmp is not None:
-        _c_kv, _c_bt, _c_idx, _c_topk, _c_used = _swa_cmp
-        return run(
-            q, quant_mode, ori_kv=ori_kv, cmp_kv=_c_kv, ori_sparse_indices=ori_sparse_indices,
-            cmp_sparse_indices=_c_idx, ori_block_table=ori_block_table, cmp_block_table=_c_bt,
-            cu_seqlens_q=cu_seqlens_q, cu_seqlens_ori_kv=cu_seqlens_ori_kv,
-            cu_seqlens_cmp_kv=None, seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
-            seqused_cmp_kv=_c_used, cmp_residual_kv=None, ori_topk_length=ori_topk_length,
-            cmp_topk_length=_c_topk, sinks=sinks, metadata=metadata,
-            rope_head_dim=rope_head_dim, softmax_scale=softmax_scale, cmp_ratio=1,
-            ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
-            ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
-            topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
-            return_plan=return_plan,
+    if not rolling_records:
+        _swa_cmp = _swa_via_csa_args(
+            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+            ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
+            cu_seqlens_q, seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
         )
+        if _swa_cmp is not None:
+            _c_kv, _c_bt, _c_idx, _c_topk, _c_used = _swa_cmp
+            return run(
+                q, quant_mode, ori_kv=ori_kv, cmp_kv=_c_kv, ori_sparse_indices=ori_sparse_indices,
+                cmp_sparse_indices=_c_idx, ori_block_table=ori_block_table, cmp_block_table=_c_bt,
+                cu_seqlens_q=cu_seqlens_q, cu_seqlens_ori_kv=cu_seqlens_ori_kv,
+                cu_seqlens_cmp_kv=None, seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
+                seqused_cmp_kv=_c_used, cmp_residual_kv=None, ori_topk_length=ori_topk_length,
+                cmp_topk_length=_c_topk, sinks=sinks, metadata=metadata,
+                rope_head_dim=rope_head_dim, softmax_scale=softmax_scale, cmp_ratio=1,
+                ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
+                ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
+                topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
+                return_plan=return_plan,
+            )
     # OS 稀疏索引（无 cmp）：合成 0 长度压缩侧，改走 CSA 批量记录 kernel。
-    if not _sparse_ori:
+    if not rolling_records and not _sparse_ori:
         _os_cmp = _os_via_csa_args(
             q, ori_kv, ori_sparse_indices, ori_topk_length, layout_q, layout_kv, ori_mask_mode,
             cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
@@ -10730,7 +10745,9 @@ def run(
             seqused_ori_kv,
         ),
     )
-    if fused == 0 and _os_records_ok(
+    if rolling_records:
+        fused = 2 if cmp_kv is None else 3
+    elif fused == 0 and _os_records_ok(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
         ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
     ):
@@ -10776,7 +10793,7 @@ def run(
         _topk_length(cmp_sparse_indices, cmp_topk_length), sinks, meta, scale, int(cmp_ratio),
         int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), layout_q,
         layout_kv, bool(return_softmax_lse), return_plan=bool(return_plan), fused_dequant=fused,
-        sparse_ori=bool(_sparse_ori),
+        rolling_records=rolling_records, sparse_ori=bool(_sparse_ori),
     )
 
 
