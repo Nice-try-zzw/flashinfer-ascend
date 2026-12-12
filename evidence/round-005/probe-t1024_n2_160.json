@@ -1,0 +1,46 @@
+{
+  "kernel": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py",
+  "kernel_sha256": "acd04e56b7a49cb98d1bcbfda62bb7e76a8cd2b4fcb1a6535c7d3742dbaec98a",
+  "device": 4,
+  "hw_cores": 32,
+  "cores": 32,
+  "tiles_override": {
+    "n2": 160,
+    "pipeline_epilogue": false
+  },
+  "timestamp": "2026-12-12 18:49:08",
+  "warmup": 3,
+  "iters": 50,
+  "cases": [
+    {
+      "uuid": "sup-t1024-ng1",
+      "T": 1024,
+      "NG": 1,
+      "candidate": {
+        "device_ms": 0.05486869812011719,
+        "mean_ms": 0.05919279996305704,
+        "host_gap_ms": 0.004324101842939854
+      },
+      "reference": null,
+      "accuracy": {
+        "max_abs_error": 0.015625,
+        "mismatch_count": 0,
+        "elements": 5242880,
+        "mismatch_budget": 5,
+        "finite": true,
+        "ok": true
+      }
+    }
+  ],
+  "performance": {
+    "candidate": {
+      "mean_ms": 0.05919279996305704,
+      "median_ms": 0.05919279996305704,
+      "sum_device_ms": 0.05486869812011719,
+      "all_ms": [
+        0.05919279996305704
+      ]
+    }
+  },
+  "accuracy_ok": true
+}

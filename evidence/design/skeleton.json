@@ -1,0 +1,28 @@
+{
+  "stage": "skeleton",
+  "tool": "torch_npu matmul",
+  "device": 0,
+  "timestamp": "2026-12-12 18:01:48",
+  "cases": [
+    {
+      "T": 1536,
+      "NG": 1,
+      "skeleton_W1_ms": 0.04541099965572357,
+      "skeleton_W2_bf16_ms": 0.04887590110301972,
+      "skeleton_W2_mxfp8_est_ms": 0.02443795055150986,
+      "skeleton_total_ms": 0.06984895020723343,
+      "skeleton_tflops_W1": 283.73966628536874,
+      "skeleton_tflops_W2_bf16": 329.5310571574282
+    },
+    {
+      "T": 768,
+      "NG": 2,
+      "skeleton_W1_ms": 0.07387229800224304,
+      "skeleton_W2_bf16_ms": 0.04705449938774109,
+      "skeleton_W2_mxfp8_est_ms": 0.023527249693870544,
+      "skeleton_total_ms": 0.09739954769611359,
+      "skeleton_tflops_W1": 174.42129507882328,
+      "skeleton_tflops_W2_bf16": 342.28665844006537
+    }
+  ]
+}

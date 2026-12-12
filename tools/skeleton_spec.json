@@ -1,0 +1,22 @@
+{
+  "op": "attention.attn_epilogue",
+  "target_soc": "Ascend950",
+  "stages": [
+    {
+      "name": "W1",
+      "kind": "grouped_gemm",
+      "dtype": "bfloat16",
+      "accum": "float32",
+      "shape": "for g in NG: [T, 4096] x [4096, 1024] -> [T, 1024]",
+      "flops": "2 * T * NG * 1024 * 4096"
+    },
+    {
+      "name": "W2",
+      "kind": "mxfp8_gemm",
+      "dtype": "float8_e4m3fn x float8_e4m3fn (per-32-lane e8m0 scale)",
+      "accum": "float32",
+      "shape": "[T, NG*1024] x [NG*1024, 5120] -> [T, 5120]",
+      "flops": "2 * T * 5120 * NG * 1024"
+    }
+  ]
+}

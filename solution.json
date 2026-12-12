@@ -1,0 +1,13 @@
+{
+  "op": "attention.attn_epilogue",
+  "spec": {
+    "entry_point": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py::run",
+    "language": "catlass_dsl"
+  },
+  "kernel_sha256": "addfd2b6b32b05ac3539259a944b91981e3fb18be98a98b7bc9e6d8e2eb9c66e",
+  "sources": [
+    {
+      "path": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py"
+    }
+  ]
+}

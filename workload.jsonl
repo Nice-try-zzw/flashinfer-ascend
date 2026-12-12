@@ -1,0 +1,22 @@
+{"uuid": "user-t1536-ng1", "origin": "user", "source": "user-t1536-ng1", "inputs": {"T": 1536, "NG": 1}, "note": "关键 case：1536 token 单分组"}
+{"uuid": "user-t768-ng2", "origin": "user", "source": "user-t768-ng2", "inputs": {"T": 768, "NG": 2}, "note": "关键 case：768 token 双分组"}
+{"uuid": "sup-t1-ng1", "origin": "agent_supplemented", "inputs": {"T": 1, "NG": 1}}
+{"uuid": "sup-t8-ng1", "origin": "agent_supplemented", "inputs": {"T": 8, "NG": 1}}
+{"uuid": "sup-t16-ng2", "origin": "agent_supplemented", "inputs": {"T": 16, "NG": 2}}
+{"uuid": "sup-t32-ng1", "origin": "agent_supplemented", "inputs": {"T": 32, "NG": 1}}
+{"uuid": "sup-t32-ng2", "origin": "agent_supplemented", "inputs": {"T": 32, "NG": 2}}
+{"uuid": "sup-t48-ng8", "origin": "agent_supplemented", "inputs": {"T": 48, "NG": 8}}
+{"uuid": "sup-t64-ng8", "origin": "agent_supplemented", "inputs": {"T": 64, "NG": 8}}
+{"uuid": "sup-t96-ng8", "origin": "agent_supplemented", "inputs": {"T": 96, "NG": 8}}
+{"uuid": "sup-t128-ng2", "origin": "agent_supplemented", "inputs": {"T": 128, "NG": 2}}
+{"uuid": "sup-t176-ng2", "origin": "agent_supplemented", "inputs": {"T": 176, "NG": 2}}
+{"uuid": "sup-t224-ng2", "origin": "agent_supplemented", "inputs": {"T": 224, "NG": 2}}
+{"uuid": "sup-t256-ng8", "origin": "agent_supplemented", "inputs": {"T": 256, "NG": 8}}
+{"uuid": "sup-t336-ng8", "origin": "agent_supplemented", "inputs": {"T": 336, "NG": 8}}
+{"uuid": "sup-t384-ng8", "origin": "agent_supplemented", "inputs": {"T": 384, "NG": 8}}
+{"uuid": "sup-t512-ng2", "origin": "agent_supplemented", "inputs": {"T": 512, "NG": 2}}
+{"uuid": "sup-t512-ng8", "origin": "agent_supplemented", "inputs": {"T": 512, "NG": 8}}
+{"uuid": "sup-t1023-ng1", "origin": "agent_supplemented", "inputs": {"T": 1023, "NG": 1}}
+{"uuid": "sup-t1024-ng1", "origin": "agent_supplemented", "inputs": {"T": 1024, "NG": 1}}
+{"uuid": "sup-t1025-ng1", "origin": "agent_supplemented", "inputs": {"T": 1025, "NG": 1}}
+{"uuid": "sup-t2048-ng1", "origin": "agent_supplemented", "inputs": {"T": 2048, "NG": 1}}

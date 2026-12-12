@@ -1,0 +1,23 @@
+{
+  "op": "attention.attn_epilogue",
+  "target_soc": "Ascend950",
+  "axes": {},
+  "inputs": [
+    {"name": "x", "dtype": "bfloat16", "shape": ["T", "NG*8", 512]},
+    {"name": "woa", "dtype": "bfloat16", "shape": ["NG*1024", 4096]},
+    {"name": "wob", "dtype": "float8_e4m3fn", "shape": [5120, "NG*1024"]},
+    {"name": "descale_wob", "dtype": "float8_e8m0fnu", "shape": [5120, "NG*32"]}
+  ],
+  "outputs": [
+    {"name": "out", "dtype": "bfloat16", "shape": ["T", 5120]}
+  ],
+  "constraints": {
+    "NG": [1, 2, 8],
+    "T": "positive integer, device memory bound",
+    "contiguous": true,
+    "layout": "ND"
+  },
+  "reference": "reference.py",
+  "reference_entry": "reference.reference",
+  "tolerance": {"kind": "mixed", "atol": 0.02, "rtol": 0.02}
+}

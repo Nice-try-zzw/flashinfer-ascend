@@ -1,0 +1,7 @@
+{"uuid": "user-t1536-ng1", "origin": "user", "source": "user-t1536-ng1", "inputs": {"T": 1536, "NG": 1}, "note": "关键 case：1536 token 单分组"}
+{"uuid": "user-t768-ng2", "origin": "user", "source": "user-t768-ng2", "inputs": {"T": 768, "NG": 2}, "note": "关键 case：768 token 双分组"}
+{"uuid": "sup-t8-ng1", "origin": "agent_supplemented", "inputs": {"T": 8, "NG": 1}}
+{"uuid": "sup-t32-ng2", "origin": "agent_supplemented", "inputs": {"T": 32, "NG": 2}}
+{"uuid": "sup-t96-ng8", "origin": "agent_supplemented", "inputs": {"T": 96, "NG": 8}}
+{"uuid": "sup-t256-ng8", "origin": "agent_supplemented", "inputs": {"T": 256, "NG": 8}}
+{"uuid": "sup-t1024-ng1", "origin": "agent_supplemented", "inputs": {"T": 1024, "NG": 1}}

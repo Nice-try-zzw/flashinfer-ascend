@@ -1,0 +1,115 @@
+{
+  "kernel": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py",
+  "kernel_sha256": "2c511776e1582f194096ec74552ff8c86e2c3b4babd2363e0cbab64e31ada1c9",
+  "device": 4,
+  "hw_cores": 32,
+  "cores": 32,
+  "tiles_override": {
+    "k1": 256
+  },
+  "timestamp": "2026-12-12 18:22:49",
+  "warmup": 3,
+  "iters": 50,
+  "cases": [
+    {
+      "uuid": "user-t768-ng2",
+      "T": 768,
+      "NG": 2,
+      "candidate": {
+        "device_ms": 0.09090167999267579,
+        "mean_ms": 0.09353019995614886,
+        "host_gap_ms": 0.002628519963473075
+      },
+      "reference": null,
+      "accuracy": {
+        "max_abs_error": 0.03125,
+        "mismatch_count": 1,
+        "elements": 3932160,
+        "ok": false
+      }
+    },
+    {
+      "uuid": "sup-t8-ng1",
+      "T": 8,
+      "NG": 1,
+      "candidate": {
+        "device_ms": 0.03688541889190674,
+        "mean_ms": 0.03846379928290844,
+        "host_gap_ms": 0.0015783803910017005
+      },
+      "reference": null,
+      "accuracy": {
+        "max_abs_error": 0.00048828125,
+        "mismatch_count": 0,
+        "elements": 40960,
+        "ok": true
+      }
+    },
+    {
+      "uuid": "sup-t32-ng2",
+      "T": 32,
+      "NG": 2,
+      "candidate": {
+        "device_ms": 0.03691756010055542,
+        "mean_ms": 0.03857159987092018,
+        "host_gap_ms": 0.001654039770364761
+      },
+      "reference": null,
+      "accuracy": {
+        "max_abs_error": 0.015625,
+        "mismatch_count": 0,
+        "elements": 163840,
+        "ok": true
+      }
+    },
+    {
+      "uuid": "sup-t96-ng8",
+      "T": 96,
+      "NG": 8,
+      "candidate": {
+        "device_ms": 0.044929280281066894,
+        "mean_ms": 0.0470699998550117,
+        "host_gap_ms": 0.0021407195739448076
+      },
+      "reference": null,
+      "accuracy": {
+        "max_abs_error": 0.03125,
+        "mismatch_count": 0,
+        "elements": 491520,
+        "ok": true
+      }
+    },
+    {
+      "uuid": "sup-t256-ng8",
+      "T": 256,
+      "NG": 8,
+      "candidate": {
+        "device_ms": 0.08325114250183105,
+        "mean_ms": 0.08487340062856674,
+        "host_gap_ms": 0.0016222581267356928
+      },
+      "reference": null,
+      "accuracy": {
+        "max_abs_error": 0.03125,
+        "mismatch_count": 1,
+        "elements": 1310720,
+        "ok": false
+      }
+    }
+  ],
+  "performance": {
+    "candidate": {
+      "mean_ms": 0.060501799918711185,
+      "median_ms": 0.0470699998550117,
+      "sum_device_ms": 0.29288508176803585,
+      "all_ms": [
+        0.09353019995614886,
+        0.03846379928290844,
+        0.03857159987092018,
+        0.0470699998550117,
+        0.08487340062856674
+      ]
+    }
+  },
+  "accuracy_ok": false
+}
