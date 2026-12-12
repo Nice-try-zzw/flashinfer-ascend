@@ -22,6 +22,13 @@ FP8_C0 = 32
 L1_BYTES = 512 * 1024
 L0_AB_BYTES = 64 * 1024
 L0C_ELEMENTS = 64 * 1024
+# Peak cube rates used only to rank candidate tilings: BF16 432 TFLOPS and
+# MXFP8 at twice the MAC rate (864 TFLOPS).
+BF16_MAC_PER_S = 216e12
+FP8_MAC_PER_S = 432e12
+# Measured per-core MTE2 bandwidth on Ascend950 (msprof active_bw), used only to
+# weight GM traffic when ranking candidate tilings.
+MTE2_BYTES_PER_S = 118e9
 W2_PREFETCH_PANELS = 2
 FP8 = tla.Float8E4M3FN
 E8 = tla.Float8E8M0
@@ -1847,6 +1854,70 @@ def _cores(device):
     return int(torch_npu.npu.get_device_properties(device).cube_core_num)
 
 
+def _l0_ab_slots(m, n, l0k):
+    """Depth of the stage-1 L0 AB ring: 2 lets MMAD overlap the L1→L0 copies."""
+    padded = (m + 15) // 16 * 16
+    return min(2, L0_AB_BYTES // (2 * padded * l0k), L0_AB_BYTES // (2 * n * l0k))
+
+
+def _stage_makespan_us(m, n1, n2, m_tiles, groups, cores):
+    """Modeled per-core makespan of both stages in microseconds.
+
+    Stage-1 tiles are a full K1 row slab; stage-2 tiles cover the same rows over
+    the flattened group columns. Each phase is bounded by the slowest core, so
+    both tile counts are rounded up to whole `cores` waves. Once the cube is fed
+    fast enough the GM stream becomes the limit, so the per-core MTE2 traffic is
+    modeled as well: the two pipes overlap, with the shorter one credited at 30%.
+    """
+    k2 = groups * N1
+    tasks1 = m_tiles * groups * (-(-N1 // n1))
+    tasks2 = m_tiles * (-(-N2 // n2))
+    waves1 = -(-tasks1 // cores)
+    waves2 = -(-tasks2 // cores)
+    cube_s = (waves1 * m * n1 * K1 / (BF16_MAC_PER_S / cores)
+              + waves2 * m * n2 * k2 / (FP8_MAC_PER_S / cores))
+    # A is x (BF16), B is WoA (BF16) for stage-1 and the quantised slab plus the
+    # WoB tile for stage-2; the output is written once per padded row. Only the
+    # cores that own a tile in a phase issue its traffic, so a phase with fewer
+    # tiles than cores streams slower.
+    bytes1 = tasks1 * (m + n1) * K1 * 2
+    bytes2 = tasks2 * (m + n2) * k2 + m_tiles * m * N2 * 2
+    mem_s = (bytes1 / (min(cores, tasks1) * MTE2_BYTES_PER_S)
+             + bytes2 / (min(cores, tasks2) * MTE2_BYTES_PER_S))
+    cost = max(cube_s, mem_s) + 0.3 * min(cube_s, mem_s)
+    # Break equal-cost ties towards fewer, larger tiles (less per-tile overhead).
+    return cost * 1e6 + 1e-4 * (tasks1 + tasks2)
+
+
+def _balanced_tiles(t, groups, cores, m, m_tiles, n1, n2):
+    """Pick the row slabs and column tiles that quantise best on `cores`.
+
+    The natural split (one row cap, 160-wide columns) leaves whole extra waves in
+    one of the two phases. Enumerate the legal (slabs, n1, n2) grid and keep the
+    split with the smallest cube makespan; only switch when it wins by 3%.
+    """
+    baseline = _stage_makespan_us(m, n1, n2, m_tiles, groups, cores)
+    best = (m, m_tiles, n1, n2)
+    best_cost = baseline
+    for slabs in range(1, 9):
+        if slabs * 256 < t:
+            continue
+        rows = -(-t // (32 * slabs)) * 32
+        if rows < 16 or rows > 256:
+            continue
+        for cand_n1 in (128, 160, 192, 256):
+            for cand_n2 in (128, 160, 192, 256):
+                if rows * max(cand_n1, cand_n2) > L0C_ELEMENTS:
+                    continue
+                cost = _stage_makespan_us(rows, cand_n1, cand_n2, slabs, groups, cores)
+                if cost < best_cost - 1e-9:
+                    best_cost = cost
+                    best = (rows, slabs, cand_n1, cand_n2)
+    if best_cost < baseline * 0.97:
+        return best
+    return m, m_tiles, n1, n2
+
+
 @lru_cache(maxsize=128)
 def _tiles(t, groups, cores):
     group8_on_32 = groups == 8 and cores == 32
@@ -1957,10 +2028,22 @@ def _tiles(t, groups, cores):
     row_cap = 256 if pipeline_epilogue else (224 if (group8_on_32 and 528 <= t <= 672) else (128 if (group8_on_32 and t == 256) else min(336, (L0C_ELEMENTS // max(n1, n2) // 16) * 16)))
     m_tiles = (t + row_cap - 1) // row_cap
     m = ((t + 16 * m_tiles - 1) // (16 * m_tiles)) * 16
+    if groups <= 2 and t >= 256 and not row_pipeline:
+        # Both stages run over the same row slabs, so quantise them on the core
+        # count together. The pipelined-epilogue split is just another candidate
+        # and loses when it leaves a partial wave in either phase.
+        balanced = _balanced_tiles(t, groups, cores, m, m_tiles, n1, n2)
+        if balanced != (m, m_tiles, n1, n2):
+            m, m_tiles, n1, n2 = balanced
+            pipeline_epilogue = False
     long_32 = group8_on_32 and t > 512
     panel1 = 256 if large_m_prefix or row_pipeline or long_32 else (1024 if m <= 80 else 512)
     panel2 = 1024 if m <= (64 if cores == 32 else 32) else 512
-    while _l1_bytes_bf16(m, n1, K1, panel1, True) > L1_BYTES:
+    while panel1 > 64 and (
+            _l1_specs_bf16(m, n1, K1, panel1, True)[0] < 2
+            or _l1_bytes_bf16(m, n1, K1, panel1, True) > L1_BYTES):
+        # One streaming slot means every MMAD waits for a whole panel load, so
+        # shrink the K panel until the stage-1 L1 ring is double buffered.
         panel1 //= 2
     while _l1_bytes(m, n2, groups * N1, panel2, True) > L1_BYTES:
         panel2 //= 2
@@ -1998,7 +2081,11 @@ def _tiles(t, groups, cores):
         l1_slots2 = 3
     x_slabs = 1 if t <= 32 else (4 if (group8_on_32 and row_pipeline and m_tiles == 2) else 2)
     inner2 = 128 if m <= 256 else 64
-    inner1 = 64 if overlap_projections or pipeline_epilogue else inner2
+    # A 128-deep K step only fits one L0 AB slot at these tile widths, which
+    # serialises MMAD against L1→L0 copies. Halve the step until the stage-1
+    # ring is double buffered.
+    inner1 = 64 if (overlap_projections or pipeline_epilogue
+                    or _l0_ab_slots(m, n1, inner2) < 2) else inner2
     resident_a_scales1 = groups == 8 and m > 32 and _l1_bytes_bf16(m, n1, K1, panel1, True, True) <= L1_BYTES
     resident_a_scales2 = groups == 8 and m > 32 and _l1_bytes(
         m, n2, groups * N1, panel2, True, True, l1_slots2

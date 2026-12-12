@@ -66,7 +66,10 @@ def _quantize_mxfp8_reference(y):
     exponent = torch.frexp(maximum).exponent - 1
     scale = torch.exp2((exponent - 8).float())
     scale = torch.where(maximum == 0, torch.ones_like(scale), scale)
-    payload = (groups / scale.unsqueeze(-1)).to(torch.float8_e4m3fn)
+    # OCP MX scales by 2**(floor(log2(amax)) - 8), so the largest element of a
+    # group can reach 512 and must saturate at the E4M3 max (448). The device
+    # cast uses SatMode.SAT; torch's CPU cast would emit NaN on overflow.
+    payload = (groups / scale.unsqueeze(-1)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
     return payload.float() * scale.unsqueeze(-1)
 
 
@@ -217,7 +220,7 @@ def test_graph_capture_replay_matches_eager(monkeypatch, t, ng):
 @pytest.mark.requires_soc("Ascend950")
 @pytest.mark.parametrize(
     "t, ng",
-    [(1536, 1), (1023, 1), (1024, 1), (1025, 1), (2048, 1), (96, 8), (16, 2)],
+    [(1536, 1), (768, 2), (1023, 1), (1024, 1), (1025, 1), (2048, 1), (96, 8), (16, 2)],
 )
 def test_sparse_nonzero_accuracy_and_repeated_execution(monkeypatch, t, ng):
     """Check exact grouped accuracy before and after repeated slot reuse."""
