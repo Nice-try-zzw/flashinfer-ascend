@@ -1,0 +1,136 @@
+{
+  "baseline_derived_case": "nonzero BF16 activation ramp, permutation-like sparse weights, exact reference",
+  "shapes": [
+    [
+      1023,
+      1
+    ],
+    [
+      1024,
+      1
+    ],
+    [
+      1025,
+      1
+    ],
+    [
+      1536,
+      1
+    ],
+    [
+      2048,
+      1
+    ]
+  ],
+  "results": [
+    {
+      "t": 1023,
+      "ng": 1,
+      "status": "error",
+      "error_type": "UnsupportedExecutionLowering",
+      "error": "Execution-mode lowering failed in dynamic if then-region\n --> /mnt/share/w30088651/20261211/flashinfer-ascend_v1/flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py:1644:38\n 1642 |                         tla.set_flag(acc_free_arena)\n 1643 |             if not p.row_pipeline and not p.pipeline_epilogue and core < tasks_per_wave:\n>1644 |                 tla.cross_core_wait_flag(current_ub_free, tla.pipes.FIX)\n      |                                      ^^^^^^^^^^^^^^^\n 1645 | \n 1646 |             if tla.const_expr(p.group_prefix_32 and p.rows >= 48):\nreason: NameError: name 'current_ub_free' is not defined"
+    },
+    {
+      "t": 1024,
+      "ng": 1,
+      "pipeline_epilogue": true,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          1024,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          1024,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    },
+    {
+      "t": 1025,
+      "ng": 1,
+      "status": "error",
+      "error_type": "UnsupportedExecutionLowering",
+      "error": "Execution-mode lowering failed in dynamic if then-region\n --> /mnt/share/w30088651/20261211/flashinfer-ascend_v1/flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py:1644:38\n 1642 |                         tla.set_flag(acc_free_arena)\n 1643 |             if not p.row_pipeline and not p.pipeline_epilogue and core < tasks_per_wave:\n>1644 |                 tla.cross_core_wait_flag(current_ub_free, tla.pipes.FIX)\n      |                                      ^^^^^^^^^^^^^^^\n 1645 | \n 1646 |             if tla.const_expr(p.group_prefix_32 and p.rows >= 48):\nreason: NameError: name 'current_ub_free' is not defined"
+    },
+    {
+      "t": 1536,
+      "ng": 1,
+      "pipeline_epilogue": true,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          1536,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          1536,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    },
+    {
+      "t": 2048,
+      "ng": 1,
+      "pipeline_epilogue": true,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          2048,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          2048,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    }
+  ],
+  "passed": 3,
+  "failed": 2
+}

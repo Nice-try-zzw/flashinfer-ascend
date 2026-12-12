@@ -1,0 +1,404 @@
+{
+  "api": "baseline",
+  "case_counts": {
+    "nondefault_stream": 3,
+    "full_cube_grid": 3,
+    "generic_zero": 5,
+    "graph_replay": 3,
+    "nonzero_sparse": 7
+  },
+  "total": 21,
+  "passed": 14,
+  "failed": 7,
+  "results": [
+    {
+      "category": "nondefault_stream",
+      "t": 96,
+      "ng": 8,
+      "status": "passed",
+      "details": {
+        "shape": [
+          96,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          96,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true,
+        "first_plus_one": 1.0
+      }
+    },
+    {
+      "category": "nondefault_stream",
+      "t": 32,
+      "ng": 1,
+      "status": "passed",
+      "details": {
+        "shape": [
+          32,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          32,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true,
+        "first_plus_one": 1.0
+      }
+    },
+    {
+      "category": "nondefault_stream",
+      "t": 128,
+      "ng": 2,
+      "status": "passed",
+      "details": {
+        "shape": [
+          128,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          128,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true,
+        "first_plus_one": 1.0
+      }
+    },
+    {
+      "category": "full_cube_grid",
+      "t": 256,
+      "ng": 8,
+      "status": "passed",
+      "details": {
+        "shape": [
+          256,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          256,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "full_cube_grid",
+      "t": 384,
+      "ng": 8,
+      "status": "passed",
+      "details": {
+        "shape": [
+          384,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          384,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "full_cube_grid",
+      "t": 512,
+      "ng": 8,
+      "status": "passed",
+      "details": {
+        "shape": [
+          512,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          512,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "generic_zero",
+      "t": 8,
+      "ng": 1,
+      "status": "passed",
+      "details": {
+        "shape": [
+          8,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          8,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "generic_zero",
+      "t": 16,
+      "ng": 2,
+      "status": "passed",
+      "details": {
+        "shape": [
+          16,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          16,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "generic_zero",
+      "t": 1,
+      "ng": 1,
+      "status": "passed",
+      "details": {
+        "shape": [
+          1,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          1,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "generic_zero",
+      "t": 32,
+      "ng": 2,
+      "status": "passed",
+      "details": {
+        "shape": [
+          32,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          32,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "generic_zero",
+      "t": 64,
+      "ng": 8,
+      "status": "passed",
+      "details": {
+        "shape": [
+          64,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "expected_shape": [
+          64,
+          5120
+        ],
+        "expected_dtype": "torch.bfloat16",
+        "passed": true
+      }
+    },
+    {
+      "category": "graph_replay",
+      "t": 96,
+      "ng": 8,
+      "status": "passed",
+      "details": {
+        "shape": [
+          96,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "inputs_match": true,
+        "same_output_storage": true,
+        "expected_nonzero": 491520,
+        "passed": true
+      }
+    },
+    {
+      "category": "graph_replay",
+      "t": 8,
+      "ng": 1,
+      "status": "passed",
+      "details": {
+        "shape": [
+          8,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "inputs_match": true,
+        "same_output_storage": true,
+        "expected_nonzero": 40960,
+        "passed": true
+      }
+    },
+    {
+      "category": "graph_replay",
+      "t": 32,
+      "ng": 2,
+      "status": "passed",
+      "details": {
+        "shape": [
+          32,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "inputs_match": true,
+        "same_output_storage": true,
+        "expected_nonzero": 163840,
+        "passed": true
+      }
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 1536,
+      "ng": 1,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 1023,
+      "ng": 1,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 1024,
+      "ng": 1,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 1025,
+      "ng": 1,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 2048,
+      "ng": 1,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 96,
+      "ng": 8,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    },
+    {
+      "category": "nonzero_sparse",
+      "t": 16,
+      "ng": 2,
+      "status": "error",
+      "error_type": "IndexError",
+      "error": "index 148 is out of bounds for dimension 0 with size 128"
+    }
+  ]
+}

@@ -1,0 +1,184 @@
+{
+  "baseline_derived_case": "nonzero BF16 activation ramp, permutation-like sparse weights, exact reference",
+  "shapes": [
+    [
+      1023,
+      1
+    ],
+    [
+      1024,
+      1
+    ],
+    [
+      1025,
+      1
+    ],
+    [
+      1536,
+      1
+    ],
+    [
+      2048,
+      1
+    ]
+  ],
+  "results": [
+    {
+      "t": 1023,
+      "ng": 1,
+      "pipeline_epilogue": false,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          1023,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          1023,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    },
+    {
+      "t": 1024,
+      "ng": 1,
+      "pipeline_epilogue": true,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          1024,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          1024,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    },
+    {
+      "t": 1025,
+      "ng": 1,
+      "pipeline_epilogue": false,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          1025,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          1025,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    },
+    {
+      "t": 1536,
+      "ng": 1,
+      "pipeline_epilogue": true,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          1536,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          1536,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    },
+    {
+      "t": 2048,
+      "ng": 1,
+      "pipeline_epilogue": true,
+      "repeat_count": 10,
+      "first": {
+        "shape": [
+          2048,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "after_repeats": {
+        "shape": [
+          2048,
+          5120
+        ],
+        "dtype": "torch.bfloat16",
+        "max_abs_error": 0.0,
+        "mismatches": 0,
+        "exact": true,
+        "nan_count": 0,
+        "inf_count": 0
+      },
+      "status": "passed"
+    }
+  ],
+  "passed": 5,
+  "failed": 0
+}
