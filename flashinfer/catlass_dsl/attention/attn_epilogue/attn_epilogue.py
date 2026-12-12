@@ -2079,6 +2079,21 @@ def _tiles(t, groups, cores):
             m, n2, groups * N1, 256, True, True, 3) <= L1_BYTES:
         panel2 = 256
         l1_slots2 = 3
+    if groups <= 2:
+        # The output stage streams the quantised slab and the WoB tile, so a
+        # deeper L1 ring hides more of that latency than a wider K panel: prefer
+        # the most slots that fit, then the widest panel at that depth.
+        best = (l1_slots2, panel2)
+        for cand_panel in (512, 256):
+            for cand_slots in (4, 3, 2):
+                # The ring can only be as deep as the K extent allows.
+                depth = min(cand_slots, (groups * N1) // cand_panel)
+                if _l1_bytes(m, n2, groups * N1, cand_panel, True, False,
+                             depth) <= L1_BYTES:
+                    if (depth, cand_panel) > best:
+                        best = (depth, cand_panel)
+                    break
+        l1_slots2, panel2 = best
     x_slabs = 1 if t <= 32 else (4 if (group8_on_32 and row_pipeline and m_tiles == 2) else 2)
     inner2 = 128 if m <= 256 else 64
     # A 128-deep K step only fits one L0 AB slot at these tile widths, which
