@@ -1,28 +1,34 @@
 {
   "kernel": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py",
-  "kernel_sha256": "ff7776d97ebee377806035f2e5e6fe589d5b3652b11fa51a6763b6b12dd18bdd",
+  "kernel_sha256": "528f40fc21972efde160d80d958a0e4a0e51a8791018f37ad2b684cceceffc9f",
   "device": 4,
   "hw_cores": 32,
   "cores": 32,
   "tiles_override": {},
-  "timestamp": "2026-12-12 18:19:44",
+  "timestamp": "2026-12-13 13:40:48",
   "warmup": 3,
-  "iters": 50,
+  "iters": 20,
   "cases": [
     {
       "uuid": "user-t1536-ng1",
       "T": 1536,
       "NG": 1,
       "candidate": {
-        "device_ms": 0.09030076026916505,
-        "mean_ms": 0.09257960016839206,
-        "host_gap_ms": 0.002278839899227017
+        "device_ms": 0.06885070204734803,
+        "mean_ms": 0.07459050102625042,
+        "host_gap_ms": 0.005739798978902394
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 5.139969253540039,
+        "mean_ms": 5.154254008084536,
+        "host_gap_ms": 0.014284754544496181
+      },
       "accuracy": {
         "max_abs_error": 0.015625,
         "mismatch_count": 0,
         "elements": 7864320,
+        "mismatch_budget": 7,
+        "finite": true,
         "ok": true
       }
     },
@@ -31,15 +37,21 @@
       "T": 768,
       "NG": 2,
       "candidate": {
-        "device_ms": 0.14063996315002442,
-        "mean_ms": 0.14160000020638108,
-        "host_gap_ms": 0.0009600370563566663
+        "device_ms": 0.06939995288848877,
+        "mean_ms": 0.07518750207964331,
+        "host_gap_ms": 0.00578754919115454
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 5.974370956420898,
+        "mean_ms": 5.986373999621719,
+        "host_gap_ms": 0.012003043200820684
+      },
       "accuracy": {
         "max_abs_error": 0.015625,
         "mismatch_count": 0,
         "elements": 3932160,
+        "mismatch_budget": 3,
+        "finite": true,
         "ok": true
       }
     },
@@ -48,15 +60,21 @@
       "T": 8,
       "NG": 1,
       "candidate": {
-        "device_ms": 0.036985180377960204,
-        "mean_ms": 0.03797000041231513,
-        "host_gap_ms": 0.000984820034354926
+        "device_ms": 0.039945051074028015,
+        "mean_ms": 0.042048501200042665,
+        "host_gap_ms": 0.00210345012601465
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 1.8413103103637696,
+        "mean_ms": 1.8499120022170246,
+        "host_gap_ms": 0.008601691853254989
+      },
       "accuracy": {
         "max_abs_error": 0.00390625,
         "mismatch_count": 0,
         "elements": 40960,
+        "mismatch_budget": 1,
+        "finite": true,
         "ok": true
       }
     },
@@ -65,15 +83,21 @@
       "T": 32,
       "NG": 2,
       "candidate": {
-        "device_ms": 0.036746599674224854,
-        "mean_ms": 0.03818579949438572,
-        "host_gap_ms": 0.001439199820160865
+        "device_ms": 0.04201284945011139,
+        "mean_ms": 0.04422049969434738,
+        "host_gap_ms": 0.002207650244235991
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 3.002996063232422,
+        "mean_ms": 3.011717996560037,
+        "host_gap_ms": 0.008721933327615172
+      },
       "accuracy": {
         "max_abs_error": 0.015625,
         "mismatch_count": 0,
         "elements": 163840,
+        "mismatch_budget": 1,
+        "finite": true,
         "ok": true
       }
     },
@@ -82,15 +106,21 @@
       "T": 96,
       "NG": 8,
       "candidate": {
-        "device_ms": 0.052306141853332516,
-        "mean_ms": 0.054459599778056145,
-        "host_gap_ms": 0.0021534579247236285
+        "device_ms": 0.053289002180099486,
+        "mean_ms": 0.06024799949955195,
+        "host_gap_ms": 0.006958997319452466
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 11.867574310302734,
+        "mean_ms": 11.882745998445898,
+        "host_gap_ms": 0.015171688143164275
+      },
       "accuracy": {
         "max_abs_error": 0.03125,
         "mismatch_count": 0,
         "elements": 491520,
+        "mismatch_budget": 1,
+        "finite": true,
         "ok": true
       }
     },
@@ -99,15 +129,21 @@
       "T": 256,
       "NG": 8,
       "candidate": {
-        "device_ms": 0.10141077995300293,
-        "mean_ms": 0.10227479971945286,
-        "host_gap_ms": 0.000864019766449925
+        "device_ms": 0.08283904790878296,
+        "mean_ms": 0.08789999992586672,
+        "host_gap_ms": 0.0050609520170837585
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 15.896495056152343,
+        "mean_ms": 15.905809996183962,
+        "host_gap_ms": 0.00931494003161859
+      },
       "accuracy": {
         "max_abs_error": 0.03125,
         "mismatch_count": 0,
         "elements": 1310720,
+        "mismatch_budget": 1,
+        "finite": true,
         "ok": true
       }
     },
@@ -116,33 +152,43 @@
       "T": 1024,
       "NG": 1,
       "candidate": {
-        "device_ms": 0.05590474128723145,
-        "mean_ms": 0.05668979953043163,
-        "host_gap_ms": 0.0007850582432001804
+        "device_ms": 0.06390489935874939,
+        "mean_ms": 0.06838300032541156,
+        "host_gap_ms": 0.004478100966662166
       },
-      "reference": null,
+      "reference": {
+        "device_ms": 2.7002872467041015,
+        "mean_ms": 2.7160519966855645,
+        "host_gap_ms": 0.015764749981463044
+      },
       "accuracy": {
         "max_abs_error": 0.015625,
         "mismatch_count": 0,
         "elements": 5242880,
+        "mismatch_budget": 5,
+        "finite": true,
         "ok": true
       }
     }
   ],
   "performance": {
     "candidate": {
-      "mean_ms": 0.07482279990134495,
-      "median_ms": 0.05668979953043163,
-      "sum_device_ms": 0.5142941665649414,
+      "mean_ms": 0.06465400053587343,
+      "median_ms": 0.06838300032541156,
+      "sum_device_ms": 0.420241504907608,
       "all_ms": [
-        0.09257960016839206,
-        0.14160000020638108,
-        0.03797000041231513,
-        0.03818579949438572,
-        0.054459599778056145,
-        0.10227479971945286,
-        0.05668979953043163
+        0.07459050102625042,
+        0.07518750207964331,
+        0.042048501200042665,
+        0.04422049969434738,
+        0.06024799949955195,
+        0.08789999992586672,
+        0.06838300032541156
       ]
+    },
+    "reference": {
+      "mean_ms": 6.643837999685535,
+      "sum_device_ms": 46.4230031967163
     }
   },
   "accuracy_ok": true

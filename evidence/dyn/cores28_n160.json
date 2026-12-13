@@ -1,0 +1,77 @@
+{
+  "kernel": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py",
+  "kernel_sha256": "fda65e77e223011d33b6995bb2063faf185b72d34ad4b63116fe0c6b64eb7d77",
+  "device": 4,
+  "hw_cores": 32,
+  "cores": 28,
+  "tiles_override": {
+    "n1": 160
+  },
+  "timestamp": "2026-12-12 21:42:26",
+  "warmup": 3,
+  "iters": 20,
+  "cases": [
+    {
+      "uuid": "user-t1536-ng1",
+      "T": 1536,
+      "NG": 1,
+      "candidate": {
+        "device_ms": 0.08468670248985291,
+        "mean_ms": 0.09038849966600537,
+        "host_gap_ms": 0.005701797176152462
+      },
+      "reference": {
+        "device_ms": 5.219182968139648,
+        "mean_ms": 5.349489976651967,
+        "host_gap_ms": 0.13030700851231813
+      },
+      "accuracy": {
+        "max_abs_error": 0.015625,
+        "mismatch_count": 0,
+        "elements": 7864320,
+        "mismatch_budget": 7,
+        "finite": true,
+        "ok": true
+      }
+    },
+    {
+      "uuid": "user-t768-ng2",
+      "T": 768,
+      "NG": 2,
+      "candidate": {
+        "device_ms": 0.08262760043144227,
+        "mean_ms": 0.08477699884679168,
+        "host_gap_ms": 0.0021493984153494183
+      },
+      "reference": {
+        "device_ms": 5.821321964263916,
+        "mean_ms": 5.918729992117733,
+        "host_gap_ms": 0.09740802785381675
+      },
+      "accuracy": {
+        "max_abs_error": 0.015625,
+        "mismatch_count": 0,
+        "elements": 3932160,
+        "mismatch_budget": 3,
+        "finite": true,
+        "ok": true
+      }
+    }
+  ],
+  "performance": {
+    "candidate": {
+      "mean_ms": 0.08758274925639853,
+      "median_ms": 0.08758274925639853,
+      "sum_device_ms": 0.16731430292129518,
+      "all_ms": [
+        0.09038849966600537,
+        0.08477699884679168
+      ]
+    },
+    "reference": {
+      "mean_ms": 5.63410998438485,
+      "sum_device_ms": 11.040504932403564
+    }
+  },
+  "accuracy_ok": true
+}

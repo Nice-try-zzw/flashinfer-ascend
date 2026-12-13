@@ -1,0 +1,56 @@
+{
+  "kernel": "flashinfer/catlass_dsl/attention/attn_epilogue/attn_epilogue.py",
+  "kernel_sha256": "f1c9790821f88964f836c7a66996199dde5f218a36abf9d0d11b5618674c0151",
+  "device": 4,
+  "hw_cores": 32,
+  "cores": 32,
+  "tiles_override": {
+    "dyn_rows": false,
+    "m": 192,
+    "rows": 1536,
+    "m_tiles": 8
+  },
+  "timestamp": "2026-12-12 21:27:57",
+  "warmup": 3,
+  "iters": 20,
+  "cases": [
+    {
+      "uuid": "user-t1536-ng1",
+      "T": 1536,
+      "NG": 1,
+      "candidate": {
+        "device_ms": 0.07341729998588561,
+        "mean_ms": 0.0795204978203401,
+        "host_gap_ms": 0.006103197834454482
+      },
+      "reference": {
+        "device_ms": 5.436842918395996,
+        "mean_ms": 5.517949990462512,
+        "host_gap_ms": 0.08110707206651568
+      },
+      "accuracy": {
+        "max_abs_error": 0.015625,
+        "mismatch_count": 0,
+        "elements": 7864320,
+        "mismatch_budget": 7,
+        "finite": true,
+        "ok": true
+      }
+    }
+  ],
+  "performance": {
+    "candidate": {
+      "mean_ms": 0.0795204978203401,
+      "median_ms": 0.0795204978203401,
+      "sum_device_ms": 0.07341729998588561,
+      "all_ms": [
+        0.0795204978203401
+      ]
+    },
+    "reference": {
+      "mean_ms": 5.517949990462512,
+      "sum_device_ms": 5.436842918395996
+    }
+  },
+  "accuracy_ok": true
+}

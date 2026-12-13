@@ -1,0 +1,26 @@
+[W1213 13:28:29.822675690 VariableFallbackKernel.cpp:257] Warning: CAUTION: The operator 'aten::frexp.Tensor_out' is not currently supported on the NPU backend and will fall back to run on the CPU. This may have performance implications. (function npu_cpu_fallback)
+[W1213 13:28:29.839627000 ToKernelNpu.cpp:40] Warning: Device do not support double dtype now, dtype cast replace with float. (function operator())
+case user-t1536-ng1     T=1536  NG=1 device_ms=   0.069 end2end_ms=   0.075 ref_ms=   4.897 acc_ok=True max_abs=0.0156
+case user-t768-ng2      T=768   NG=2 device_ms=   0.070 end2end_ms=   0.074 ref_ms=   5.943 acc_ok=True max_abs=0.0156
+case sup-t1-ng1         T=1     NG=1 device_ms=   0.040 end2end_ms=   0.042 ref_ms=   1.947 acc_ok=True max_abs=0.0000
+case sup-t8-ng1         T=8     NG=1 device_ms=   0.040 end2end_ms=   0.044 ref_ms=   1.866 acc_ok=True max_abs=0.0005
+case sup-t16-ng2        T=16    NG=2 device_ms=   0.043 end2end_ms=   0.046 ref_ms=   3.114 acc_ok=True max_abs=0.0078
+case sup-t32-ng1        T=32    NG=1 device_ms=   0.043 end2end_ms=   0.045 ref_ms=   1.879 acc_ok=True max_abs=0.0078
+case sup-t32-ng2        T=32    NG=2 device_ms=   0.042 end2end_ms=   0.045 ref_ms=   2.976 acc_ok=True max_abs=0.0078
+case sup-t48-ng8        T=48    NG=8 device_ms=   0.070 end2end_ms=   0.074 ref_ms=   9.586 acc_ok=True max_abs=0.0312
+case sup-t64-ng8        T=64    NG=8 device_ms=   0.054 end2end_ms=   0.056 ref_ms=  10.633 acc_ok=True max_abs=0.0312
+case sup-t96-ng8        T=96    NG=8 device_ms=   0.054 end2end_ms=   0.059 ref_ms=  11.902 acc_ok=True max_abs=0.0312
+case sup-t128-ng2       T=128   NG=2 device_ms=   0.097 end2end_ms=   0.100 ref_ms=   4.377 acc_ok=True max_abs=0.0156
+case sup-t176-ng2       T=176   NG=2 device_ms=   0.076 end2end_ms=   0.078 ref_ms=   4.439 acc_ok=True max_abs=0.0156
+case sup-t224-ng2       T=224   NG=2 device_ms=   0.057 end2end_ms=   0.063 ref_ms=   4.497 acc_ok=True max_abs=0.0156
+case sup-t256-ng8       T=256   NG=8 device_ms=   0.082 end2end_ms=   0.089 ref_ms=  15.921 acc_ok=True max_abs=0.0312
+case sup-t336-ng8       T=336   NG=8 device_ms=   0.120 end2end_ms=   0.125 ref_ms=  12.959 acc_ok=True max_abs=0.0312
+case sup-t384-ng8       T=384   NG=8 device_ms=   0.121 end2end_ms=   0.125 ref_ms=  13.188 acc_ok=True max_abs=0.0312
+case sup-t512-ng2       T=512   NG=2 device_ms=   0.070 end2end_ms=   0.073 ref_ms=   3.588 acc_ok=True max_abs=0.0156
+case sup-t512-ng8       T=512   NG=8 device_ms=   0.151 end2end_ms=   0.153 ref_ms=  14.024 acc_ok=True max_abs=0.0312
+case sup-t1023-ng1      T=1023  NG=1 device_ms=   0.064 end2end_ms=   0.067 ref_ms=   2.773 acc_ok=True max_abs=0.0156
+case sup-t1024-ng1      T=1024  NG=1 device_ms=   0.064 end2end_ms=   0.070 ref_ms=   2.708 acc_ok=True max_abs=0.0156
+case sup-t1025-ng1      T=1025  NG=1 device_ms=   0.064 end2end_ms=   0.068 ref_ms=   4.219 acc_ok=True max_abs=0.0156
+case sup-t2048-ng1      T=2048  NG=1 device_ms=   0.112 end2end_ms=   0.117 ref_ms=   5.629 acc_ok=True max_abs=0.0156
+result_json=evidence/round-000/result.json
+candidate_sum_device_ms=1.604 mean_end2end_ms=0.077 accuracy_ok=True

@@ -1,0 +1,11 @@
+[W1213 13:40:41.390761040 VariableFallbackKernel.cpp:257] Warning: CAUTION: The operator 'aten::frexp.Tensor_out' is not currently supported on the NPU backend and will fall back to run on the CPU. This may have performance implications. (function npu_cpu_fallback)
+[W1213 13:40:41.407656980 ToKernelNpu.cpp:40] Warning: Device do not support double dtype now, dtype cast replace with float. (function operator())
+case user-t1536-ng1     T=1536  NG=1 device_ms=   0.069 end2end_ms=   0.075 ref_ms=   5.140 acc_ok=True max_abs=0.0156
+case user-t768-ng2      T=768   NG=2 device_ms=   0.069 end2end_ms=   0.075 ref_ms=   5.974 acc_ok=True max_abs=0.0156
+case sup-t8-ng1         T=8     NG=1 device_ms=   0.040 end2end_ms=   0.042 ref_ms=   1.841 acc_ok=True max_abs=0.0039
+case sup-t32-ng2        T=32    NG=2 device_ms=   0.042 end2end_ms=   0.044 ref_ms=   3.003 acc_ok=True max_abs=0.0156
+case sup-t96-ng8        T=96    NG=8 device_ms=   0.053 end2end_ms=   0.060 ref_ms=  11.868 acc_ok=True max_abs=0.0312
+case sup-t256-ng8       T=256   NG=8 device_ms=   0.083 end2end_ms=   0.088 ref_ms=  15.896 acc_ok=True max_abs=0.0312
+case sup-t1024-ng1      T=1024  NG=1 device_ms=   0.064 end2end_ms=   0.068 ref_ms=   2.700 acc_ok=True max_abs=0.0156
+result_json=evidence/round-000/result.json
+candidate_sum_device_ms=0.420 mean_end2end_ms=0.065 accuracy_ok=True
