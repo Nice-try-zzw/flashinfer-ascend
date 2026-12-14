@@ -9275,34 +9275,58 @@ def _build_cu(cu, seqused, batch, per_batch, device):
     )
     hit = _CU_CACHE.get(key)
     if hit is not None and hit[0] is cu and (hit[1] is seqused):
-        return hit[2]
+        if not torch.npu.is_current_stream_capturing():
+            return hit[2]
+        # 捕获阶段必须重新生成设备侧 cu（cumsum），否则重放会停留在捕获时的长度。
+        return _build_cu_impl(cu, seqused, batch, per_batch, device, acc=hit[2][1])
     result = _build_cu_impl(cu, seqused, batch, per_batch, device)
-    if len(_CU_CACHE) >= 64:
-        _CU_CACHE.clear()
-    _CU_CACHE[key] = (cu, seqused, result)
+    if not torch.npu.is_current_stream_capturing():
+        if len(_CU_CACHE) >= 64:
+            _CU_CACHE.clear()
+        _CU_CACHE[key] = (cu, seqused, result)
     return result
 
 
-def _build_cu_impl(cu, seqused, batch, per_batch, device):
+def _host_to_device(t, device):
+    """CPU -> NPU；图捕获期 CPU 张量无法被重放读取，直接给出明确错误。"""
+    if t.device.type == "npu":
+        return t
+    if torch.npu.is_current_stream_capturing():
+        raise RuntimeError(
+            "graph capture 要求 cu_seqlens_*/seqused_* 位于 NPU：否则重放时无法读到"
+            "原地递增后的长度。请改用 NPU 张量并在 replay 前原地更新")
+    return t.to(device)
+
+
+def _build_cu_impl(cu, seqused, batch, per_batch, device, acc=None):
     i32 = torch.int32
     if cu is not None:
         _check_tensor("cu_seqlens", cu, i32, 1)
-        t = cu.to(i32).contiguous()
-        return (t, [int(v) for v in t.reshape(-1).tolist()])
+        t = _host_to_device(cu.to(i32), device).contiguous()
+        return (t, acc if acc is not None else [int(v) for v in t.reshape(-1).tolist()])
     if seqused is not None:
         _check_tensor("seqused", seqused, i32, 1)
-        vals = [int(v) for v in seqused.reshape(-1).tolist()]
-        acc = [0]
-        for v in vals:
-            acc.append(acc[-1] + v)
+        if acc is None:
+            vals = [int(v) for v in seqused.reshape(-1).tolist()]
+            acc = [0]
+            for v in vals:
+                acc.append(acc[-1] + v)
+        if torch.npu.is_current_stream_capturing():
+            # 图捕获：cu 必须由图内设备算子生成。seqused 被原地递增后，replay 会
+            # 重新读取输入缓冲区；常量 tensor 会让重放停留在捕获值。
+            dev_used = _host_to_device(seqused.reshape(-1), device).to(i32)
+            t = torch.cat((torch.zeros(1, dtype=i32, device=device),
+                           torch.cumsum(dev_used, 0)))
+            return (t.to(i32), acc)
+        # eager 快速路径：直接用 host 列表构常量，避免每次多两个设备小算子。
         return (torch.tensor(acc, dtype=i32, device=device), acc)
     if per_batch is not None:
         n, step = (int(per_batch[0]), int(per_batch[1]))
-        acc = [i * step for i in range(n + 1)]
+        acc = [i * step for i in range(n + 1)] if acc is None else acc
         return (torch.tensor(acc, dtype=i32, device=device), acc)
     if batch is None:
         raise ValueError("cannot derive cu_seqlens: pass cu_seqlens_* or seqused_*")
-    acc = [0] * (int(batch) + 1)
+    acc = [0] * (int(batch) + 1) if acc is None else acc
     return (torch.tensor(acc, dtype=i32, device=device), acc)
 
 
@@ -9815,14 +9839,40 @@ def attention_run(
     if not (split_records or batched_records):
         tiling.zero_()
     if route in ("csa", "os", "ocs") and g_split == 2:
-        ori_topk = [int(v) for v in ori_topk_length.reshape(-1).tolist()] if ori_topk_length is not None else None
-        cmp_topk = [int(v) for v in cmp_topk_length.reshape(-1).tolist()] if cmp_topk_length is not None else None
-        resid_list = [int(v) for v in resid.reshape(-1).tolist()]
-        tiling[1] = _fa_s2_max_num(
-            route, cu_q, cu_kv, cu_cmp, ori_topk, cmp_topk, ori_w, cmp_w, ori_mask_mode,
-            int(ori_win_left), int(ori_win_right), cmp_mask_mode, cmp_ratio, resid_list, block_num,
-            g_split,
-        )
+        if torch.npu.is_current_stream_capturing():
+            # 图捕获：seq_len 会在重放间增长，tiling 必须按容量上界固化。
+            cap_ori = (int(ori_kv.shape[0]) * int(ori_kv.shape[1])
+                       if layout_kv == "PA_BBND"
+                       else (int(ori_kv.shape[0]) if layout_kv == "TND" else int(ori_kv.shape[1])))
+            cap_cmp = 0
+            if has_cmp and cmp_kv is not None:
+                cap_cmp = (int(cmp_kv.shape[0]) * int(cmp_kv.shape[1])
+                           if layout_kv == "PA_BBND"
+                           else (int(cmp_kv.shape[0]) if layout_kv == "TND"
+                                 else int(cmp_kv.shape[1])))
+            q_cap = [0, int(cu_q[-1])]
+            ori_topk_cap = ([int(ori_sparse_indices.shape[-1])]
+                            if ori_sparse_indices is not None else None)
+            cmp_topk_cap = ([int(cmp_sparse_indices.shape[-1])]
+                            if cmp_sparse_indices is not None else None)
+            resid_cap = 0
+            tiling[1] = _fa_s2_max_num(
+                route, q_cap, [0, cap_ori + 2 * KV_BLOCK], [0, cap_cmp + 2 * KV_BLOCK],
+                ori_topk_cap, cmp_topk_cap,
+                ori_w, cmp_w, ori_mask_mode, int(ori_win_left), int(ori_win_right),
+                cmp_mask_mode, cmp_ratio, [resid_cap], block_num, g_split,
+            )
+        else:
+            ori_topk = (_cached_int_list(ori_topk_length)
+                        if ori_topk_length is not None else None)
+            cmp_topk = (_cached_int_list(cmp_topk_length)
+                        if cmp_topk_length is not None else None)
+            resid_list = _cached_int_list(resid)
+            tiling[1] = _fa_s2_max_num(
+                route, cu_q, cu_kv, cu_cmp, ori_topk, cmp_topk, ori_w, cmp_w, ori_mask_mode,
+                int(ori_win_left), int(ori_win_right), cmp_mask_mode, cmp_ratio, resid_list,
+                block_num, g_split,
+            )
     scale_t = tla.Float32(scale_value)
     if route in ("os", "ocs"):
         ws = _scratch(device, WS_BLOCKS * KV_STAGE_BYTES_EL, dtype)
@@ -10574,8 +10624,12 @@ def run(
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
     if rope_head_dim is not None and int(rope_head_dim) != ROPE_DIM:
         raise NotImplementedError("only rope_head_dim=64 is implemented")
-    if int(topk_value_mode) == 2 and layout_kv == "PA_BBND":
-        raise NotImplementedError("topk_value_mode=2 with PA_BBND needs physical->logical remap")
+    topk_value_mode = int(topk_value_mode)
+    if topk_value_mode not in (1, 2):
+        raise ValueError("topk_value_mode must be 1 or 2")
+    if topk_value_mode == 2:
+        raise NotImplementedError(
+            "topk_value_mode=2 requires the record entry (run_records/prepare_run_records)")
     # 全空 KV（原始侧与压缩侧可见长度都为 0，且没有稀疏索引）：按算子语义直接返回
     # O=0、LSE=sink。该形态下 attention kernel 一个 tile 都不会执行，走 need_init 的
     # 跨核栅栏（SyncAll）会在极小核数/空任务时挂死，因此在 host 侧短路。
@@ -10870,17 +10924,172 @@ def _fp4_lut(device):
     return lut
 
 
-def validate_records(ori_kv, cmp_kv):
-    """校验 544B ori / 320B cmp 记录（uint8，PA_BBND 或稠密由调用方再校验）。"""
+def validate_records(ori_kv, cmp_kv, layout_kv=None):
+    """校验 544B ori / 320B cmp 记录（uint8、连续、倒数第二维为 1）。
+
+    PA_BBND/BSND 为 4-D [pages|batch, page|seq, 1, W]；TND 为 3-D [rows, 1, W]。
+    """
     if ori_kv is None:
         raise ValueError("ori_kv is required")
-    if ori_kv.dtype != torch.uint8 or int(ori_kv.shape[-1]) != ORI_REC_BYTES:
+    if layout_kv == "TND":
+        ndims = (3,)
+        shape_hint = "[rows, 1, %d]"
+    elif layout_kv in ("PA_BBND", "BSND"):
+        ndims = (4,)
+        shape_hint = "[pages, page>=1, 1, %d]"
+    else:
+        ndims = (3, 4)
+        shape_hint = "[.., 1, %d]"
+    if (
+        ori_kv.dtype != torch.uint8
+        or ori_kv.ndim not in ndims
+        or int(ori_kv.shape[-2]) != 1
+        or int(ori_kv.shape[-1]) != ORI_REC_BYTES
+        or int(ori_kv.shape[1]) < 1
+    ):
         raise ValueError(
-            "ori_kv must be uint8 [.., 1, %d] records" % ORI_REC_BYTES)
+            "ori_kv must be uint8 " + (shape_hint % ORI_REC_BYTES) + " records")
+    if not ori_kv.is_contiguous():
+        raise ValueError("ori_kv must be contiguous")
     if cmp_kv is not None:
-        if cmp_kv.dtype != torch.uint8 or int(cmp_kv.shape[-1]) != CMP_REC_BYTES:
+        if (
+            cmp_kv.dtype != torch.uint8
+            or cmp_kv.ndim not in ndims
+            or int(cmp_kv.shape[-2]) != 1
+            or int(cmp_kv.shape[-1]) != CMP_REC_BYTES
+            or int(cmp_kv.shape[1]) < 1
+        ):
             raise ValueError(
-                "cmp_kv must be uint8 [.., 1, %d] records" % CMP_REC_BYTES)
+                "cmp_kv must be uint8 " + (shape_hint % CMP_REC_BYTES) + " records")
+        if not cmp_kv.is_contiguous():
+            raise ValueError("cmp_kv must be contiguous")
+
+
+def _normalize_topk_mode(topk_value_mode, layout_q, layout_kv, has_indices):
+    """校验 topk_value_mode 与布局/索引组合，返回整型模式。"""
+    mode = int(topk_value_mode)
+    if mode not in (1, 2):
+        raise ValueError("topk_value_mode must be 1 or 2")
+    if mode == 2:
+        if layout_q != "TND" or layout_kv != "PA_BBND":
+            raise NotImplementedError(
+                "topk_value_mode=2 requires layout_q=TND and layout_kv=PA_BBND")
+        if not has_indices:
+            raise ValueError("topk_value_mode=2 requires sparse indices")
+    return mode
+
+
+def _validate_record_entry(
+    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+    ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
+    cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
+    cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+    layout_q, layout_kv, topk_value_mode,
+):
+    """记录入口（run_records / prepare_run_records）的统一约束校验。
+
+    返回归一化后的 topk_value_mode。所有布局/形状/组合约束都在分配与反量化前检查，
+    避免无效输入落入静默错算路径。
+    """
+    if q.dtype not in (torch.float16, torch.bfloat16):
+        raise ValueError("q must be float16 or bfloat16")
+    if not q.is_contiguous():
+        raise ValueError("q must be contiguous")
+    if int(q.shape[-1]) != D:
+        raise ValueError("head_dim must be 512")
+    if layout_q not in ("TND", "BSND") or layout_kv not in ("TND", "BSND", "PA_BBND"):
+        raise ValueError("layout_q must be TND/BSND and layout_kv TND/BSND/PA_BBND")
+    if layout_kv != "PA_BBND" and layout_q != layout_kv:
+        raise ValueError("non-paged Q and KV layouts must match")
+    if q.ndim != (3 if layout_q == "TND" else 4):
+        raise ValueError("q shape does not match layout_q")
+    validate_records(ori_kv, cmp_kv, layout_kv)
+    if layout_q == "TND":
+        if cu_seqlens_q is None and seqused_q is None:
+            raise ValueError("TND queries require cu_seqlens_q or seqused_q")
+        batch = (
+            int(cu_seqlens_q.numel()) - 1
+            if cu_seqlens_q is not None else int(seqused_q.numel())
+        )
+        total_rows = int(q.shape[0])
+    else:
+        batch = int(q.shape[0])
+        total_rows = batch * int(q.shape[1])
+    heads = int(q.shape[-2])
+    if cmp_sparse_indices is not None and cmp_kv is None:
+        raise ValueError("compressed sparse indices require compressed KV")
+    if ori_sparse_indices is not None and cmp_kv is not None and cmp_sparse_indices is None:
+        raise ValueError(
+            "ori sparse indices with compressed KV require cmp_sparse_indices")
+    for name, idx in (
+        ("ori_sparse_indices", ori_sparse_indices),
+        ("cmp_sparse_indices", cmp_sparse_indices),
+    ):
+        if idx is None:
+            continue
+        if idx.dtype != torch.int32 or idx.ndim < 2 or not idx.is_contiguous():
+            raise ValueError(f"{name} must be contiguous int32 with a topk axis")
+        width = int(idx.shape[-1])
+        if width < 1 or int(idx.numel()) != total_rows * width:
+            raise ValueError(f"{name} must contain one topk row per query token")
+    if layout_kv == "PA_BBND":
+        if seqused_ori_kv is None:
+            raise ValueError("paged KV requires seqused_ori_kv")
+        _check_tensor("ori_block_table", ori_block_table, torch.int32, 2)
+        if int(ori_block_table.shape[0]) != batch:
+            raise ValueError("ori_block_table batch mismatch")
+        if cmp_kv is not None:
+            if seqused_cmp_kv is None:
+                raise ValueError("paged KV requires seqused_cmp_kv")
+            _check_tensor("cmp_block_table", cmp_block_table, torch.int32, 2)
+            if int(cmp_block_table.shape[0]) != batch:
+                raise ValueError("cmp_block_table batch mismatch")
+    elif layout_kv == "TND":
+        if cu_seqlens_ori_kv is None and seqused_ori_kv is None:
+            raise ValueError("TND original KV requires cu_seqlens_ori_kv or seqused_ori_kv")
+        if cmp_kv is not None and cu_seqlens_cmp_kv is None and seqused_cmp_kv is None:
+            raise ValueError(
+                "TND compressed KV requires cu_seqlens_cmp_kv or seqused_cmp_kv")
+    else:
+        if int(ori_kv.shape[0]) != batch:
+            raise ValueError("BSND original KV batch mismatch")
+        if cmp_kv is not None and int(cmp_kv.shape[0]) != batch:
+            raise ValueError("BSND compressed KV batch mismatch")
+    for name, tensor, length in (
+        ("cu_seqlens_q", cu_seqlens_q, batch + 1),
+        ("cu_seqlens_ori_kv", cu_seqlens_ori_kv, batch + 1),
+        ("cu_seqlens_cmp_kv", cu_seqlens_cmp_kv, batch + 1),
+        ("seqused_q", seqused_q, batch),
+        ("seqused_ori_kv", seqused_ori_kv, batch),
+        ("seqused_cmp_kv", seqused_cmp_kv, batch),
+        ("cmp_residual_kv", cmp_residual_kv, batch),
+    ):
+        if tensor is None:
+            continue
+        _check_tensor(name, tensor, torch.int32, 1)
+        if int(tensor.numel()) != length:
+            raise ValueError(f"{name} requires {length} elements")
+    for name, tensor in (
+        ("ori_topk_length", ori_topk_length),
+        ("cmp_topk_length", cmp_topk_length),
+    ):
+        if tensor is None:
+            continue
+        if tensor.dtype != torch.int32 or not tensor.is_contiguous():
+            raise ValueError(f"{name} must be contiguous int32")
+        if int(tensor.numel()) != total_rows:
+            raise ValueError(f"{name} requires one length per query token")
+    if sinks is not None:
+        if (
+            sinks.dtype != torch.float32 or not sinks.is_contiguous()
+            or int(sinks.numel()) != heads
+        ):
+            raise ValueError("sinks must be contiguous float32 [N1]")
+    if metadata is not None and (metadata.dtype != torch.int32 or metadata.ndim != 1):
+        raise ValueError("metadata must be int32 1-D")
+    return _normalize_topk_mode(
+        topk_value_mode, layout_q, layout_kv,
+        ori_sparse_indices is not None or cmp_sparse_indices is not None)
 
 
 def select_mode(ori_idx, cmp_idx, has_cmp):
@@ -10924,7 +11133,7 @@ def plan(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=Non
         raise ValueError("head_dim must be 512")
     if layout_q not in ("TND", "BSND") or layout_kv not in ("TND", "BSND", "PA_BBND"):
         raise ValueError("unsupported layout")
-    validate_records(ori_kv, cmp_kv)
+    validate_records(ori_kv, cmp_kv, layout_kv)
     mode = select_mode(ori_sparse_indices, cmp_sparse_indices, cmp_kv is not None)
     om, cm, wl, wr = normalize_mask(
         ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right)
@@ -11194,6 +11403,17 @@ def _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q):
     if layout_q == "BSND":
         batch, s1 = int(q.shape[0]), int(q.shape[1])
         return torch.arange(batch, dtype=torch.int64, device=device).repeat_interleave(s1)
+    if torch.npu.is_current_stream_capturing():
+        # 图捕获：repeat_interleave(tensor repeats) 会触发 host 标量同步；
+        # 改用全设备算子的 searchsorted（cu 也在图内由 seqused 生成）。
+        if cu_seqlens_q is not None:
+            cu = cu_seqlens_q.reshape(-1).to(torch.int64)
+        else:
+            used = seqused_q.reshape(-1).to(torch.int64)
+            cu = torch.cat((torch.zeros(1, dtype=torch.int64, device=device),
+                            torch.cumsum(used, 0)))
+        tok = torch.arange(int(q.shape[0]), dtype=torch.int64, device=device)
+        return torch.searchsorted(cu, tok, right=True) - 1
     if cu_seqlens_q is not None:
         cu = cu_seqlens_q.reshape(-1).to(torch.int64)
         lengths = cu[1:] - cu[:-1]
@@ -11221,39 +11441,53 @@ def _logical_from_physical(indices, batch_ids, block_table, page, n_pages):
 
     topk_value_mode=2 直接给物理行号；把 block table 求逆后即可回到逻辑位置，
     从而复用既有的“逻辑索引”读取路径（融合/稠密一致）。
+
+    全程只用设备算子（scatter_/index_select/where），无 host 同步和 bool 索引，
+    因此可在图捕获期执行：重放时会按原地更新后的物理索引与块表重新映射。
     """
     if block_table is None or int(page) <= 0 or int(n_pages) <= 0:
         return indices
-    rows = int(indices.shape[0])
-    idx = indices.reshape(rows, -1).to(torch.int64)
-    valid = idx >= 0
-    base = idx.clamp(min=0)
-    ppage = torch.div(base, int(page), rounding_mode="floor")
-    off = torch.remainder(base, int(page))
+    page = int(page)
+    n = int(n_pages)
+    dev = indices.device
+    shape = tuple(indices.shape)
+    width = int(shape[-1]) if len(shape) else 1
+    rows = int(indices.numel()) // width if width > 0 else 0
+    idx = indices.reshape(rows, width).to(torch.int64)
     bt = block_table.to(torch.int64)
     nb, bt_w = int(bt.shape[0]), int(bt.shape[1])
-    inv = torch.full((nb, int(n_pages)), -1, dtype=torch.int64, device=indices.device)
-    inside = (bt >= 0) & (bt < int(n_pages))
-    if bool(inside.any()):
-        bpos = torch.arange(nb, dtype=torch.int64, device=indices.device).unsqueeze(1).expand(nb, bt_w)
-        lpos = torch.arange(bt_w, dtype=torch.int64, device=indices.device).unsqueeze(0).expand(nb, bt_w)
-        inv[bpos[inside], bt[inside]] = lpos[inside]
+    # 逆表多留一列（下标 n）作为无效槽，避免未映射项覆盖物理页 0。
+    inv = torch.full((nb, n + 1), -1, dtype=torch.int64, device=dev)
+    bpos = torch.arange(nb, dtype=torch.int64, device=dev).unsqueeze(1).expand(nb, bt_w)
+    lpos = torch.arange(bt_w, dtype=torch.int64, device=dev).unsqueeze(0).expand(nb, bt_w)
+    inside = (bt >= 0) & (bt < n) & (bpos < nb)
+    dst = torch.where(inside, bt, torch.full_like(bt, n))
+    src = torch.where(inside, lpos, torch.full_like(lpos, -1))
+    inv.scatter_(1, dst, src)
+    inv = inv[:, :n]
+    valid = idx >= 0
+    base = idx.clamp(min=0)
+    ppage = torch.div(base, page, rounding_mode="floor")
+    off = torch.remainder(base, page)
     batch = batch_ids[:rows].unsqueeze(1).expand_as(idx)
-    lp = inv[batch.clamp(min=0), ppage.clamp(max=int(n_pages) - 1)]
-    keep = valid & (ppage < int(n_pages)) & (lp >= 0)
-    out = torch.where(keep, lp * int(page) + off, torch.full_like(idx, -1))
-    return out.reshape(indices.shape).to(torch.int32)
+    bsafe = batch.clamp(min=0, max=max(nb - 1, 0))
+    psafe = ppage.clamp(min=0, max=n - 1)
+    lin = (bsafe * n + psafe).reshape(-1)
+    lp = inv.reshape(-1).index_select(0, lin).reshape_as(idx)
+    keep = valid & (ppage < n) & (lp >= 0)
+    out = torch.where(keep, lp * page + off, torch.full_like(idx, -1))
+    return out.reshape(shape).to(torch.int32)
 
 
-def _indexed_rows(indices, batch_ids, kv, block_table, layout_kv, page, cu_kv,
-                  physical=False):
+def _indexed_rows(indices, batch_ids, kv, block_table, layout_kv, page, cu_kv):
     """逻辑稀疏索引 -> 记录行号（无效项剔除）。"""
+    if torch.npu.is_current_stream_capturing():
+        # 图捕获：索引值每步原地变化，不能固化行集合；改为全量反量化，
+        # kernel 侧按设备索引自行 gather。
+        return None
     rows = int(indices.shape[0])
     idx = indices.reshape(rows, -1).to(torch.int64)
     bad = torch.full_like(idx, -1)
-    if physical:
-        flat = torch.where(idx >= 0, idx, bad).reshape(-1)
-        return flat[flat >= 0].to(torch.int32)
     batch = batch_ids[:rows].unsqueeze(1).expand_as(idx)
     valid = idx >= 0
     if layout_kv == "PA_BBND":
@@ -11279,6 +11513,9 @@ def _sparse_used_pages(indices, batch_ids, layout_kv, kv, block_table, page):
     避免大索引上的 unique 排序开销。
     """
     if layout_kv != "PA_BBND" or block_table is None or int(page) <= 0:
+        return None
+    if torch.npu.is_current_stream_capturing():
+        # 图捕获：topk 索引每一步都会原地更新，页集合不能固化；走按索引 gather。
         return None
     rows = int(indices.shape[0])
     # 只有稀疏索引的行维与 query 行一一对应时（TND）才能安全地按行取 batch。
@@ -11312,6 +11549,10 @@ def _decode_indexed(kv, rows, fp4, dtype=torch.bfloat16):
     total = int(kv.numel()) // rec_bytes
     # cmp(FP4) 只输出 bf16，由调用方按需转换。
     out_dtype = torch.bfloat16 if fp4 or dtype != torch.float16 else torch.float16
+    if rows is None:
+        dense, launch = _dequant_launch(kv.reshape(total, rec_bytes), fp4, dtype)
+        launch()
+        return dense.view(*shape, D).to(out_dtype)
     out = torch.empty((total, D), dtype=out_dtype, device=kv.device)
     if rows.numel() == 0:
         return out.view(*shape, D)
@@ -11415,6 +11656,10 @@ def _act_q_max(q, layout_q, cu_seqlens_q, seqused_q):
 def _compact_source(kv, pages):
     """按需取的物理页做 GM gather；无需紧凑时原样返回。"""
     if not pages or not _compact_pages(kv, pages):
+        return kv, None
+    if torch.npu.is_current_stream_capturing():
+        # 图捕获：页表是 host 侧快照，重放时 seq_len 增长会漏掉新页。改为全量
+        # 反量化（设备算子会随图重放），块表保持原样。
         return kv, None
     index = torch.tensor(pages, dtype=torch.int64, device=kv.device)
     return kv.index_select(0, index), index
@@ -11689,7 +11934,7 @@ def _record_kwargs(kwargs):
         "ori_win_left", "ori_win_right", "layout_q", "layout_kv", "topk_value_mode",
         "return_softmax_lse",
     )
-    return {k: kwargs.get(k) for k in keys}
+    return {k: kwargs[k] for k in keys if k in kwargs}
 
 
 def run_records(
@@ -11706,22 +11951,27 @@ def run_records(
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
     if ori_kv is None:
         raise ValueError("ori_kv is required")
-    validate_records(ori_kv, cmp_kv)
+    topk_value_mode = _validate_record_entry(
+        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+        ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
+        cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        layout_q, layout_kv, topk_value_mode)
     # topk_value_mode=2：索引是物理 KV 行号。PA_BBND + TND 下先按 block table
     # 反查回逻辑位置，随后按 mode=1 走统一读取路径（融合与稠密都受益）。
-    topk_value_mode = int(topk_value_mode)
-    if (
-        topk_value_mode == 2
-        and layout_kv == "PA_BBND"
-        and layout_q == "TND"
-        and (ori_sparse_indices is not None or cmp_sparse_indices is not None)
-    ):
+    if topk_value_mode == 2:
+        if ori_sparse_indices is not None and ori_block_table is None:
+            raise ValueError(
+                "topk_value_mode=2 with ori sparse indices requires ori_block_table")
+        if cmp_sparse_indices is not None and cmp_block_table is None:
+            raise ValueError(
+                "topk_value_mode=2 with cmp sparse indices requires cmp_block_table")
         batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
-        if ori_sparse_indices is not None and ori_block_table is not None:
+        if ori_sparse_indices is not None:
             ori_sparse_indices = _logical_from_physical(
                 ori_sparse_indices, batch_ids, ori_block_table,
                 int(ori_kv.shape[1]), int(ori_kv.shape[0]))
-        if cmp_sparse_indices is not None and cmp_block_table is not None:
+        if cmp_sparse_indices is not None:
             cmp_sparse_indices = _logical_from_physical(
                 cmp_sparse_indices, batch_ids, cmp_block_table,
                 int(cmp_kv.shape[1]), int(cmp_kv.shape[0]))
@@ -11771,13 +12021,9 @@ def run_records(
     # 不参与寻址（OS 路由用索引），否则会退化成整表物化。
     if ori_sparse_indices is not None:
         batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
-        ori_pages = (
-            None
-            if int(topk_value_mode) == 2
-            else _sparse_used_pages(
-                ori_sparse_indices, batch_ids, layout_kv, ori_kv,
-                ori_block_table, int(ori_kv.shape[1]))
-        )
+        ori_pages = _sparse_used_pages(
+            ori_sparse_indices, batch_ids, layout_kv, ori_kv,
+            ori_block_table, int(ori_kv.shape[1]))
         if ori_pages is not None:
             ori_dense, ori_compact = _compact_records(
                 ori_kv, ori_pages, fp4=False, dtype=q.dtype)
@@ -11787,8 +12033,7 @@ def run_records(
             cu_ori = _kv_offsets(cu_seqlens_ori_kv, seqused_ori_kv, layout_kv, q.device)
             ori_rows = _indexed_rows(
                 ori_sparse_indices, batch_ids, ori_kv, ori_block_table, layout_kv,
-                int(ori_kv.shape[1]), cu_ori,
-                physical=int(topk_value_mode) == 2)
+                int(ori_kv.shape[1]), cu_ori)
             ori_dense = _decode_indexed(ori_kv, ori_rows, fp4=False, dtype=q.dtype)
     else:
         ori_pages = _used_pages(
@@ -11809,13 +12054,9 @@ def run_records(
         if cmp_sparse_indices is not None:
             if batch_ids is None:
                 batch_ids = _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q)
-            cmp_pages = (
-                None
-                if int(topk_value_mode) == 2
-                else _sparse_used_pages(
-                    cmp_sparse_indices, batch_ids, layout_kv, cmp_kv,
-                    cmp_block_table, int(cmp_kv.shape[1]))
-            )
+            cmp_pages = _sparse_used_pages(
+                cmp_sparse_indices, batch_ids, layout_kv, cmp_kv,
+                cmp_block_table, int(cmp_kv.shape[1]))
             if cmp_pages is not None:
                 cmp_dense, cmp_compact = _compact_records(cmp_kv, cmp_pages, fp4=True)
                 if cmp_compact and cmp_block_table is not None:
@@ -11825,8 +12066,7 @@ def run_records(
                 cu_cmp = _kv_offsets(cu_seqlens_cmp_kv, seqused_cmp_kv, layout_kv, q.device)
                 cmp_rows = _indexed_rows(
                     cmp_sparse_indices, batch_ids, cmp_kv, cmp_block_table, layout_kv,
-                    int(cmp_kv.shape[1]), cu_cmp,
-                    physical=int(topk_value_mode) == 2)
+                    int(cmp_kv.shape[1]), cu_cmp)
                 cmp_dense = _decode_indexed(cmp_kv, cmp_rows, fp4=True)
         else:
             cmp_pages = _used_pages(
@@ -11880,29 +12120,54 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         raise ValueError("prepare_run owns the launch plan")
     if ori_kv is None:
         raise ValueError("ori_kv is required")
-    validate_records(ori_kv, cmp_kv)
     layout_q = kwargs.get("layout_q", "BSND")
     layout_kv = kwargs.get("layout_kv", "BSND")
-    # topk_value_mode=2：PA_BBND + TND 下把物理行号反查回逻辑位置，再按 mode=1 走。
-    if (
-        int(kwargs.get("topk_value_mode", 1)) == 2
-        and layout_kv == "PA_BBND"
-        and layout_q == "TND"
-        and (kwargs.get("ori_sparse_indices") is not None
-             or kwargs.get("cmp_sparse_indices") is not None)
-    ):
-        batch_ids = _query_batch_ids(
-            q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
-        if (kwargs.get("ori_sparse_indices") is not None
-                and kwargs.get("ori_block_table") is not None):
-            kwargs["ori_sparse_indices"] = _logical_from_physical(
-                kwargs["ori_sparse_indices"], batch_ids, kwargs["ori_block_table"],
-                int(ori_kv.shape[1]), int(ori_kv.shape[0]))
-        if (kwargs.get("cmp_sparse_indices") is not None
-                and kwargs.get("cmp_block_table") is not None):
-            kwargs["cmp_sparse_indices"] = _logical_from_physical(
-                kwargs["cmp_sparse_indices"], batch_ids, kwargs["cmp_block_table"],
-                int(cmp_kv.shape[1]), int(cmp_kv.shape[0]))
+    ori_idx = kwargs.get("ori_sparse_indices")
+    cmp_idx = kwargs.get("cmp_sparse_indices")
+    topk_mode = _validate_record_entry(
+        q, ori_kv, cmp_kv, ori_idx, cmp_idx,
+        kwargs.get("ori_block_table"), kwargs.get("cmp_block_table"),
+        kwargs.get("cu_seqlens_q"), kwargs.get("cu_seqlens_ori_kv"),
+        kwargs.get("cu_seqlens_cmp_kv"), kwargs.get("seqused_q"),
+        kwargs.get("seqused_ori_kv"), kwargs.get("seqused_cmp_kv"),
+        kwargs.get("cmp_residual_kv"), kwargs.get("ori_topk_length"),
+        kwargs.get("cmp_topk_length"),
+        kwargs.get("sinks"), kwargs.get("metadata"),
+        layout_q, layout_kv, kwargs.get("topk_value_mode", 1))
+    remap_launch = None
+    # topk_value_mode=2：物理行号 -> 逻辑位置。PA_BBND + TND 下用固定的逻辑
+    # 索引缓冲承接映射结果，并把映射本身放入重放序列：capture/replay 时会按
+    # 原地更新后的物理索引与块表重新映射。
+    if topk_mode == 2:
+        if ori_idx is not None and kwargs.get("ori_block_table") is None:
+            raise ValueError(
+                "topk_value_mode=2 with ori sparse indices requires ori_block_table")
+        if cmp_idx is not None and kwargs.get("cmp_block_table") is None:
+            raise ValueError(
+                "topk_value_mode=2 with cmp sparse indices requires cmp_block_table")
+        cu_q, used_q = kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q")
+        ori_bt, cmp_bt = kwargs.get("ori_block_table"), kwargs.get("cmp_block_table")
+        ori_page, ori_np = int(ori_kv.shape[1]), int(ori_kv.shape[0])
+        cmp_page, cmp_np = (
+            (int(cmp_kv.shape[1]), int(cmp_kv.shape[0]))
+            if cmp_kv is not None else (0, 0))
+        ori_buf = torch.empty_like(ori_idx) if ori_idx is not None else None
+        cmp_buf = torch.empty_like(cmp_idx) if cmp_idx is not None else None
+
+        def remap_launch():
+            batch_ids = _query_batch_ids(q, layout_q, cu_q, used_q)
+            if ori_idx is not None:
+                ori_buf.copy_(_logical_from_physical(
+                    ori_idx, batch_ids, ori_bt, ori_page, ori_np))
+            if cmp_idx is not None:
+                cmp_buf.copy_(_logical_from_physical(
+                    cmp_idx, batch_ids, cmp_bt, cmp_page, cmp_np))
+
+        remap_launch()
+        if ori_buf is not None:
+            kwargs["ori_sparse_indices"] = ori_buf
+        if cmp_buf is not None:
+            kwargs["cmp_sparse_indices"] = cmp_buf
         kwargs["topk_value_mode"] = 1
     mask = int(kwargs.get("ori_mask_mode", 0))
     if _fused_records_ok(
@@ -11913,11 +12178,15 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         kwargs.get("cu_seqlens_ori_kv"), kwargs.get("seqused_ori_kv"),
     ):
         try:
-            return prepare_run(
+            inner = prepare_run(
                 q, quant_mode, ori_kv=ori_kv, cmp_kv=cmp_kv, **_record_kwargs(kwargs))
         except ValueError as exc:
             if "bulk prefetch schedule" not in str(exc):
                 raise
+        else:
+            if remap_launch is not None:
+                return _PreparedMixedQuantSparseFlashMlaRecords([remap_launch], inner)
+            return inner
     act_q = 0
     if (
         kwargs.get("ori_sparse_indices") is None
@@ -11926,7 +12195,11 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
     ):
         act_q = _act_q_max(
             q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
-    ori_pages = _used_pages(
+    # 模式 2 的稀疏索引会随重放原地变化，稠密路径不做页紧凑/块表重映射，
+    # 改为整表反量化，保证重放时任意新索引都能被 kernel 读到。
+    ori_pages = None if (
+        topk_mode == 2 and kwargs.get("ori_sparse_indices") is not None
+    ) else _used_pages(
         ori_kv, layout_kv, kwargs.get("seqused_ori_kv"), kwargs.get("ori_block_table"), side="ori",
         mask_mode=mask, win_left=int(kwargs.get("ori_win_left", -1)),
         win_right=int(kwargs.get("ori_win_right", -1)), act_q=act_q,
@@ -11942,7 +12215,9 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
             kwargs["ori_block_table"], ori_pages, q.device)
     cmp_dense = None
     if cmp_kv is not None:
-        cmp_pages = _used_pages(
+        cmp_pages = None if (
+            topk_mode == 2 and kwargs.get("cmp_sparse_indices") is not None
+        ) else _used_pages(
             cmp_kv, layout_kv, kwargs.get("seqused_cmp_kv"), kwargs.get("cmp_block_table"),
             int(kwargs.get("cmp_ratio", 1)), kwargs.get("cmp_residual_kv"), side="cmp",
         )
@@ -11956,6 +12231,8 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
                 kwargs["cmp_block_table"], cmp_pages, q.device)
     for launch in launches:
         launch()
+    if remap_launch is not None:
+        launches.append(remap_launch)
     # ori 已直接输出 q.dtype；cmp(FP4) 仍为 bf16，fp16 q 时追加 bf16->fp16 拷贝步骤。
     if q.dtype != torch.bfloat16:
         if cmp_dense is not None and cmp_dense.dtype != q.dtype:
