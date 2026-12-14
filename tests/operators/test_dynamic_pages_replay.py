@@ -90,7 +90,7 @@ def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
         # eager 快路径仍做页紧凑；全量页计划只做整表反量化（无 gather）
         assert len(prepared._launches) > len(full._launches)
 
-        # eager 复用路径不得执行 cu 重算小算子
+        # eager 复用路径必须执行 cu 重算（graph/eager 语义统一）
         calls = [0]
         orig_cumsum = torch.cumsum
 
@@ -104,7 +104,10 @@ def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
             stream.synchronize()
         finally:
             torch.cumsum = orig_cumsum
-        assert calls[0] == 0, "eager 路径仍执行了重算小算子"
+        assert calls[0] > 0, "eager 复用未重算 cu，仍会读到旧长度"
+
+        # 纯 eager 递增长度的端到端判据见 test_eager_reuse_cu_rebuild.py，
+        # 放在本函数前段会通过共享 scratch 污染 capture 参考，故独立成例。
 
         compiled = []
         orig_compile = K.tla.compile

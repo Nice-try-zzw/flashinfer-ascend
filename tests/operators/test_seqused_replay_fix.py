@@ -1,8 +1,10 @@
-"""Regression: seqused_* 原地递增后的 graph replay 必须读到新长度。
+"""Regression: seqused_* 原地递增后的 graph replay 与 eager 复用都要读到新长度。
 
-约束（优化后）：
-- cu 重算算子只在 capture 期录进 ACLGraph，eager 复用路径零新增设备算子；
-- runner（Prepared.run）与 attention_run 命中 plan 两条路径共用 plan[4]；
+约束（修复后）：
+- cu 重算是 launch plan（plan[0]）的固有步骤，eager / capture / replay 语义一致；
+  旧实现只在 capture 期插入重算，eager 复用静默读到 prepare 时固化的旧长度。
+- runner（Prepared.run）与 attention_run 命中 plan 两条路径共用同一份 launch；
+- 无法从 NPU seqused_* 重算时明确报错/告警，不静默复用陈旧 plan；
 - capture 内不得触发 tla.compile。
 """
 import os
@@ -33,7 +35,7 @@ def test_seqused_inplace_increment_replay_rebuilds_cu(monkeypatch):
         plan = inner._plan
         assert len(plan) == 5 and plan[4], "cu_replay 未挂到 launch plan"
 
-        # eager 复用路径不得执行 cumsum 等重算小算子
+        # eager 复用路径必须执行 cu 重算（与 graph 语义一致，不再零开销走旧常量）
         calls = [0]
         orig_cumsum = torch.cumsum
 
@@ -47,10 +49,27 @@ def test_seqused_inplace_increment_replay_rebuilds_cu(monkeypatch):
             stream.synchronize()
         finally:
             torch.cumsum = orig_cumsum
-        assert calls[0] == 0, "eager 路径仍执行了 cu 重算小算子"
+        assert calls[0] > 0, "eager 复用未执行 cu 重算，仍会静默读到旧长度"
 
         dst, used = plan[4][0]
         cu_before = dst.tolist()
+
+        # 无图 eager 复用：原地递增同一 seqused 对象后，launch 必须读到新长度，
+        # 且不得静默（版本变化要告警）。
+        args[11].add_(1)
+        with pytest.warns(RuntimeWarning):
+            prepared.run()
+        stream.synchronize()
+        plan[0]()  # 紧凑计划的 launch，内含 _record_cu_replay
+        stream.synchronize()
+        expect_eager = [0]
+        for value in used.tolist():
+            expect_eager.append(expect_eager[-1] + value)
+        assert dst.tolist() == expect_eager, "eager 复用读到陈旧 cu"
+        assert dst.tolist() != cu_before
+        args[11].add_(-1)
+        plan[0]()
+        stream.synchronize()
 
         compiled = []
         orig_compile = K.tla.compile

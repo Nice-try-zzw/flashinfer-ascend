@@ -11,6 +11,7 @@ import ast
 import builtins
 import inspect
 import linecache
+import warnings
 from dataclasses import dataclass
 from functools import wraps
 import torch
@@ -9308,30 +9309,40 @@ def _metadata_cache_key(value):
     return (id(value), version)
 
 
+def _cu_version_snapshot(plan):
+    """记录 launch plan 里 seqused_* 缓冲的版本，用于 eager 复用陈旧检测。"""
+    replay = plan[4] if len(plan) > 4 else None
+    if not replay:
+        return None
+    return tuple(_metadata_cache_key(_used)[1] for _, _used in replay)
+
+
 def _build_cu(cu, seqused, batch, per_batch, device):
+    """构造派生的 cu_*：返回 (稳定设备缓冲, host 侧前缀和列表)。
+
+    无论 eager 还是 graph capture，由 seqused_* 派生的 cu_* 都是"活"缓冲：
+    每次 launch 前由 _record_cu_replay 原地重算。graph/eager 不再分叉，
+    缓存命中也只是复用同一个稳定缓冲，不会把长度固化成常量。
+    """
     key = (
         _metadata_cache_key(cu), _metadata_cache_key(seqused), batch, per_batch, str(device),
     )
     hit = _CU_CACHE.get(key)
     if hit is not None and hit[0] is cu and (hit[1] is seqused):
-        if not torch.npu.is_current_stream_capturing():
-            return hit[2]
-        # 捕获阶段必须重新生成设备侧 cu（cumsum），否则重放会停留在捕获时的长度。
-        return _build_cu_impl(cu, seqused, batch, per_batch, device, acc=hit[2][1])
+        return hit[2]
     result = _build_cu_impl(cu, seqused, batch, per_batch, device)
-    if not torch.npu.is_current_stream_capturing():
-        if len(_CU_CACHE) >= 64:
-            _CU_CACHE.clear()
-        _CU_CACHE[key] = (cu, seqused, result)
+    if len(_CU_CACHE) >= 64:
+        _CU_CACHE.clear()
+    _CU_CACHE[key] = (cu, seqused, result)
     return result
 
 
 def _record_cu_replay(cu_replay):
-    """图捕获期专用：把由 seqused_* 重算 cu_* 的小算子录进 ACLGraph。
+    """launch plan 的固有步骤：原地重算由 seqused_* 派生的 cu_* 缓冲。
 
-    eager 路径完全不调用本函数；capture 期录进图后，每次 replay 都会从原地
-    递增后的 NPU seqused_* 缓冲重新 cumsum，写入 plan 已绑定的 cu_* 缓冲，
-    因此 executor 无需重新编译/绑定即可读到新长度。
+    eager 与 graph capture 都执行，语义一致；capture 期这三个 batch 级小算子
+    会被录进 ACLGraph，因此 replay 时自动从原地递增后的 NPU seqused_* 重新
+    cumsum，写入 executor 已按指针绑定的 cu_* 缓冲，无需重新编译/绑定。
     """
     for _dst, _used in cu_replay:
         _u = _used if _used.dtype == torch.int32 else _used.to(torch.int32)
@@ -9363,15 +9374,15 @@ def _build_cu_impl(cu, seqused, batch, per_batch, device, acc=None):
             acc = [0]
             for v in vals:
                 acc.append(acc[-1] + v)
-        if torch.npu.is_current_stream_capturing():
-            # 图捕获：cu 必须由图内设备算子生成。seqused 被原地递增后，replay 会
-            # 重新读取输入缓冲区；常量 tensor 会让重放停留在捕获值。
-            dev_used = _host_to_device(seqused.reshape(-1), device).to(i32)
-            t = torch.cat((torch.zeros(1, dtype=i32, device=device),
-                           torch.cumsum(dev_used, 0)))
-            return (t.to(i32), acc)
-        # eager 快速路径：直接用 host 列表构常量，避免每次多两个设备小算子。
-        return (torch.tensor(acc, dtype=i32, device=device), acc)
+        # eager 与 capture 统一：cu_* 一律由设备侧 cumsum 生成稳定缓冲，随后由
+        # _record_cu_replay 在每次 launch 前原地重写。旧实现让 eager 走
+        # torch.tensor(acc) 常量，graph 走 cat/cumsum，导致 plan 复用时 eager
+        # 静默读到旧长度；且省掉的只是 3 个 batch 级小算子，却要付出 .tolist()
+        # 的 D2H 同步和正确性风险，属于负收益优化。
+        dev_used = _host_to_device(seqused.reshape(-1), device).to(i32)
+        t = torch.cat((torch.zeros(1, dtype=i32, device=device),
+                       torch.cumsum(dev_used, 0)))
+        return (t.to(i32), acc)
     if per_batch is not None:
         n, step = (int(per_batch[0]), int(per_batch[1]))
         acc = [i * step for i in range(n + 1)] if acc is None else acc
@@ -9575,8 +9586,9 @@ def attention_run(
     )
     plan = _LAUNCH_PLAN.get(sig)
     if plan is not None:
-        if torch.npu.is_current_stream_capturing() and len(plan) > 4 and plan[4]:
-            _record_cu_replay(plan[4])
+        # cu_* 重算已是 _launch（plan[0]）的固有步骤，eager / capture / replay
+        # 语义一致；不再按 is_current_stream_capturing() 选择性执行，也不静默
+        # 复用旧长度。sig 含 seqused_* 的 _version，常规原地更新会生成新 sig。
         plan[0]()
         plan[1]()
         return (plan[2], plan[3], plan) if return_plan else (plan[2], plan[3])
@@ -10344,21 +10356,35 @@ def attention_run(
     if compile_only:
         return (output, lse)
 
-    # cu_*_t 由 seqused_* 在 prepare 阶段派生并固化；executor 已按指针绑定这些
-    # tensor，replay 时不能替换对象，只能在每次 launch 用图内设备算子原地重算。
-    # 外部在 replay 前原地递增 seqused_*，cumsum/copy_ 会被录进 ACLGraph，
-    # 从而每次重放都读到新长度。
+    # cu_*_t 由 seqused_* 在 prepare 阶段派生；executor 已按指针绑定这些 tensor，
+    # replay 时不能替换对象，只能在每次 launch 前用设备算子原地重算。该重算放进
+    # _launch 本身，因此 eager 复用与 graph capture/replay 走完全相同的代码路径：
+    # capture 期这三个算子被录进 ACLGraph，eager 期直接执行。
     cu_replay = []
-    for _dst, _src, _explicit in (
-        (cu_q_t, seqused_q, cu_seqlens_q),
-        (cu_kv_t, seqused_ori_kv, cu_seqlens_ori_kv),
-        (cu_cmp_t, seqused_cmp_kv, cu_seqlens_cmp_kv),
+    for _name, _dst, _src, _explicit in (
+        ("q", cu_q_t, seqused_q, cu_seqlens_q),
+        ("ori_kv", cu_kv_t, seqused_ori_kv, cu_seqlens_ori_kv),
+        ("cmp_kv", cu_cmp_t, seqused_cmp_kv, cu_seqlens_cmp_kv),
     ):
-        if (_explicit is None and _src is not None and _dst is not None
-                and _src.device.type == "npu"):
+        if _explicit is not None or _src is None or _dst is None:
+            continue
+        if _src.device.type == "npu":
             cu_replay.append((_dst, _src.reshape(-1)))
+        elif torch.npu.is_current_stream_capturing():
+            # 没有设备侧 seqused 就无法在图内重算，静默复用旧长度不可接受。
+            raise RuntimeError(
+                f"graph capture 要求 seqused_{_name} 位于 NPU：由它派生的 "
+                "cu_seqlens 必须能在 replay 时由设备算子重算")
+        else:
+            # eager 复用同样不会静默：明确告警调用方该 plan 无法随长度更新。
+            warnings.warn(
+                f"seqused_{_name} 位于 {_src.device.type}，派生 cu_seqlens 无法在 "
+                "eager 复用时随原地更新重算；请把 seqused_* 放在 NPU 上",
+                RuntimeWarning, stacklevel=2)
 
     def _launch():
+        if cu_replay:
+            _record_cu_replay(cu_replay)
         executor(*tensor_args, scale_t, *extra, block_num=block_num)
 
     def _post():
@@ -10925,7 +10951,12 @@ def run(
 
 
 class PreparedMixedQuantSparseFlashMla:
-    """Fixed inputs and launch plan for eager reuse or graph capture."""
+    """Fixed inputs and launch plan for eager reuse or graph capture.
+
+    由 seqused_* 派生的 cu_seqlens_* 在每次 launch 前从当前 seqused 设备侧重算，
+    eager 复用与 graph capture/replay 语义一致。显式传入的 cu_seqlens_* 不在重算
+    范围内，调用方需自行原地更新该缓冲；eager 复用检测到 seqused 版本变化时会告警。
+    """
 
     def __init__(self, inputs, options, output, lse, plan):
         self.inputs = inputs
@@ -10934,6 +10965,7 @@ class PreparedMixedQuantSparseFlashMla:
         self.lse = lse
         self._plan = plan
         self.stream_id = _stream_id(output.device)
+        self._cu_versions = _cu_version_snapshot(plan)
 
     def on_current_stream(self):
         return self.stream_id == _stream_id(self.output.device)
@@ -10941,9 +10973,17 @@ class PreparedMixedQuantSparseFlashMla:
     def run(self):
         """Launch the captured kernel and its output post-processing."""
         plan = self._plan
-        if (len(plan) > 4 and plan[4]
-                and torch.npu.is_current_stream_capturing()):
-            _record_cu_replay(plan[4])
+        snap = self._cu_versions
+        if snap is not None and not torch.npu.is_current_stream_capturing():
+            now = _cu_version_snapshot(plan)
+            if now != snap:
+                self._cu_versions = now
+                warnings.warn(
+                    "eager reuse: seqused_* 已原地变化；派生 cu_seqlens_* 由 "
+                    "launch plan 在本次 launch 前重算。显式 cu_seqlens_* 需调用方"
+                    "自行原地更新，否则 host 侧 tiling 仍是旧值",
+                    RuntimeWarning, stacklevel=2)
+        # cu_* 重算在 plan[0] 内，eager / capture / replay 不再分叉。
         plan[0]()
         plan[1]()
         return self.output
@@ -12179,7 +12219,12 @@ class _PreparedMixedQuantSparseFlashMlaRecords:
     紧凑页计划在 eager 下最快，但页集合与块表重映射是在 prepare 期按当时的
     seqused/block_table 算好的 Python 快照，图重放出现新页时会漏页。为此
     prepare 期额外构造一份全量页计划：capture 期把它的算子序列录进图，
-    replay 随图重放即可读到任意新页，且 eager 侧零额外开销。
+    replay 随图重放即可读到任意新页。无论走哪份计划，派生 cu_seqlens_* 都在
+    launch 前由设备侧 cumsum 原地重算（每次 3 个 batch 级小算子），eager 复用
+    与 graph capture/replay 语义一致，不再有"eager 零开销但长度陈旧"的分支。
+
+    eager 复用检测到 seqused_* 原地变化时也不再静默：紧凑页计划是 prepare 期
+    快照，会漏掉新页，此时改用全量页计划并给出告警。
     """
 
     def __init__(self, launches, inner, full=None):
@@ -12188,17 +12233,28 @@ class _PreparedMixedQuantSparseFlashMlaRecords:
         self._full = full
         self.output = inner.output
         self.lse = inner.lse
+        self._cu_versions = _cu_version_snapshot(inner._plan)
 
     def on_current_stream(self):
         return self._inner.on_current_stream()
 
+    def _stale(self):
+        return (self._cu_versions is not None
+                and _cu_version_snapshot(self._inner._plan) != self._cu_versions)
+
     def run(self):
-        if self._full is not None and torch.npu.is_current_stream_capturing():
-            # ACLGraph capture 会执行本 Python 分支并把全量页计划的算子录进图；
-            # replay 只重放图内算子，不再走这里，因此 eager 仍用紧凑快路径。
+        if self._full is not None and (
+                torch.npu.is_current_stream_capturing() or self._stale()):
+            # capture 期把全量页计划的算子录进图；eager 复用发现长度已变化时
+            # 同样走全量页计划，避免 prepare 期页快照静默漏页。
+            if not torch.npu.is_current_stream_capturing():
+                warnings.warn(
+                    "eager reuse: seqused_* 已原地变化，紧凑页计划是 prepare 期"
+                    "快照；本次改用全量页计划以免漏页",
+                    RuntimeWarning, stacklevel=2)
             full_out = self._full.run()
             # 全量页计划有自己的输出缓冲；拷回公开输出张量，使 runner 在
-            # eager / capture / replay 下返回同一对象。该 copy 只录进图。
+            # eager / capture / replay 下返回同一对象。
             self.output.copy_(full_out)
             return self.output
         for launch in self._launches:
