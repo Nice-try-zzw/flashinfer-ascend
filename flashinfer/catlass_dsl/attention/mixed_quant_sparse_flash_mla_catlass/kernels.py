@@ -4855,6 +4855,21 @@ def _csa_blocked_query(
 
 
 @tla.jit
+def _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks: tla.Constexpr[int]):
+    with tla.vector():
+        sub = tla.arch.sub_block_idx()
+        dst = _stats(bufs.ub_sink, rows)
+        if has_sinks:
+            src = _stats(sinks.ptr + sub * rows, rows)
+            tla.copy(dst, src)
+            _signal_pipe(sync.phy_m2v)
+        else:
+            with tla.vec.func(mode="simd"):
+                live, _ = tla.update_mask(rows, dtype=tla.Float32)
+                dst.store(tla.full(MIN_F, dtype=tla.Float32), mask=live)
+
+
+@tla.jit
 def _csa_cache_initial_stats(sync, bufs, sinks, rows, has_sinks: tla.Constexpr[int]):
     _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks)
     with tla.vector():
