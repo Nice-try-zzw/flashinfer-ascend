@@ -8932,6 +8932,30 @@ class RollingHcaBuffers:
 
 
 @tla.jit
+def _load_hca_shared_cmp(kv, table, ptr, valid, page, stride, width, sync):
+    dt = kv.ptr.dtype
+    with tla.cube():
+        dst = tla.make_tensor(ptr, tla.make_layout_with_tag((HEAD_DIM, width), dt, tla.arch.nZ))
+        pos = tla.as_numeric(0)
+        for offset in tla.range(0, valid, page):
+            count = valid - offset
+            count = count if count < page else page
+            phys = table[offset // page]
+            phys = phys if phys >= 0 else 0
+            src_view = _matrix_layout(HEAD_DIM, count, 1, HEAD_DIM, tla.arch.ColumnMajor)
+            src = tla.make_tensor(kv.ptr + phys * stride, src_view)
+            tla.copy(_matrix_tile(dst, 0, offset, HEAD_DIM, count), src)
+            pos = offset + count
+        first = table[0]
+        first = first if first >= 0 else 0
+        row_view = _matrix_layout(HEAD_DIM, 1, 1, HEAD_DIM, tla.arch.ColumnMajor)
+        row = tla.make_tensor(kv.ptr + first * stride, row_view)
+        for padding in tla.range(pos, width):
+            tla.copy(_matrix_tile(dst, 0, padding, HEAD_DIM, 1), row)
+        _signal_pipe(sync.k_l1_ready2)
+
+
+@tla.jit
 def _rolling_hca_qk(buf, slot, cmp_width, sync, inline_records: tla.Constexpr[bool] = False):
     m = Q_ROWS
     rows = m // 2
@@ -9302,6 +9326,19 @@ def _build_cu(cu, seqused, batch, per_batch, device):
     return result
 
 
+def _record_cu_replay(cu_replay):
+    """图捕获期专用：把由 seqused_* 重算 cu_* 的小算子录进 ACLGraph。
+
+    eager 路径完全不调用本函数；capture 期录进图后，每次 replay 都会从原地
+    递增后的 NPU seqused_* 缓冲重新 cumsum，写入 plan 已绑定的 cu_* 缓冲，
+    因此 executor 无需重新编译/绑定即可读到新长度。
+    """
+    for _dst, _used in cu_replay:
+        _u = _used if _used.dtype == torch.int32 else _used.to(torch.int32)
+        _dst[0].fill_(0)
+        _dst[1:].copy_(torch.cumsum(_u, 0))
+
+
 def _host_to_device(t, device):
     """CPU -> NPU；图捕获期 CPU 张量无法被重放读取，直接给出明确错误。"""
     if t.device.type == "npu":
@@ -9538,6 +9575,8 @@ def attention_run(
     )
     plan = _LAUNCH_PLAN.get(sig)
     if plan is not None:
+        if torch.npu.is_current_stream_capturing() and len(plan) > 4 and plan[4]:
+            _record_cu_replay(plan[4])
         plan[0]()
         plan[1]()
         return (plan[2], plan[3], plan) if return_plan else (plan[2], plan[3])
@@ -9854,7 +9893,12 @@ def attention_run(
     if not (split_records or batched_records):
         tiling.zero_()
     if route in ("csa", "os", "ocs") and g_split == 2:
-        if torch.npu.is_current_stream_capturing():
+        # tiling 是固化在 launch plan 里的设备缓冲；ACLGraph replay 时 seq_len
+        # 会随 seqused_* 原地递增而增长，必须按 cache 容量上界计算。
+        # 原实现把本分支限定在 is_current_stream_capturing()，但 capture 期间
+        # runner 直接调用 Prepared.run() -> plan[0]()，不会进入 kernels.run()，
+        # 因此该修复不可达；改为在 prepare 阶段无条件固化。
+        if True:
             # 图捕获：seq_len 会在重放间增长，tiling 必须按容量上界固化。
             cap_ori = (int(ori_kv.shape[0]) * int(ori_kv.shape[1])
                        if layout_kv == "PA_BBND"
@@ -10300,6 +10344,20 @@ def attention_run(
     if compile_only:
         return (output, lse)
 
+    # cu_*_t 由 seqused_* 在 prepare 阶段派生并固化；executor 已按指针绑定这些
+    # tensor，replay 时不能替换对象，只能在每次 launch 用图内设备算子原地重算。
+    # 外部在 replay 前原地递增 seqused_*，cumsum/copy_ 会被录进 ACLGraph，
+    # 从而每次重放都读到新长度。
+    cu_replay = []
+    for _dst, _src, _explicit in (
+        (cu_q_t, seqused_q, cu_seqlens_q),
+        (cu_kv_t, seqused_ori_kv, cu_seqlens_ori_kv),
+        (cu_cmp_t, seqused_cmp_kv, cu_seqlens_cmp_kv),
+    ):
+        if (_explicit is None and _src is not None and _dst is not None
+                and _src.device.type == "npu"):
+            cu_replay.append((_dst, _src.reshape(-1)))
+
     def _launch():
         executor(*tensor_args, scale_t, *extra, block_num=block_num)
 
@@ -10324,7 +10382,7 @@ def attention_run(
 
     if len(_LAUNCH_PLAN) >= _PLAN_LIMIT:
         _LAUNCH_PLAN.clear()
-    plan = (_launch, _post, output, lse)
+    plan = (_launch, _post, output, lse, cu_replay)
     _LAUNCH_PLAN[sig] = plan
     _launch()
     _post()
@@ -10691,7 +10749,7 @@ def run(
             _empty_lse = _zero_len(q.device)
         if return_plan:
             return (_empty_out, _empty_lse,
-                    (lambda: None, lambda: None, _empty_out, _empty_lse))
+                    (lambda: None, lambda: None, _empty_out, _empty_lse, ()))
         return (_empty_out, _empty_lse)
     # heads<4（例如 n1=1）时 m=head_num//g_split<4，PV/score 的 M 无法落进 cube 的
     # 16 行分形与 SPLIT_M 半区（实测 heads=1 触发 CUBE 指令非法）。这里在 host 侧
@@ -10882,8 +10940,12 @@ class PreparedMixedQuantSparseFlashMla:
 
     def run(self):
         """Launch the captured kernel and its output post-processing."""
-        self._plan[0]()
-        self._plan[1]()
+        plan = self._plan
+        if (len(plan) > 4 and plan[4]
+                and torch.npu.is_current_stream_capturing()):
+            _record_cu_replay(plan[4])
+        plan[0]()
+        plan[1]()
         return self.output
 
 
@@ -12112,11 +12174,18 @@ def run_records(
 
 
 class _PreparedMixedQuantSparseFlashMlaRecords:
-    """固定输入的 544B 路径 launch 计划（eager 复用或 graph capture）。"""
+    """固定输入的 544B 路径 launch 计划（eager 复用或 graph capture）。
 
-    def __init__(self, launches, inner):
+    紧凑页计划在 eager 下最快，但页集合与块表重映射是在 prepare 期按当时的
+    seqused/block_table 算好的 Python 快照，图重放出现新页时会漏页。为此
+    prepare 期额外构造一份全量页计划：capture 期把它的算子序列录进图，
+    replay 随图重放即可读到任意新页，且 eager 侧零额外开销。
+    """
+
+    def __init__(self, launches, inner, full=None):
         self._launches = launches
         self._inner = inner
+        self._full = full
         self.output = inner.output
         self.lse = inner.lse
 
@@ -12124,6 +12193,14 @@ class _PreparedMixedQuantSparseFlashMlaRecords:
         return self._inner.on_current_stream()
 
     def run(self):
+        if self._full is not None and torch.npu.is_current_stream_capturing():
+            # ACLGraph capture 会执行本 Python 分支并把全量页计划的算子录进图；
+            # replay 只重放图内算子，不再走这里，因此 eager 仍用紧凑快路径。
+            full_out = self._full.run()
+            # 全量页计划有自己的输出缓冲；拷回公开输出张量，使 runner 在
+            # eager / capture / replay 下返回同一对象。该 copy 只录进图。
+            self.output.copy_(full_out)
+            return self.output
         for launch in self._launches:
             launch()
         return self._inner.run()
@@ -12202,59 +12279,79 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
             if remap_launch is not None:
                 return _PreparedMixedQuantSparseFlashMlaRecords([remap_launch], inner)
             return inner
-    act_q = 0
-    if (
-        kwargs.get("ori_sparse_indices") is None
-        and mask == 4
-        and int(kwargs.get("ori_win_left", -1)) >= 0
-    ):
-        act_q = _act_q_max(
-            q, layout_q, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"))
-    # 模式 2 的稀疏索引会随重放原地变化，稠密路径不做页紧凑/块表重映射，
-    # 改为整表反量化，保证重放时任意新索引都能被 kernel 读到。
-    ori_pages = None if (
-        topk_mode == 2 and kwargs.get("ori_sparse_indices") is not None
-    ) else _used_pages(
-        ori_kv, layout_kv, kwargs.get("seqused_ori_kv"), kwargs.get("ori_block_table"), side="ori",
-        mask_mode=mask, win_left=int(kwargs.get("ori_win_left", -1)),
-        win_right=int(kwargs.get("ori_win_right", -1)), act_q=act_q,
-        has_sparse=kwargs.get("ori_sparse_indices") is not None,
-        flat_pages=(kwargs.get("ori_sparse_indices") is None),
-        flat_cu=(kwargs.get("cu_seqlens_ori_kv") if layout_kv == "TND" else None),
-    )
-    ori_source, ori_index, ori_gather = _gather_plan(ori_kv, ori_pages)
-    ori_dense, ori_launch = _dequant_launch(ori_source, fp4=False, dtype=q.dtype)
-    launches = [ori_launch] if ori_gather is None else [ori_gather, ori_launch]
-    if ori_index is not None and kwargs.get("ori_block_table") is not None:
-        kwargs["ori_block_table"] = _remap_block_table(
-            kwargs["ori_block_table"], ori_pages, q.device)
-    cmp_dense = None
-    if cmp_kv is not None:
-        cmp_pages = None if (
-            topk_mode == 2 and kwargs.get("cmp_sparse_indices") is not None
-        ) else _used_pages(
-            cmp_kv, layout_kv, kwargs.get("seqused_cmp_kv"), kwargs.get("cmp_block_table"),
-            int(kwargs.get("cmp_ratio", 1)), kwargs.get("cmp_residual_kv"), side="cmp",
+    def _build(full_pages):
+        """构造一次稠密物化计划。
+
+        full_pages=False：只反量化当前用到的页（eager 快速路径，紧凑 + 块表重映射）。
+        full_pages=True ：整表反量化且保持原块表（graph capture 路径）。新页/新块表
+                          都落在已物化的全量 KV 里，无需在 replay 时重算页集合。
+        返回 (launches, inner, compact)。
+        """
+        kw = dict(kwargs)
+        act_q = 0
+        if (
+            kw.get("ori_sparse_indices") is None
+            and mask == 4
+            and int(kw.get("ori_win_left", -1)) >= 0
+        ):
+            act_q = _act_q_max(
+                q, layout_q, kw.get("cu_seqlens_q"), kw.get("seqused_q"))
+        # 模式 2 的稀疏索引会随重放原地变化，稠密路径不做页紧凑/块表重映射，
+        # 改为整表反量化，保证重放时任意新索引都能被 kernel 读到。
+        no_ori_pages = full_pages or (
+            topk_mode == 2 and kw.get("ori_sparse_indices") is not None)
+        ori_pages = None if no_ori_pages else _used_pages(
+            ori_kv, layout_kv, kw.get("seqused_ori_kv"), kw.get("ori_block_table"), side="ori",
+            mask_mode=mask, win_left=int(kw.get("ori_win_left", -1)),
+            win_right=int(kw.get("ori_win_right", -1)), act_q=act_q,
+            has_sparse=kw.get("ori_sparse_indices") is not None,
+            flat_pages=(kw.get("ori_sparse_indices") is None),
+            flat_cu=(kw.get("cu_seqlens_ori_kv") if layout_kv == "TND" else None),
         )
-        cmp_source, cmp_index, cmp_gather = _gather_plan(cmp_kv, cmp_pages)
-        cmp_dense, cmp_launch = _dequant_launch(cmp_source, fp4=True)
-        if cmp_gather is not None:
-            launches.append(cmp_gather)
-        launches.append(cmp_launch)
-        if cmp_index is not None and kwargs.get("cmp_block_table") is not None:
-            kwargs["cmp_block_table"] = _remap_block_table(
-                kwargs["cmp_block_table"], cmp_pages, q.device)
-    for launch in launches:
-        launch()
-    if remap_launch is not None:
-        launches.append(remap_launch)
-    # ori 已直接输出 q.dtype；cmp(FP4) 仍为 bf16，fp16 q 时追加 bf16->fp16 拷贝步骤。
-    if q.dtype != torch.bfloat16:
-        if cmp_dense is not None and cmp_dense.dtype != q.dtype:
-            cmp_fp = cmp_dense.to(q.dtype)
-            _src = cmp_dense
-            launches.append(lambda _s=_src, _d=cmp_fp: _d.copy_(_s))
-            cmp_dense = cmp_fp
-    inner = prepare_run(
-        q, quant_mode, ori_kv=ori_dense, cmp_kv=cmp_dense, **kwargs)
+        ori_source, ori_index, ori_gather = _gather_plan(ori_kv, ori_pages)
+        ori_dense, ori_launch = _dequant_launch(ori_source, fp4=False, dtype=q.dtype)
+        launches = [ori_launch] if ori_gather is None else [ori_gather, ori_launch]
+        if ori_index is not None and kw.get("ori_block_table") is not None:
+            kw["ori_block_table"] = _remap_block_table(
+                kw["ori_block_table"], ori_pages, q.device)
+        compact = ori_index is not None
+        cmp_dense = None
+        if cmp_kv is not None:
+            cmp_pages = None if (full_pages or (
+                topk_mode == 2 and kw.get("cmp_sparse_indices") is not None
+            )) else _used_pages(
+                cmp_kv, layout_kv, kw.get("seqused_cmp_kv"), kw.get("cmp_block_table"),
+                int(kw.get("cmp_ratio", 1)), kw.get("cmp_residual_kv"), side="cmp",
+            )
+            cmp_source, cmp_index, cmp_gather = _gather_plan(cmp_kv, cmp_pages)
+            cmp_dense, cmp_launch = _dequant_launch(cmp_source, fp4=True)
+            if cmp_gather is not None:
+                launches.append(cmp_gather)
+            launches.append(cmp_launch)
+            if cmp_index is not None and kw.get("cmp_block_table") is not None:
+                kw["cmp_block_table"] = _remap_block_table(
+                    kw["cmp_block_table"], cmp_pages, q.device)
+            compact = compact or (cmp_index is not None)
+        for launch in launches:
+            launch()
+        if remap_launch is not None:
+            launches.append(remap_launch)
+        # ori 已直接输出 q.dtype；cmp(FP4) 仍为 bf16，fp16 q 时追加 bf16->fp16 拷贝步骤。
+        if q.dtype != torch.bfloat16:
+            if cmp_dense is not None and cmp_dense.dtype != q.dtype:
+                cmp_fp = cmp_dense.to(q.dtype)
+                _src = cmp_dense
+                launches.append(lambda _s=_src, _d=cmp_fp: _d.copy_(_s))
+                cmp_dense = cmp_fp
+        inner = prepare_run(
+            q, quant_mode, ori_kv=ori_dense, cmp_kv=cmp_dense, **kw)
+        return launches, inner, compact
+
+    launches, inner, compact = _build(False)
+    if compact:
+        # 紧凑计划的页集合/块表重映射是 prepare 期快照，replay 会漏掉新页。
+        # 全量页计划在 prepare 期（capture 外）构造完毕，capture 期只把它录进图。
+        full_launches, full_inner, _ = _build(True)
+        full = _PreparedMixedQuantSparseFlashMlaRecords(full_launches, full_inner)
+        return _PreparedMixedQuantSparseFlashMlaRecords(launches, inner, full)
     return _PreparedMixedQuantSparseFlashMlaRecords(launches, inner)
