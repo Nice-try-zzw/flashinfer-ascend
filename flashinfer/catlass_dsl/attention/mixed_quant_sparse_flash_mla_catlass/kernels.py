@@ -9367,14 +9367,26 @@ def _build_cu(cu, seqused, batch, per_batch, device):
 def _record_cu_replay(cu_replay):
     """launch plan 的固有步骤：原地重算由 seqused_* 派生的 cu_* 缓冲。
 
-    eager 与 graph capture 都执行，语义一致；capture 期这三个 batch 级小算子
+    eager 与 graph capture 都执行，语义一致；capture 期这些 batch 级小算子
     会被录进 ACLGraph，因此 replay 时自动从原地递增后的 NPU seqused_* 重新
     cumsum，写入 executor 已按指针绑定的 cu_* 缓冲，无需重新编译/绑定。
+
+    优化只削掉冗余算子，不改变上述不变量：
+      * cu_* 由 _build_cu_impl 以 cat(zeros(1), cumsum(seqused)) 构造，[0]
+        恒为 0；本函数是唯一写者且只写 [1:]，故每次 fill_(0) 是冗余算子。
+      * torch.cumsum(..., out=cu[1:]) 直接写入 executor 绑定的同一块内存，
+        省掉 cumsum 临时张量与 InplaceCopy 算子。
+      * batch==1 时 cumsum 退化为恒等，用单个 copy_ 完成。
+    每个派生 cu 由 3~4 个 kernel 降为 1（batch=1）/ 2（batch>1）个，图内
+    始终保留一个从原地更新的 seqused 读取的设备算子，replay 语义不变。
     """
     for _dst, _used in cu_replay:
         _u = _used if _used.dtype == torch.int32 else _used.to(torch.int32)
-        _dst[0].fill_(0)
-        _dst[1:].copy_(torch.cumsum(_u, 0))
+        if _u.numel() == 1:
+            # cumsum 长度为 1 即恒等；cu[0] 恒 0 由构造侧保证，无需 fill。
+            _dst[1:].copy_(_u)
+        else:
+            torch.cumsum(_u, 0, out=_dst[1:])
 
 
 def _host_to_device(t, device):
@@ -9407,8 +9419,11 @@ def _build_cu_impl(cu, seqused, batch, per_batch, device, acc=None):
         # 静默读到旧长度；且省掉的只是 3 个 batch 级小算子，却要付出 .tolist()
         # 的 D2H 同步和正确性风险，属于负收益优化。
         dev_used = _host_to_device(seqused.reshape(-1), device).to(i32)
+        # t[0] 恒为 0 是本缓冲的不变量：_record_cu_replay 是唯一写者且只写
+        # t[1:]，因此 launch 前无需再 fill_(0)。t 保持 contiguous 1D，使
+        # cumsum(..., out=t[1:]) 能直接写入 executor 绑定的同一块内存。
         t = torch.cat((torch.zeros(1, dtype=i32, device=device),
-                       torch.cumsum(dev_used, 0)))
+                       torch.cumsum(dev_used, 0))).contiguous()
         return (t.to(i32), acc)
     if per_batch is not None:
         n, step = (int(per_batch[0]), int(per_batch[1]))
@@ -10386,7 +10401,7 @@ def attention_run(
     # cu_*_t 由 seqused_* 在 prepare 阶段派生；executor 已按指针绑定这些 tensor，
     # replay 时不能替换对象，只能在每次 launch 前用设备算子原地重算。该重算放进
     # _launch 本身，因此 eager 复用与 graph capture/replay 走完全相同的代码路径：
-    # capture 期这三个算子被录进 ACLGraph，eager 期直接执行。
+    # capture 期这些设备算子被录进 ACLGraph，eager 期直接执行。
     cu_replay = []
     for _name, _dst, _src, _explicit in (
         ("q", cu_q_t, seqused_q, cu_seqlens_q),
@@ -12251,8 +12266,9 @@ class _PreparedMixedQuantSparseFlashMlaRecords:
     seqused/block_table 算好的 Python 快照，图重放出现新页时会漏页。为此
     prepare 期额外构造一份全量页计划：capture 期把它的算子序列录进图，
     replay 随图重放即可读到任意新页。无论走哪份计划，派生 cu_seqlens_* 都在
-    launch 前由设备侧 cumsum 原地重算（每次 3 个 batch 级小算子），eager 复用
-    与 graph capture/replay 语义一致，不再有"eager 零开销但长度陈旧"的分支。
+    launch 前由设备算子原地重算（batch=1 时每个 cu 1 个 copy，否则 1 个
+    cumsum），eager 复用与 graph capture/replay 语义一致，不再有"eager 零开销
+    但长度陈旧"的分支。
 
     eager 复用检测到 seqused_* 原地变化时也不再静默：紧凑页计划是 prepare 期
     快照，会漏掉新页，此时改用全量页计划并给出告警。

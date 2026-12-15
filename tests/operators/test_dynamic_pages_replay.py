@@ -91,20 +91,23 @@ def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
         assert len(prepared._launches) > len(full._launches)
 
         # eager 复用路径必须执行 cu 重算（graph/eager 语义统一）
+        # 观测 launch plan 的固有步骤本身，而不是某个具体算子：cu 重算在
+        # batch==1 时走 copy_（cumsum 退化为恒等），batch>1 时走 cumsum。
+        # 语义要求是"每次 launch 都从原地更新的 seqused 重算"，故 spy 这一步。
         calls = [0]
-        orig_cumsum = torch.cumsum
+        orig_replay = K._record_cu_replay
 
-        def cumsum_spy(*a, **kw):
+        def replay_spy(cu_replay):
             calls[0] += 1
-            return orig_cumsum(*a, **kw)
+            return orig_replay(cu_replay)
 
-        torch.cumsum = cumsum_spy
+        K._record_cu_replay = replay_spy
         try:
             prepared.run()
             stream.synchronize()
         finally:
-            torch.cumsum = orig_cumsum
-        assert calls[0] > 0, "eager 复用未重算 cu，仍会读到旧长度"
+            K._record_cu_replay = orig_replay
+        assert calls[0] > 0, "eager 复用未执行 cu 重算，仍会读到旧长度"
 
         # 纯 eager 递增长度的端到端判据见 test_eager_reuse_cu_rebuild.py，
         # 放在本函数前段会通过共享 scratch 污染 capture 参考，故独立成例。

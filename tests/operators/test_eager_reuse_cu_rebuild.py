@@ -126,20 +126,20 @@ def test_eager_reuse_after_inplace_length_change(monkeypatch):
         stream.synchronize()
 
         calls = [0]
-        orig_cumsum = torch.cumsum
+        orig_replay = K._record_cu_replay
 
-        def spy(*a, **kw):
+        def spy(cu_replay):
             calls[0] += 1
-            return orig_cumsum(*a, **kw)
+            return orig_replay(cu_replay)
 
         used_ori.add_(129)
-        torch.cumsum = spy
+        K._record_cu_replay = spy
         try:
             with pytest.warns(RuntimeWarning, match="eager reuse"):
                 out257 = prepared.run().clone()
             stream.synchronize()
         finally:
-            torch.cumsum = orig_cumsum
+            K._record_cu_replay = orig_replay
         assert calls[0] > 0, "eager 复用未执行 launch 内的 cu 重算"
 
         # 参考计算放最后，避免独立稠密路径的共享 scratch 污染 prepared 的 plan
