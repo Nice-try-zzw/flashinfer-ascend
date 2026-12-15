@@ -46,8 +46,8 @@ def mixed_quant_sparse_flash_mla_catlass(
     """Run mixed-quantized sparse MLA on Ascend950 with CATLASS.
 
     ``q`` is a TND ``bfloat16``/``float16`` ``[T, N1, 512]`` tensor with ``N1``
-    in 1..128 and an arbitrary token count. ``ori_kv`` holds paged 544-byte
-    original KV records and ``cmp_kv`` holds paged 320-byte FP4 compressed
+    in 1..128 and an arbitrary token count. ``ori_kv`` holds paged 528-byte
+    original KV records and ``cmp_kv`` holds paged 288-byte FP4 compressed
     records; both are ``uint8`` records addressed by token pages of any size
     (1..1024) and one KV head. ``cmp_sparse_indices`` selects the compressed
     top-k tokens per query row (``int32 [T, topk]``). The original branch is

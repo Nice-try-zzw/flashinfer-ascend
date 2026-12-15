@@ -582,7 +582,7 @@ def alloc_buffers(
         ub_kv0 = _take_ub(ub_arena, raw_rows * HEAD_DIM, dtype_in, 256)
         ub_kv1 = ub_o16 if gather32 else _take_ub(ub_arena, (KV_UNIT + kv_pad) * HEAD_DIM, dtype_in, 256)
     ub_init = _take_ub(ub_arena, INIT_POP_ELE, dtype_in, 256)
-    # 原始 544B 记录 gather 的 UB 暂存（双缓冲，按 AIV 子块各自使用）。
+    # 原始 528B 记录 gather 的 UB 暂存（双缓冲，按 AIV 子块各自使用）。
     ub_rec_raw = (
         _take_ub(ub_arena, 2 * KV_UNIT * ORI_REC_BYTES, tla.UInt8, 256)
         if tla.const_expr(records)
@@ -625,10 +625,12 @@ def alloc_buffers(
 
 NOPE_DIM = 448
 ROPE_DIM = 64
-# 记录格式：ori 544B/行（nope+rope FP8 + group32 scale）。
-REC_BYTES = 544
-FP4_REC_BYTES = 320
-# FP4 稀疏 gather 的 UB 行距：320B 逐行紧排会让相邻两行的 320B burst 跨越 512B
+# 记录格式：ori 528B/行（nope+rope FP8 + group32 scale）。
+REC_BYTES = 544        # UB stride (32B-aligned); GM record is 528B
+FP4_REC_BYTES = 320    # UB stride; GM record is 288B
+GM_ORI_BYTES = 528     # mainline FlashMLA SWA record: 512B FP8 + 16B packed UE8M0
+GM_CMP_BYTES = 288     # mainline FlashMLA long record: 256B FP4 + 32B E4M3 scale
+# FP4 稀疏 gather 的 UB 行距：288B 逐行紧排会让相邻两行的 288B burst 跨越 512B
 # 缓存行边界（每行都要拆成两个部分行写），实测 MTE2 吞吐明显低于按 512B 对齐行距。
 FP4_RAW_PITCH = 512
 
@@ -4303,7 +4305,7 @@ def _stage_paged_records_chunk(
     base_line, n_rows, line0, block_table, bt_seq, bt_max, pa_block_size, pa_stride, rows_out,
     ws_base, slot, slot_stride, ws, topk_value_mode=1,
 ):
-    """按稀疏索引 gather 544B 记录到 UB，反量化成 bf16 后写入 ws 暂存。"""
+    """按稀疏索引 gather 528B 记录到 UB，反量化成 bf16 后写入 ws 暂存。"""
     ub_kv = _matrix_tensor(tile_buffer, KV_UNIT, HEAD_DIM, HEAD_DIM, 1, tla.arch.RowMajor)
     raw = _matrix_tensor(
         raw_buffer, KV_UNIT, ORI_REC_BYTES, ORI_REC_BYTES, 1, tla.arch.RowMajor
@@ -4322,7 +4324,7 @@ def _stage_paged_records_chunk(
         src = idx[idx_base + line]
         if src < 0:
             src = 0
-        row_off = (base_line + line) * ORI_REC_BYTES
+        row_off = (base_line + line) * GM_ORI_BYTES
         if pa_block_size > 0:
             blk = src // pa_block_size
             off = src - blk * pa_block_size
@@ -4331,15 +4333,15 @@ def _stage_paged_records_chunk(
                 phys = block_table[bt_row + blk]
             if phys < 0:
                 phys = 0
-            row_off = phys * pa_stride + off * ORI_REC_BYTES
+            row_off = phys * pa_stride + off * GM_ORI_BYTES
         offs = offs + (row_off.to(tla.Int64),)
-    # OS 稀疏索引通常成段：同一页内相邻 token 的物理记录步长恰为 ORI_REC_BYTES。
+    # OS 稀疏索引通常成段：同一页内相邻 token 的物理记录步长恰为 GM_ORI_BYTES。
     # 整块连续时用一条 blockCount=KV_UNIT 突发 DMA；否则按行对做两行突发，
     # 把每块的描述符数从 KV_UNIT 降到 1~KV_UNIT/2。
-    rec_bytes = tla.Int64(ORI_REC_BYTES)
+    rec_bytes = tla.Int64(GM_ORI_BYTES)
     stray = tla.Int64(0)
     for i in static_range(1, KV_UNIT):
-        delta = offs[i] - offs[0] - tla.Int64(i * ORI_REC_BYTES)
+        delta = offs[i] - offs[0] - tla.Int64(i * GM_ORI_BYTES)
         stray = stray + (delta >= tla.Int64(1)).to(tla.Int64) + (delta <= tla.Int64(-1)).to(tla.Int64)
     if stray == tla.Int64(0):
         pair_gm_to_ub(
@@ -4360,13 +4362,13 @@ def _stage_paged_records_chunk(
                 )
             else:
                 gm_a = _matrix_tensor(
-                    kv_tensor.ptr + off0, 1, ORI_REC_BYTES, ORI_REC_BYTES, 1, tla.arch.RowMajor
+                    kv_tensor.ptr + off0, 1, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
                 )
-                tla.copy(_matrix_view(raw, row_a, 0, 1, ORI_REC_BYTES), gm_a)
+                tla.copy(_matrix_view(raw, row_a, 0, 1, GM_ORI_BYTES), gm_a)
                 gm_b = _matrix_tensor(
-                    kv_tensor.ptr + off1, 1, ORI_REC_BYTES, ORI_REC_BYTES, 1, tla.arch.RowMajor
+                    kv_tensor.ptr + off1, 1, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
                 )
-                tla.copy(_matrix_view(raw, row_a + 1, 0, 1, ORI_REC_BYTES), gm_b)
+                tla.copy(_matrix_view(raw, row_a + 1, 0, 1, GM_ORI_BYTES), gm_b)
     rec_lock.unlock(pipe=tla.pipes.MTE2)
     rec_lock.lock(pipe=tla.pipes.VECTOR)
     out_lock.lock(pipe=tla.pipes.VECTOR)
@@ -4390,7 +4392,7 @@ def gather_kv_rows_records(
     sync, bufs, ws, kv_tensor, idx, token_row, width, base_line, n_rows, slot, slot_stride, ws_base,
     block_table, bt_seq, bt_max, pa_block_size, pa_stride, topk_value_mode=1,
 ):
-    """OS 路由：544B 记录按稀疏索引 gather + 内联反量化。"""
+    """OS 路由：528B 记录按稀疏索引 gather + 内联反量化。"""
     with tla.vector():
         my_start, my_rows = _gather_partition(n_rows)
         n_chunks = (my_rows + KV_UNIT - 1) // KV_UNIT
@@ -5210,7 +5212,7 @@ def _prefetch_decode_half(
                                          bufs.ub_phy_bt, count, page, shift, mask, count,
                                          FP4_RAW_PITCH, int(bufs.bt_in_gm), int(topk_value_mode == 2))
             else:
-                # 544B ORI 记录按稀疏索引 gather：左右各 32 行（与稠密读取的
+                # 528B ORI 记录按稀疏索引 gather：左右各 32 行（与稠密读取的
                 # 32x raw-bank 切分一致）。ORI 块表页数大，直接读 GM 块表。
                 _gather_ori_run_or_pairs(left, source, index_ptr, table,
                                          bufs.ub_phy_bt, count0, page, shift, mask, count0,
@@ -5270,6 +5272,7 @@ def _insert_prefetched_decode_tile(sync, bufs, valid, slot, record, slot_lock, p
     head_lock.lock(pipe=tla.pipes.VECTOR)
     if tla.const_expr(fp4):
         if is_cmp:
+            _convert_fp4_scales_batch(record, count, FP4_RAW_PITCH)
             _pack_fp4_k_prefix(head, record, count, FP4_RAW_PITCH)
         else:
             _pack_ori_decode_k_prefix(head, record, count)
@@ -5779,7 +5782,7 @@ def sparse_flash_mla_csa_batched_kernel(
 ):
     """CSA 记录直供 + 批量内联反量化 kernel。
 
-    直接消费 544B/320B 记录并在 L1 内联反量化，按 query 行批量调度；覆盖
+    直接消费 528B/288B 记录并在 L1 内联反量化，按 query 行批量调度；覆盖
     decode、MTP draft 与 prefill / 长 q（每序列多行，总行数受上限约束），
     不再局限于单行 decode。
     """
@@ -8216,6 +8219,10 @@ sparse_flash_mla_ori_cmp_sparse_kernel = _device_variant(_original_sparse_pipeli
 
 _SINGLE_QUERY_KV_SOURCE = r"""
 #include "kernel_operator.h"
+static constexpr uint32_t GM_ORI_BYTES_C = 528;
+static constexpr uint32_t GM_CMP_BYTES_C = 288;
+static constexpr uint32_t UB_ORI_BYTES_C = 544;
+static constexpr uint32_t UB_CMP_BYTES_C = 320;
 
 using namespace AscendC::MicroAPI;
 
@@ -8226,9 +8233,50 @@ static constexpr CastTrait narrow = {RegLayout::ZERO, SatMode::NO_SAT,
 static constexpr CastTrait fp4_expand = {RegLayout::ZERO, SatMode::UNKNOWN,
                                   MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 
-// FP4 记录（320B）：[0,256) 为 512 个 packed fp4（逻辑列序，2/字节），
-// [256,320) 为 32 个 bf16 per-16 列 scale。直接 fp4→bf16 转换（官方 antiquant 路径），
-// 再用 DIST_E2B_B16 把每个 scale 广播到 16 个 lane。UB 布局与 fp8 路径一致：
+// Convert 32 E4M3 group scales at +256 into BF16 at +288 inside each 512B UB row.
+// Separate SIMD function: scalar stores must not share a function with the FP4 vector Cast.
+__simd_vf__ void ConvertFp4ScalesBatch(__ubuf__ uint8_t* raw, int32_t rows, int32_t in_pitch) {
+    for (int32_t row = 0; row < rows; ++row) {
+        auto* base = raw + row * in_pitch;
+        auto* src = reinterpret_cast<__ubuf__ uint8_t*>(base + 256);
+        auto* dst = reinterpret_cast<__ubuf__ uint16_t*>(base + 288);
+        #pragma unroll
+        for (uint16_t i = 0; i < 32; ++i) {
+            uint8_t b = src[i];
+            uint16_t sg = static_cast<uint16_t>((b >> 7) & 1);
+            uint16_t eg = static_cast<uint16_t>((b >> 3) & 0xF);
+            uint16_t mg = static_cast<uint16_t>(b & 0x7);
+            uint16_t bf;
+            if (eg == 0) {
+                if (mg == 0) {
+                    bf = 0;
+                } else {
+                    uint16_t mm = mg;
+                    int16_t sh = 0;
+                    while (mm < 8) { mm = static_cast<uint16_t>(mm << 1); ++sh; }
+                    bf = static_cast<uint16_t>((127 - sh - 6) << 7) |
+                         static_cast<uint16_t>((mm - 8) << 4);
+                }
+            } else {
+                bf = static_cast<uint16_t>((eg + 120) << 7) |
+                     static_cast<uint16_t>(mg << 4);
+            }
+            bf = static_cast<uint16_t>(bf | (sg << 15));
+            dst[i] = bf;
+        }
+    }
+    LocalMemBar<MemType::SCALAR_STORE, MemType::VEC_LOAD>();
+}
+
+extern "C" [aicore] __attribute__((always_inline)) void convert_fp4_scales_batch(
+    uint64_t raw, int32_t rows, int32_t in_pitch) {
+    ConvertFp4ScalesBatch(reinterpret_cast<__ubuf__ uint8_t*>(raw), rows, in_pitch);
+}
+
+// FP4 记录（GM 288B）：[0,256) 为 512 个 packed fp4（逻辑列序，2/字节），
+// [256,288) 为 32 个 uint8 E4M3 per-16 列 scale。ConvertFp4ScalesBatch 先把它们
+// 转换成 [288,352) 的 32 个 bf16 scale，再直接 fp4→bf16（官方 antiquant 路径），
+// 用 DIST_E2B_B16 把每个 scale 广播到 16 个 lane。UB 布局与 fp8 路径一致：
 // 列块 * pitch + row * 16。
 template <int Start, int End>
 __simd_vf__ void PackFp4Kv(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
@@ -8240,7 +8288,7 @@ __simd_vf__ void PackFp4Kv(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
     Duplicate(zero, 0);
     for (uint16_t r = 0; r < rows; ++r) {
         auto* record = in + r * in_pitch;
-        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 256);
+        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 288);
         #pragma unroll
         for (uint16_t col = Start; col < End; col += 128) {
             RegTensor<fp4x2_e2m1_t> f4;
@@ -8274,7 +8322,7 @@ extern "C" {
                      0, cols / 16, n, src_rows - n, dst_rows - n);
 }
 
-// ---- FP4 (320B) 记录变体 ----
+// ---- FP4 (288B) 记录变体 ----
 // 块表预先搬入 UB，页号用移位代替除法，成对索引一次 64-bit 标量读。
 // Pow2 在调用处分派一次：逐索引路径里去掉重复的页大小比较与分支。
 extern "C++" {
@@ -8307,7 +8355,7 @@ template <bool Pow2, bool GmTable>
     } else {
         base = base * page_size;
     }
-    return (base + inner) * 320;
+    return (base + inner) * GM_CMP_BYTES_C;
 }
 }
 
@@ -8317,7 +8365,9 @@ template <bool Pow2, bool GmTable>
     auto* out = reinterpret_cast<__ubuf__ uint8_t *>(dst);
     auto* in = reinterpret_cast<__gm__ uint8_t *>(src);
     auto* bt = reinterpret_cast<__gm__ int32_t *>(table);
-    constexpr uint32_t row_bytes = 320;
+    // GM 记录 288B，UB 行距 320B（32B 对齐）；逐行 DMA。
+    constexpr uint32_t gm_row_bytes = GM_CMP_BYTES_C;
+    constexpr uint32_t ub_row_bytes = UB_CMP_BYTES_C;
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     for (int32_t done = 0; done < rows;) {
         int32_t logical_row = start + done;
@@ -8329,9 +8379,12 @@ template <bool Pow2, bool GmTable>
         }
         int32_t physical_page = bt[page] >= 0 ? bt[page] : 0;
         uint64_t offset = (uint64_t)physical_page * page_size + row;
-        uint32_t bytes = count * row_bytes;
-        copy_gm_to_ubuf_align_v2(out + done * row_bytes, in + offset * row_bytes,
-                                 0, 1, bytes, 0, 0, false, 4, bytes, bytes);
+        for (int32_t k = 0; k < count; ++k) {
+            copy_gm_to_ubuf_align_v2(out + (done + k) * ub_row_bytes,
+                                     in + (offset + k) * gm_row_bytes,
+                                     0, 1, gm_row_bytes, 0, 0, false, 4,
+                                     gm_row_bytes, gm_row_bytes);
+        }
         done += count;
     }
 }
@@ -8347,7 +8400,7 @@ template <bool Pow2, bool GmTable>
     auto* index = reinterpret_cast<__ubuf__ int32_t *>(indices);
     auto* pages_ub = reinterpret_cast<__ubuf__ int32_t *>(table);
     auto* pages_gm = reinterpret_cast<__gm__ int32_t *>(table);
-    constexpr uint32_t bytes = 320;
+    constexpr uint32_t bytes = GM_CMP_BYTES_C;
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     const int32_t paired = rows > 0 ? (rows & ~1) : 0;
     auto* pairs = reinterpret_cast<__ubuf__ uint64_t *>(index);
@@ -8430,7 +8483,7 @@ template <bool Pow2, bool GmTable>
     }
 }
 
-// ---- 544B 记录稀疏 gather（OS 稀疏索引批量记录 kernel）----
+// ---- 528B 记录稀疏 gather（OS 稀疏索引批量记录 kernel）----
 // 与 gather_fp4_records 同形：索引与块表已在 UB，页号用移位（Pow2）或除法，
 // 成对索引一次 64-bit 标量读并按物理地址排序后合成一条 nBurst=2 描述符。
 extern "C++" {
@@ -8457,7 +8510,7 @@ template <bool Pow2, bool GmTable>
     } else {
         base = base * page_size;
     }
-    return (base + inner) * 544;
+    return (base + inner) * GM_ORI_BYTES_C;
 }
 
 template <bool Pow2, bool GmTable>
@@ -8470,7 +8523,7 @@ template <bool Pow2, bool GmTable>
     auto* index = reinterpret_cast<__ubuf__ int32_t *>(indices);
     auto* pages_ub = reinterpret_cast<__ubuf__ int32_t *>(table);
     auto* pages_gm = reinterpret_cast<__gm__ int32_t *>(table);
-    constexpr uint32_t bytes = 544;
+    constexpr uint32_t bytes = GM_ORI_BYTES_C;
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     const int32_t paired = rows > 0 ? (rows & ~1) : 0;
     auto* pairs = reinterpret_cast<__ubuf__ uint64_t *>(index);
@@ -8560,9 +8613,9 @@ template <bool Pow2, bool GmTable>
 }
 }
 
-// ---- 544B 记录（nope+rope FP8 + group32 scale）----
+// ---- 528B 记录（nope+rope FP8 + group32 scale）----
 // [0,448) nope FP8 + [448,512) rope FP8 + 16 个 BF16 group32 scale（偏移 512）。
-// 输出 NZ 布局见列块 * pitch + row * 16；输入按 544B 逐行取数、组 scale 每 32 列一个。
+// 输出 NZ 布局见列块 * pitch + row * 16；输入按 528B 逐行取数、组 scale 每 32 列一个。
 static constexpr CastTrait expand_ori = {RegLayout::ZERO, SatMode::UNKNOWN,
                                         MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 static constexpr CastTrait expand_ori_odd = {RegLayout::TWO, SatMode::UNKNOWN,
@@ -8587,14 +8640,37 @@ __simd_callee__ inline void DecodeBlockOri(
     out = reinterpret_cast<RegTensor<bfloat16_t>&>(packed);
 }
 
-// 每行 16 个 group32 scale 只取本段需要的 8 个：E2B 广播成 16 lane/个，
-// 再用一次 Interleave 复制成 32 lane/个（128 值恰好 4 个 scale）。
+// 528B UE8M0 scale: 8x uint16 packed, each = E_even(lo u8)|E_odd(hi u8).
+// BF16 bit pattern of scale 2^(E-127) is exactly (E<<7) -- no exp needed.
+// Old path: 128 columns -> 4 scales from base=Start/32 (bf16 array).
+// Packed path: 2 scales per uint16, so base=Start/64; take 2 packed uint16,
+// split into 4 BF16 scale values broadcast to 32 lanes each (same as E2B+Interleave).
 __simd_callee__ inline void LoadScalePairOri(
     RegTensor<bfloat16_t>& s0, RegTensor<bfloat16_t>& s1,
-    __ubuf__ bfloat16_t* sbase, int32_t base) {
-    RegTensor<bfloat16_t> sva;
-    LoadAlign<bfloat16_t, LoadDist::DIST_E2B_B16>(sva, sbase + base);
-    Interleave(s0, s1, sva, sva);
+    __ubuf__ uint16_t* sbase, int32_t base) {
+    auto mask16 = CreateMask<uint16_t, MaskPattern::ALL>();
+    RegTensor<uint16_t> pw0, pw1, lo0, hi0, lo1, hi1, m8;
+    Duplicate(m8, static_cast<uint16_t>(0x00FF));
+    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw0, sbase + base);
+    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw1, sbase + base + 1);
+    And(lo0, pw0, m8, mask16);
+    And(lo1, pw1, m8, mask16);
+    ShiftRights(hi0, pw0, static_cast<int16_t>(8), mask16);
+    ShiftRights(hi1, pw1, static_cast<int16_t>(8), mask16);
+    ShiftLefts(lo0, lo0, static_cast<int16_t>(7), mask16);
+    ShiftLefts(lo1, lo1, static_cast<int16_t>(7), mask16);
+    ShiftLefts(hi0, hi0, static_cast<int16_t>(7), mask16);
+    ShiftLefts(hi1, hi1, static_cast<int16_t>(7), mask16);
+    // 4 scales: lo0=g0, hi0=g1, lo1=g2, hi1=g3. Each reg is one scalar
+    // broadcast to all lanes; use Select with a quarter mask for 128-column tile.
+    auto q0 = CreateMask<bfloat16_t, MaskPattern::Q>();
+    RegTensor<bfloat16_t> b0 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo0);
+    RegTensor<bfloat16_t> b1 = reinterpret_cast<RegTensor<bfloat16_t>&>(hi0);
+    RegTensor<bfloat16_t> b2 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo1);
+    RegTensor<bfloat16_t> b3 = reinterpret_cast<RegTensor<bfloat16_t>&>(hi1);
+    // s0 = first 64 cols: [b0 x32, b1 x32]; s1 = next 64: [b2 x32, b3 x32]
+    Select(s0, b0, b1, q0);
+    Select(s1, b2, b3, q0);
 }
 
 template <int Start, int End>
@@ -8607,9 +8683,9 @@ __simd_vf__ void PackFp8KvOri(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
     Duplicate(zero, 0);
     for (uint16_t r = 0; r < rows; ++r) {
         auto* record = in + r * 544;
-        auto* sbase = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 512);
+        auto* sbase = reinterpret_cast<__ubuf__ uint16_t*>(record + 512);
         RegTensor<bfloat16_t> s0, s1;
-        LoadScalePairOri(s0, s1, sbase, Start / 32);
+        LoadScalePairOri(s0, s1, sbase, Start / 64);
         #pragma unroll
         for (int16_t col = Start; col < End; col += 128) {
             RegTensor<bfloat16_t> value;
@@ -8649,7 +8725,9 @@ extern "C" {
     auto* out = reinterpret_cast<__ubuf__ uint8_t *>(dst);
     auto* in = reinterpret_cast<__gm__ uint8_t *>(src);
     auto* bt = reinterpret_cast<__gm__ int32_t *>(table);
-    constexpr uint32_t row_bytes = 544;
+    // GM 记录 528B，UB 行距 528B（32B 对齐）；逐行 DMA 避免连续搬运跨行错位。
+    constexpr uint32_t gm_row_bytes = GM_ORI_BYTES_C;
+    constexpr uint32_t ub_row_bytes = UB_ORI_BYTES_C;
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     for (int32_t done = 0; done < rows;) {
         int32_t logical_row = start + done;
@@ -8661,11 +8739,13 @@ extern "C" {
         }
         int32_t physical_page = bt[page] >= 0 ? bt[page] : 0;
         uint64_t offset = (uint64_t)physical_page * page_size + row;
-        uint32_t bytes = count * row_bytes;
-        // 相邻 query 的 128 窗口只平移一行，ORI 在 L2 内高度复用：走普通缓存，
-        // 只有 CMP 的随机 top-k 读取继续用 NOTALLOC_KEEP 避免污染。
-        copy_gm_to_ubuf_align_v2(out + done * row_bytes, in + offset * row_bytes,
-                                 0, 1, bytes, 0, 0, false, 0, bytes, bytes);
+        // 相邻 query 的 128 窗口只平移一行，ORI 在 L2 内高度复用：走普通缓存。
+        for (int32_t k = 0; k < count; ++k) {
+            copy_gm_to_ubuf_align_v2(out + (done + k) * ub_row_bytes,
+                                     in + (offset + k) * gm_row_bytes,
+                                     0, 1, gm_row_bytes, 0, 0, false, 0,
+                                     gm_row_bytes, gm_row_bytes);
+        }
         done += count;
     }
 }
@@ -8750,6 +8830,12 @@ def _gather_ori_run_or_pairs(
 ) -> None: ...
 
 
+@tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="convert_fp4_scales_batch")
+def _convert_fp4_scales_batch(
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], rows: tla.Int32, in_pitch: tla.Int32,
+) -> None: ...
+
+
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_fp4_k_prefix")
 def _pack_fp4_k_prefix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
@@ -8800,7 +8886,7 @@ def _insert_decode_chunk(
     packed = tla.recast_ptr(packed_ptr, dtype=tla.UInt16)
     record_lock.lock(pipe=tla.pipes.MTE2)
     if tla.const_expr(fp4):
-        # 320B FP4 记录按稀疏索引 gather 到 UB，块表已在 ub 内。
+        # 288B FP4 记录按稀疏索引 gather 到 UB，块表已在 ub 内。
         _gather_fp4_run_or_pairs(record, source, indices + offset, table, phy_bt,
                                  count, page_size, 0, page_size - 1, count, FP4_RAW_PITCH,
                                  bt_in_gm, int(topk_value_mode == 2))
@@ -8810,6 +8896,7 @@ def _insert_decode_chunk(
     record_lock.lock(pipe=tla.pipes.VECTOR)
     packed_lock.lock(pipe=tla.pipes.VECTOR)
     if tla.const_expr(fp4):
+        _convert_fp4_scales_batch(record, count, FP4_RAW_PITCH)
         _decode_fp4_to_nz(packed, record, count, chunk_rows + 1)
     else:
         _decode_ori_to_nz(packed, record, count, chunk_rows + 1)
@@ -9704,7 +9791,7 @@ def attention_run(
         raise ValueError("non-paged Q and KV layouts must match")
     ori_records = int(fused_dequant) & 2 == 2
     cmp_records = int(fused_dequant) & 1 == 1
-    ori_record_bytes = int(ori_kv.shape[-1]) if ori_records else REC_BYTES
+    ori_record_bytes = int(ori_kv.shape[-1]) if ori_records else GM_ORI_BYTES
     if ori_records or cmp_records:
         for _name, _kv, _flag in (
             ("ori_kv", ori_kv, ori_records), ("cmp_kv", cmp_kv, cmp_records),
@@ -9716,9 +9803,9 @@ def attention_run(
             if not _kv.is_contiguous():
                 raise ValueError(f"{_name} records must be contiguous")
             _widths = (
-                (REC_BYTES, FP4_REC_BYTES)
+                (GM_ORI_BYTES, GM_CMP_BYTES)
                 if _name == "cmp_kv"
-                else (REC_BYTES,)
+                else (GM_ORI_BYTES,)
             )
             if int(_kv.shape[-1]) not in _widths:
                 raise ValueError(f"{_name} records must have {_widths} bytes per row")
@@ -9921,7 +10008,7 @@ def attention_run(
         and layout_kv == "PA_BBND"
         and cmp_kv is not None
         and cmp_kv.dtype == torch.uint8
-        and int(cmp_kv.shape[-1]) == FP4_REC_BYTES
+        and int(cmp_kv.shape[-1]) == GM_CMP_BYTES
     )
     full_ori = ori_mask_mode in (0, 3)
     dense_ori = ori_mask_mode == 0
@@ -9979,7 +10066,7 @@ def attention_run(
     if has_cmp:
         if cmp_records:
             cmp_width = int(cmp_kv.shape[-1])
-            cmp_fp4 = cmp_width == FP4_REC_BYTES
+            cmp_fp4 = cmp_width == GM_CMP_BYTES
         else:
             cmp_width = HEAD_DIM
         cmp2 = _bind_record_destination(cmp_kv, cmp_width, cmp_rows_idx)
@@ -10548,11 +10635,11 @@ def _fused_dequant_ok(
     if int(ori_mask_mode) == 4 and not 0 <= int(ori_win_left) <= _FUSED_MAX_WIN:
         return False
     ori_bytes = int(ori_kv.shape[-1])
-    if ori_bytes != REC_BYTES or ori_kv.dtype != torch.uint8:
+    if ori_bytes != GM_ORI_BYTES or ori_kv.dtype != torch.uint8:
         return False
-    # 压缩侧固定 320B FP4 记录，只在批量 CSA decode 路径内联解码。
+    # 压缩侧固定 288B FP4 记录，只在批量 CSA decode 路径内联解码。
     cmp_bytes = int(cmp_kv.shape[-1])
-    if cmp_bytes != FP4_REC_BYTES or not batched_decode:
+    if cmp_bytes != GM_CMP_BYTES or not batched_decode:
         return False
     if cmp_kv.dtype != torch.uint8:
         return False
@@ -10575,7 +10662,7 @@ def _batched_csa_ok(
         or not (
             (
                 cmp_kv is not None
-                and int(cmp_kv.shape[-1]) == FP4_REC_BYTES
+                and int(cmp_kv.shape[-1]) == GM_CMP_BYTES
                 and 0 < int(q.numel()) // (Q_ROWS * HEAD_DIM) <= _BATCHED_CSA_MAX_Q_ROWS
             )
             or _FUSED_MAX_Q_ROWS < int(q.numel()) // (Q_ROWS * HEAD_DIM) <= _BATCHED_CSA_MAX_Q_ROWS
@@ -10810,7 +10897,7 @@ def run(
     return_softmax_lse=False, return_plan=False, _sparse_ori=False,
 ):
     """Run mixed-quantized MLA on the current NPU stream."""
-    # 544B 直供（swa kernel 窗口内联反量化）路径已移除：纯 SWA 记录由
+    # 528B 直供（swa kernel 窗口内联反量化）路径已移除：纯 SWA 记录由
     # run_records 稠密物化或 _swa_via_csa_args 的 CSA 批量路径承接。
     rolling_records = False
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
@@ -10978,7 +11065,7 @@ def run(
                 layout_kv=layout_kv, topk_value_mode=topk_value_mode,
                 return_softmax_lse=return_softmax_lse, return_plan=return_plan, _sparse_ori=True,
             )
-    # 纯窗口 no-cmp 场景由 544 记录入口先做反量化；大 T 已在上面转批量 kernel。
+    # 纯窗口 no-cmp 场景由 528 记录入口先做反量化；大 T 已在上面转批量 kernel。
     fused = _fused_dequant_ok(
         q,
         ori_kv,
@@ -11001,18 +11088,18 @@ def run(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
         ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
     ):
-        # OS 路由：544B 记录直供 ori-sparse kernel（按索引 gather + 内联反量化）。
+        # OS 路由：528B 记录直供 ori-sparse kernel（按索引 gather + 内联反量化）。
         fused = 2
     fused_ori = fused & 2 == 2
     fused_cmp = fused & 1 == 1
     ori_k, cmp_k = ori_kv, cmp_kv
-    # 原始 uint8 打包记录只能走 544B 记录路径（run_records 负责反量化/融合）。
+    # 原始 uint8 打包记录只能走 528B 记录路径（run_records 负责反量化/融合）。
     if (
         (ori_kv is not None and ori_kv.dtype == torch.uint8 and not fused_ori)
         or (cmp_kv is not None and cmp_kv.dtype == torch.uint8 and not fused_cmp)
     ):
         raise ValueError(
-            "raw uint8 records require the 544B record path (run_records)"
+            "raw uint8 records require the 528B record path (run_records)"
         )
     ori_bt_use, cmp_bt_use = ori_block_table, cmp_block_table
     meta = metadata
@@ -11099,29 +11186,33 @@ def prepare_run(*args, **kwargs):
 
 
 # ---------------------------------------------------------------------------
-# 544B/320B 记录格式入口
+# 528B/288B 记录格式入口
 #
 # 场景：SWA / HCA / CSA / ORI_SPARSE / ORI_CMP_SPARSE；Q 布局 BSND/TND，KV 布局
 # BSND/TND/PA_BBND；bf16/fp16；N1 1..128；sinks/LSE 可选；cmp 可缺省。
-# 记录格式：ori 544B/行（nope[448] + rope[64] FP8 E4M3FN + 16 个 group32 BF16
-# scale）；cmp 320B/行（256B FP4 E2M1 + 32 个 group16 BF16 scale，偶数位在低
-# nibble）。
+# 记录格式：ori 528B/行（nope[448] + rope[64] FP8 E4M3FN + 8 个 uint16 packed
+# UE8M0，对应 16 个 group32 scale）；cmp 288B/行（256B FP4 E2M1 + 32 个 uint8
+# E4M3 group16 scale，偶数位在低 nibble）。
 #
 # 结构：host 侧校验/五模态选择；设备侧 UB 内反量化到 bf16 稠密 KV（PA_BBND 只
 # 物化窗口页或 top-k 引用行）；其余形态复用本文件的稠密 bf16 计算路径；CSA 批量
-# decode 走 544/320 记录直供 L1 的融合调度；prepare_run_records 把反量化与主计算
+# decode 走 528/288 记录直供 L1 的融合调度；prepare_run_records 把反量化与主计算
 # 绑成可重放 launch 序列，支持 ACLGraph capture。
 # ---------------------------------------------------------------------------
 
 D = 512
 
-ORI_REC_BYTES = 544
+GM_ORI_BYTES = 528     # ori record width on GM (host tensor last dim)
+GM_CMP_BYTES = 288     # cmp record width on GM
+ORI_REC_BYTES = 544    # UB row stride (32B-aligned)
 ORI_SCALE_GROUPS = 16          # group32 over 512 dims
 ORI_GROUP = 32
-CMP_REC_BYTES = 320
+CMP_REC_BYTES = 320    # UB row stride
 CMP_DATA_BYTES = 256           # 512 nibbles
 CMP_SCALE_GROUPS = 32          # group16 over 512 dims
 CMP_GROUP = 16
+ORI_SCALE_BYTES = 16           # 8x uint16 packed UE8M0
+CMP_SCALE_BYTES = 32           # 32x uint8 E4M3
 
 # FP4 E2M1 的 16 个编码值（bit3 为符号位，低 3 位为指数/尾数）。
 _FP4_TABLE = (
@@ -11140,7 +11231,7 @@ def _fp4_lut(device):
 
 
 def validate_records(ori_kv, cmp_kv, layout_kv=None):
-    """校验 544B ori / 320B cmp 记录（uint8、连续、倒数第二维为 1）。
+    """校验 528B ori / 288B cmp 记录（uint8、连续、倒数第二维为 1）。
 
     PA_BBND/BSND 为 4-D [pages|batch, page|seq, 1, W]；TND 为 3-D [rows, 1, W]。
     """
@@ -11159,11 +11250,11 @@ def validate_records(ori_kv, cmp_kv, layout_kv=None):
         ori_kv.dtype != torch.uint8
         or ori_kv.ndim not in ndims
         or int(ori_kv.shape[-2]) != 1
-        or int(ori_kv.shape[-1]) != ORI_REC_BYTES
+        or int(ori_kv.shape[-1]) != GM_ORI_BYTES
         or int(ori_kv.shape[1]) < 1
     ):
         raise ValueError(
-            "ori_kv must be uint8 " + (shape_hint % ORI_REC_BYTES) + " records")
+            "ori_kv must be uint8 " + (shape_hint % GM_ORI_BYTES) + " records")
     if not ori_kv.is_contiguous():
         raise ValueError("ori_kv must be contiguous")
     if cmp_kv is not None:
@@ -11171,11 +11262,11 @@ def validate_records(ori_kv, cmp_kv, layout_kv=None):
             cmp_kv.dtype != torch.uint8
             or cmp_kv.ndim not in ndims
             or int(cmp_kv.shape[-2]) != 1
-            or int(cmp_kv.shape[-1]) != CMP_REC_BYTES
+            or int(cmp_kv.shape[-1]) != GM_CMP_BYTES
             or int(cmp_kv.shape[1]) < 1
         ):
             raise ValueError(
-                "cmp_kv must be uint8 " + (shape_hint % CMP_REC_BYTES) + " records")
+                "cmp_kv must be uint8 " + (shape_hint % GM_CMP_BYTES) + " records")
         if not cmp_kv.is_contiguous():
             raise ValueError("cmp_kv must be contiguous")
 
@@ -11367,6 +11458,8 @@ _DEQUANT_SOURCE = r"""
 #include "kernel_operator.h"
 
 using namespace AscendC::MicroAPI;
+static constexpr uint32_t UB_ORI_BYTES_C = 544;
+static constexpr uint32_t UB_CMP_BYTES_C = 320;
 
 static constexpr CastTrait expand_ori = {RegLayout::ZERO, SatMode::UNKNOWN,
                                         MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
@@ -11375,7 +11468,7 @@ static constexpr CastTrait narrow_ori = {RegLayout::ZERO, SatMode::NO_SAT,
 static constexpr CastTrait fp4_expand_cmp = {RegLayout::ZERO, SatMode::UNKNOWN,
                                             MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 
-// 544B：nope[448] + rope[64] 共 512 个 FP8，按 group32 乘 16 个 BF16 scale。
+// 528B：nope[448] + rope[64] 共 512 个 FP8，按 group32 乘 16 个 BF16 scale。
 // 每轮处理 64 个连续值（两个 group），组内 32 值共用同一 scale。
 // TOut 取 bfloat16_t（默认）或 half（q 为 fp16 时直接输出 fp16，省掉回退 cast）。
 template <typename TOut>
@@ -11386,11 +11479,19 @@ __simd_callee__ inline RegTensor<TOut> DecodeChunkOri(
     LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
         fp8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(record + chunk * 64));
     Cast<float, fp8_e4m3fn_t, expand_ori>(value, fp8, f32Mask);
-    auto* sbase = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 512) + chunk * 2;
-    RegTensor<bfloat16_t> s16a, s16b;
+    // 528B: 8x uint16 packed UE8M0, E in BF16 exponent field = E<<7.
+    auto* sbase = reinterpret_cast<__ubuf__ uint16_t*>(record + 512) + chunk;
+    RegTensor<uint16_t> pw, lo, hi, m8;
+    Duplicate(m8, static_cast<uint16_t>(0x00FF));
+    auto mask16 = CreateMask<uint16_t, MaskPattern::ALL>();
+    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw, sbase);
+    And(lo, pw, m8, mask16);
+    ShiftRights(hi, pw, static_cast<int16_t>(8), mask16);
+    ShiftLefts(lo, lo, static_cast<int16_t>(7), mask16);
+    ShiftLefts(hi, hi, static_cast<int16_t>(7), mask16);
+    RegTensor<bfloat16_t> s16a = reinterpret_cast<RegTensor<bfloat16_t>&>(lo);
+    RegTensor<bfloat16_t> s16b = reinterpret_cast<RegTensor<bfloat16_t>&>(hi);
     RegTensor<float> sa, sb;
-    LoadAlign<bfloat16_t, LoadDist::DIST_BRC_B16>(s16a, sbase);
-    LoadAlign<bfloat16_t, LoadDist::DIST_BRC_B16>(s16b, sbase + 1);
     Cast<float, bfloat16_t, expand_ori>(sa, s16a, f32Mask);
     Cast<float, bfloat16_t, expand_ori>(sb, s16b, f32Mask);
     RegTensor<float> scale;
@@ -11408,7 +11509,7 @@ __simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ TOut* out,
     auto half = CreateMask<bfloat16_t, MaskPattern::H>();
     auto f32Mask = CreateMask<float, MaskPattern::ALL>();
     for (uint16_t row = 0; row < rows; ++row) {
-        auto* record = raw + row * 544;
+        auto* record = raw + row * UB_ORI_BYTES_C;
         auto* dst = out + row * 512;
         #pragma unroll
         for (uint16_t chunk = 0; chunk < 8; ++chunk) {
@@ -11418,14 +11519,49 @@ __simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ TOut* out,
     }
 }
 
-// 320B：256B packed FP4（512 个值，偶数位在低 nibble）+ 32 个 BF16 group16 scale。
+// 288B：256B packed FP4（512 个值，偶数位在低 nibble）+ 32 个 uint8 E4M3 group16 scale。
+// Convert 32 E4M3 group-scale bytes per row into BF16 in a separate UB buffer.
+// Kept in its own SIMD function so scalar stores do not disturb the FP4 vector Cast.
+__simd_vf__ void ConvertCmpScalesBatch(__ubuf__ uint8_t* raw,
+                                       __ubuf__ uint16_t* scale_buf, int32_t rows) {
+    for (int32_t row = 0; row < rows; ++row) {
+        auto* src = reinterpret_cast<__ubuf__ uint8_t*>(raw + row * UB_CMP_BYTES_C + 256);
+        auto* dst = scale_buf + row * 32;
+        #pragma unroll
+        for (uint16_t i = 0; i < 32; ++i) {
+            uint8_t b = src[i];
+            uint16_t sg = static_cast<uint16_t>((b >> 7) & 1);
+            uint16_t eg = static_cast<uint16_t>((b >> 3) & 0xF);
+            uint16_t mg = static_cast<uint16_t>(b & 0x7);
+            uint16_t bf;
+            if (eg == 0) {
+                if (mg == 0) {
+                    bf = 0;
+                } else {
+                    uint16_t mm = mg;
+                    int16_t sh = 0;
+                    while (mm < 8) { mm = static_cast<uint16_t>(mm << 1); ++sh; }
+                    bf = static_cast<uint16_t>((127 - sh - 6) << 7) |
+                         static_cast<uint16_t>((mm - 8) << 4);
+                }
+            } else {
+                bf = static_cast<uint16_t>((eg + 120) << 7) |
+                     static_cast<uint16_t>(mg << 4);
+            }
+            bf = static_cast<uint16_t>(bf | (sg << 15));
+            dst[i] = bf;
+        }
+    }
+    LocalMemBar<MemType::SCALAR_STORE, MemType::VEC_LOAD>();
+}
+
 __simd_vf__ void DequantCmpRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* out,
-                                  int32_t rows) {
+                                  __ubuf__ uint16_t* scale_buf, int32_t rows) {
     auto all = CreateMask<bfloat16_t, MaskPattern::ALL>();
     auto byteMask = CreateMask<uint8_t, MaskPattern::ALL>();
     for (uint16_t row = 0; row < rows; ++row) {
-        auto* record = raw + row * 320;
-        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 256);
+        auto* record = raw + row * UB_CMP_BYTES_C;
+        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 32);
         auto* dst = out + row * 512;
         #pragma unroll
         for (uint16_t col = 0; col < 512; col += 128) {
@@ -11443,6 +11579,12 @@ __simd_vf__ void DequantCmpRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* ou
 }
 
 extern "C" {
+[aicore] __attribute__((always_inline)) void convert_cmp_scales_batch(
+    uint64_t records, uint64_t scale_buf, int32_t rows) {
+    ConvertCmpScalesBatch(reinterpret_cast<__ubuf__ uint8_t*>(records),
+                          reinterpret_cast<__ubuf__ uint16_t*>(scale_buf), rows);
+}
+
 [aicore] __attribute__((always_inline)) void dequant_ori_rows_nd(
     uint64_t records, uint64_t result, int32_t rows) {
     DequantOriRowsNd<bfloat16_t>(reinterpret_cast<__ubuf__ uint8_t*>(records),
@@ -11456,9 +11598,10 @@ extern "C" {
 }
 
 [aicore] __attribute__((always_inline)) void dequant_cmp_rows_nd(
-    uint64_t records, uint64_t result, int32_t rows) {
+    uint64_t records, uint64_t result, uint64_t scale_buf, int32_t rows) {
     DequantCmpRowsNd(reinterpret_cast<__ubuf__ uint8_t*>(records),
-                     reinterpret_cast<__ubuf__ bfloat16_t*>(result), rows);
+                     reinterpret_cast<__ubuf__ bfloat16_t*>(result),
+                     reinterpret_cast<__ubuf__ uint16_t*>(scale_buf), rows);
 }
 }
 """
@@ -11478,10 +11621,18 @@ def _dequant_ori_rows_nd_f16(
 ) -> None: ...
 
 
+@tla.extern(source=_DEQUANT_SOURCE, name="convert_cmp_scales_batch")
+def _convert_cmp_scales_batch(
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
+    scale_buf: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], rows: tla.Int32,
+) -> None: ...
+
+
 @tla.extern(source=_DEQUANT_SOURCE, name="dequant_cmp_rows_nd")
 def _dequant_cmp_rows_nd(
     raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
-    out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub], rows: tla.Int32,
+    out: tla.Pointer[tla.BFloat16, tla.AddressSpace.ub],
+    scale_buf: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], rows: tla.Int32,
 ) -> None: ...
 
 
@@ -11497,14 +11648,17 @@ def dequant_records_kernel(
     records: tla.Tensor, out: tla.Tensor, total: tla.Constexpr[int], tiles: tla.Constexpr[int],
     tile_rows: tla.Constexpr[int], fp4: tla.Constexpr[bool], f16: tla.Constexpr[bool],
 ) -> None:
-    """把 [total, 544/320] 记录反量化为 [total, 512] bf16/fp16。"""
-    rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
+    """把 [total, 528/288] 记录反量化为 [total, 512] bf16/fp16。"""
+    # GM record width (528/288); UB row stride is 32B-aligned (528/288).
+    gm_bytes = GM_CMP_BYTES if tla.const_expr(fp4) else GM_ORI_BYTES
+    ub_bytes = CMP_REC_BYTES if tla.const_expr(fp4) else ORI_REC_BYTES
     out_dtype = tla.Float16 if tla.const_expr(f16) else tla.BFloat16
-    ub_rec = tla.allocate(tile_rows * rec_bytes, tla.UInt8, tla.AddressSpace.ub, 256)
+    ub_rec = tla.allocate(tile_rows * ub_bytes, tla.UInt8, tla.AddressSpace.ub, 256)
     ub_out = tla.allocate(tile_rows * D, out_dtype, tla.AddressSpace.ub, 256)
-    gm_rec = _row_major(records.ptr, total, rec_bytes)
+    ub_scale = tla.allocate(tile_rows * 32, tla.UInt16, tla.AddressSpace.ub, 256)
+    gm_rec = _row_major(records.ptr, total, gm_bytes)
     gm_out = _row_major(out.ptr, total, D)
-    ub_in = _row_major(ub_rec, tile_rows, rec_bytes)
+    ub_in = _row_major(ub_rec, tile_rows, ub_bytes)
     ub_o = _row_major(ub_out, tile_rows, D)
     m_in = tla.mutex("dq_rec_in", id=9)
     m_out = tla.mutex("dq_rec_out", id=11)
@@ -11521,21 +11675,24 @@ def dequant_records_kernel(
                 tla.copy(
                     ub_in,
                     tla.get_tile(gm_rec, tla.make_coord(base, 0),
-                                 tla.make_shape(tile_rows, rec_bytes)),
+                                 tla.make_shape(tile_rows, gm_bytes)),
                 )
             else:
                 for ri in tla.range(live):
                     tla.copy(
                         tla.get_tile(ub_in, tla.make_coord(ri, 0),
-                                     tla.make_shape(1, rec_bytes)),
+                                     tla.make_shape(1, gm_bytes)),
                         tla.get_tile(gm_rec, tla.make_coord(base + ri, 0),
-                                     tla.make_shape(1, rec_bytes)),
+                                     tla.make_shape(1, gm_bytes)),
                     )
             m_in.unlock(pipe=tla.pipes.MTE2)
             m_in.lock(pipe=tla.pipes.VECTOR)
             m_out.lock(pipe=tla.pipes.VECTOR)
             if fp4:
-                _dequant_cmp_rows_nd(tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, live)
+                _convert_cmp_scales_batch(tla.recast_ptr(ub_rec, dtype=tla.UInt8),
+                                          tla.recast_ptr(ub_scale, dtype=tla.UInt16), live)
+                _dequant_cmp_rows_nd(tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out,
+                                     tla.recast_ptr(ub_scale, dtype=tla.UInt16), live)
             elif f16:
                 _dequant_ori_rows_nd_f16(
                     tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, live)
@@ -11585,7 +11742,7 @@ def _dequant_launch(kv, fp4, dtype=torch.bfloat16):
     """
     use_f16 = (not fp4) and dtype == torch.float16
     out_dtype = torch.float16 if use_f16 else torch.bfloat16
-    rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
+    rec_bytes = GM_CMP_BYTES if fp4 else GM_ORI_BYTES
     shape = tuple(kv.shape[:-1])
     total = int(kv.numel()) // rec_bytes
     if total == 0:
@@ -11764,7 +11921,7 @@ def _sparse_used_pages(indices, batch_ids, layout_kv, kv, block_table, page):
 
 def _decode_indexed(kv, rows, fp4, dtype=torch.bfloat16):
     """只 decode rows（记录行号）：整表 gather + 顺序反量化 + 一次性 scatter 回逻辑行。"""
-    rec_bytes = CMP_REC_BYTES if fp4 else ORI_REC_BYTES
+    rec_bytes = GM_CMP_BYTES if fp4 else GM_ORI_BYTES
     shape = tuple(kv.shape[:-1])
     total = int(kv.numel()) // rec_bytes
     # cmp(FP4) 只输出 bf16，由调用方按需转换。
@@ -11795,45 +11952,56 @@ def _dequant_device(kv, fp4, dtype=torch.bfloat16):
 # ---------------------------------------------------------------------------
 # 反量化（对外）：NPU 走设备 kernel，其它 device 走等价的 torch 解码
 # ---------------------------------------------------------------------------
+def _ue8m0_to_float(packed):
+    """8x uint16 packed UE8M0 -> 16 float scales (E bits -> 2^(E-127))."""
+    e = torch.empty((packed.shape[0], ORI_SCALE_GROUPS), dtype=torch.uint8,
+                    device=packed.device)
+    e[:, 0::2] = (packed & 0x00FF).to(torch.uint8)
+    e[:, 1::2] = (packed >> 8).to(torch.uint8)
+    return torch.exp2(e.to(torch.float32) - 127.0)
+
+
 def decode_ori_records_torch(ori_kv, dtype=torch.bfloat16):
-    """[.., 544] uint8 记录 -> [.., 512] bf16/fp16（torch 参考解码）。"""
+    """[.., 528] uint8 记录 -> [.., 512] bf16/fp16（torch 参考解码）。"""
     shape = ori_kv.shape[:-1]
-    flat = ori_kv.reshape(-1, ORI_REC_BYTES)
+    flat = ori_kv.reshape(-1, GM_ORI_BYTES)
     data = flat[:, :512].contiguous().view(torch.float8_e4m3fn)
-    scales = flat[:, 512:].contiguous().view(torch.bfloat16)
+    packed = flat[:, 512:512 + ORI_SCALE_BYTES].contiguous().view(torch.int16)
+    scales = _ue8m0_to_float(packed)
     values = data.to(torch.float32).view(-1, ORI_SCALE_GROUPS, ORI_GROUP)
-    values = values * scales.to(torch.float32).unsqueeze(-1)
+    values = values * scales.unsqueeze(-1)
     return values.reshape(-1, D).to(dtype).view(*shape, D)
 
 
 def decode_cmp_records_torch(cmp_kv):
-    """[.., 320] uint8 记录 -> [.., 512] bf16（torch 参考解码）。"""
+    """[.., 288] uint8 记录 -> [.., 512] bf16（torch 参考解码）。"""
     shape = cmp_kv.shape[:-1]
-    flat = cmp_kv.reshape(-1, CMP_REC_BYTES)
+    flat = cmp_kv.reshape(-1, GM_CMP_BYTES)
     packed = flat[:, :CMP_DATA_BYTES].to(torch.int16)
     lut = _fp4_lut(flat.device)
     values = torch.empty((flat.shape[0], D), dtype=torch.float32, device=flat.device)
     values[:, 0::2] = lut[(packed & 0x0F).to(torch.long)]
     values[:, 1::2] = lut[((packed >> 4) & 0x0F).to(torch.long)]
-    scales = flat[:, CMP_DATA_BYTES:].contiguous().view(torch.bfloat16)
+    scales = (flat[:, CMP_DATA_BYTES:CMP_DATA_BYTES + CMP_SCALE_BYTES]
+              .contiguous().view(torch.float8_e4m3fn).to(torch.float32))
     values = values.view(-1, CMP_SCALE_GROUPS, CMP_GROUP)
-    values = values * scales.to(torch.float32).unsqueeze(-1)
+    values = values * scales.unsqueeze(-1)
     return values.reshape(-1, D).to(torch.bfloat16).view(*shape, D)
 
 
 def decode_ori_records(ori_kv, dtype=torch.bfloat16):
-    """[.., 544] uint8 记录 -> [.., 512] bf16/fp16。"""
-    if ori_kv.dtype != torch.uint8 or int(ori_kv.shape[-1]) != ORI_REC_BYTES:
-        raise ValueError("ori_kv must be uint8 [.., 1, %d] records" % ORI_REC_BYTES)
+    """[.., 528] uint8 记录 -> [.., 512] bf16/fp16。"""
+    if ori_kv.dtype != torch.uint8 or int(ori_kv.shape[-1]) != GM_ORI_BYTES:
+        raise ValueError("ori_kv must be uint8 [.., 1, %d] records" % GM_ORI_BYTES)
     if ori_kv.device.type != "npu":
         return decode_ori_records_torch(ori_kv, dtype)
     return _dequant_device(ori_kv, fp4=False, dtype=dtype)
 
 
 def decode_cmp_records(cmp_kv):
-    """[.., 320] uint8 记录 -> [.., 512] bf16。"""
-    if cmp_kv.dtype != torch.uint8 or int(cmp_kv.shape[-1]) != CMP_REC_BYTES:
-        raise ValueError("cmp_kv must be uint8 [.., 1, %d] records" % CMP_REC_BYTES)
+    """[.., 288] uint8 记录 -> [.., 512] bf16。"""
+    if cmp_kv.dtype != torch.uint8 or int(cmp_kv.shape[-1]) != GM_CMP_BYTES:
+        raise ValueError("cmp_kv must be uint8 [.., 1, %d] records" % GM_CMP_BYTES)
     if cmp_kv.device.type != "npu":
         return decode_cmp_records_torch(cmp_kv)
     return _dequant_device(cmp_kv, fp4=True)
@@ -11911,7 +12079,7 @@ def _os_records_ok(
     q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
     cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
 ):
-    """OS（ori 稀疏索引、无 cmp）能否把 544B 记录直供 kernel 内联反量化。"""
+    """OS（ori 稀疏索引、无 cmp）能否把 528B 记录直供 kernel 内联反量化。"""
     if cmp_kv is not None or cmp_sparse_indices is not None:
         return False
     if ori_sparse_indices is None:
@@ -11924,7 +12092,7 @@ def _os_records_ok(
         return False
     if q.dtype != torch.bfloat16:
         return False
-    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
+    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != GM_ORI_BYTES or int(ori_kv.shape[-2]) != 1:
         return False
     if int(ori_mask_mode) not in (0, 3, 4):
         return False
@@ -11950,7 +12118,7 @@ def _swa_cmp_zeros(rows, batch, device):
         cap_bt = max(need_bt, 256)
         hit = (
             cap_idx, cap_bt,
-            torch.zeros((1, KV_BLOCK, 1, FP4_REC_BYTES), dtype=torch.uint8, device=device),
+            torch.zeros((1, KV_BLOCK, 1, GM_CMP_BYTES), dtype=torch.uint8, device=device),
             torch.zeros((cap_bt,), dtype=torch.int32, device=device),
             torch.zeros((cap_idx,), dtype=torch.int32, device=device),
             torch.zeros((cap_idx // KV_BLOCK,), dtype=torch.int32, device=device),
@@ -12023,7 +12191,7 @@ def _swa_via_csa_args(
     heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
     if q.dtype != torch.bfloat16 or heads != 64:
         return None
-    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
+    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != GM_ORI_BYTES or int(ori_kv.shape[-2]) != 1:
         return None
     info = _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q)
     if info is None:
@@ -12054,7 +12222,7 @@ def _os_via_csa_args(
     """OS 稀疏索引（无 cmp）改走 CSA 批量记录 kernel 的资格判定。
 
     合成 0 长度压缩侧；把 ori 稀疏索引/长度作为 kernel 的 idx/topk 槽传入，
-    kernel 以 sparse_ori 模式按索引逐 query gather 544B 记录并直接反量化进 L1。
+    kernel 以 sparse_ori 模式按索引逐 query gather 528B 记录并直接反量化进 L1。
     仅支持单一 tile（topk<=KV_BLOCK）且 q 行数按序列均匀（q_span 一致）。
     """
     if ori_sparse_indices is None or ori_topk_length is None:
@@ -12073,7 +12241,7 @@ def _os_via_csa_args(
     heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
     if q.dtype != torch.bfloat16 or heads != 64:
         return None
-    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(ori_kv.shape[-2]) != 1:
+    if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != GM_ORI_BYTES or int(ori_kv.shape[-2]) != 1:
         return None
     info = _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q)
     if info is None:
@@ -12104,10 +12272,10 @@ def _fused_records_ok(
     cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
     cu_seqlens_ori_kv, seqused_ori_kv,
 ):
-    """544B 记录能否直接喂给 kernels.run 的融合路径（不物化 bf16）。
+    """528B 记录能否直接喂给 kernels.run 的融合路径（不物化 bf16）。
 
     融合路径在 CSA（压缩稀疏）+ PA_BBND + 每序列 1.._FUSED_MAX_Q_SPAN 行
-    （decode / MTP draft / 短 prefill 块）的形态下支持 544B/320B 记录；
+    （decode / MTP draft / 短 prefill 块）的形态下支持 528B/288B 记录；
     其他形态仍走本文件的稠密反量化路径，避免错误复用专用 kernel。
     """
     if cmp_kv is None:
@@ -12116,7 +12284,7 @@ def _fused_records_ok(
                 q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
                 ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode,
             )
-        # 纯 SWA：`_swa_records_ok` 的 544B 直供路径在多 query 行的 mask4 窗口下
+        # 纯 SWA：`_swa_records_ok` 的 528B 直供路径在多 query 行的 mask4 窗口下
         # 算出错误结果（sinks/窗口未就绪），改为只保留 rows>=65 的 CSA 批量路径，
         # 其余走稠密物化，保证 SWA 窗口结果正确。
         return _swa_via_csa_args(
@@ -12128,7 +12296,7 @@ def _fused_records_ok(
         return False
     if ori_sparse_indices is not None:
         return False
-    if int(ori_kv.shape[-1]) != ORI_REC_BYTES or int(cmp_kv.shape[-1]) != CMP_REC_BYTES:
+    if int(ori_kv.shape[-1]) != GM_ORI_BYTES or int(cmp_kv.shape[-1]) != GM_CMP_BYTES:
         return False
     if int(topk_value_mode) not in (1, 2):
         return False
@@ -12166,7 +12334,7 @@ def run_records(
     ori_win_left=-1, ori_win_right=-1, layout_q="BSND", layout_kv="BSND", topk_value_mode=1,
     return_softmax_lse=False, return_plan=False,
 ):
-    """544B/320B 记录的 mixed-quant sparse MLA（cmp 可缺省）。"""
+    """528B/288B 记录的 mixed-quant sparse MLA（cmp 可缺省）。"""
     if int(quant_mode) != SUPPORTED_QUANT_MODE:
         raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
     if ori_kv is None:
@@ -12181,7 +12349,7 @@ def run_records(
     # 直接寻址（phys = idx // page_size），无需查块表、无需反查与重映射。
     # 窗口/密集 KV 仍按原块表寻址，两者互不干扰。
     physical_indices = topk_value_mode == 2
-    # 融合路径：544B/320B 记录直供 attention kernel 的 L1（组内反量化），
+    # 融合路径：528B/288B 记录直供 attention kernel 的 L1（组内反量化），
     # 省掉整段 bf16 物化。CSA + PA_BBND 下，每序列 1.._FUSED_MAX_Q_SPAN 行
     # （decode / MTP draft / 短 prefill 块）都可用；
     # 其余形态（非 PA_BBND、无压缩侧、超长 q 等）仍走下面的稠密反量化路径。
@@ -12312,7 +12480,7 @@ def run_records(
 
 
 class _PreparedMixedQuantSparseFlashMlaRecords:
-    """固定输入的 544B 路径 launch 计划（eager 复用或 graph capture）。
+    """固定输入的 528B 路径 launch 计划（eager 复用或 graph capture）。
 
     紧凑页计划在 eager 下最快，但页集合与块表重映射是在 prepare 期按当时的
     seqused/block_table 算好的 Python 快照，图重放出现新页时会漏页。为此
@@ -12362,7 +12530,7 @@ class _PreparedMixedQuantSparseFlashMlaRecords:
 
 
 def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
-    """编译并绑定 544B 路径的反量化 + 主计算，供 graph capture 复用。"""
+    """编译并绑定 528B 路径的反量化 + 主计算，供 graph capture 复用。"""
     if kwargs.pop("return_plan", False):
         raise ValueError("prepare_run owns the launch plan")
     if ori_kv is None:
