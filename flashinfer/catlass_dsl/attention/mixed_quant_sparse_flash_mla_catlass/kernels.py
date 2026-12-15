@@ -5273,16 +5273,23 @@ def _insert_prefetched_decode_tile(sync, bufs, valid, slot, record, slot_lock, p
     head = tla.recast_ptr(bufs.ub_kv1, dtype=tla.UInt16)
     head_lock = sync.m_dq_out0
     slot_lock.lock(pipe=tla.pipes.VECTOR)
-    head_lock.lock(pipe=tla.pipes.VECTOR)
+    # Scale conversion touches only the raw record bank / ub_ori_scale, never
+    # `head` (ub_kv1); run it before waiting for the previous tile's MTE3 to free
+    # ub_kv1 so it overlaps the suffix store to L1.
     if tla.const_expr(fp4):
         if is_cmp:
             _convert_fp4_scales_batch(record, count, FP4_RAW_PITCH)
-            _pack_fp4_k_prefix(head, record, count, FP4_RAW_PITCH)
         else:
             _convert_ori_scales_batch(record, bufs.ub_ori_scale, count)
-            _pack_ori_decode_k_prefix(head, record, bufs.ub_ori_scale, count)
     else:
         _convert_ori_scales_batch(record, bufs.ub_ori_scale, count)
+    head_lock.lock(pipe=tla.pipes.VECTOR)
+    if tla.const_expr(fp4):
+        if is_cmp:
+            _pack_fp4_k_prefix(head, record, count, FP4_RAW_PITCH)
+        else:
+            _pack_ori_decode_k_prefix(head, record, bufs.ub_ori_scale, count)
+    else:
         _pack_ori_decode_k_prefix(head, record, bufs.ub_ori_scale, count)
     head_lock.unlock(pipe=tla.pipes.VECTOR)
     head_lock.lock(pipe=tla.pipes.MTE3)
@@ -8251,7 +8258,7 @@ __simd_vf__ void ConvertFp4ScalesBatch(__ubuf__ uint8_t* raw, int32_t rows, int3
     auto f32Mask = CreateMask<float, MaskPattern::ALL>();
     uint32_t c32 = 32;
     MaskReg storeMask = UpdateMask<float>(c32);
-    #pragma unroll 4
+    #pragma unroll 8
     for (int32_t row = 0; row < rows; ++row) {
         auto* base = raw + row * in_pitch;
         auto* src = base + 256;
@@ -8284,6 +8291,7 @@ __simd_vf__ void ConvertOriScalesBatch(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_
     RegTensor<uint32_t> m8, sub;
     Duplicate(m8, 0x000000FFu);
     Duplicate(sub, 0x00000040u);
+    #pragma unroll 4
     for (int32_t r = 0; r < rows; ++r) {
         auto* src = raw + r * UB_ORI_BYTES_C + 512;
         auto* dst = scales + r * 16;
