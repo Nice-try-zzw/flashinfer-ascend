@@ -595,7 +595,7 @@ def alloc_buffers(
     )
     ub_init_lse = _take_ub(ub_arena, INIT_POP_ELE, tla.Float32, 256)
     ub_pv_stats = _take_ub(ub_arena, 128, tla.Float32, 256) if stat_pad else None
-    phy_cap = phy if phy > 0 else 1
+    phy_cap = (phy + 63) // 64 * 64 if phy > 0 else 1
     bt_pages = phy_bt if phy_bt > 0 else 1
     # Only the sparse-decode kernel can read the block table straight from GM;
     # other variants keep the table resident and must fit in UB.
