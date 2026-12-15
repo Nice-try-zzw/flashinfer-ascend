@@ -1403,6 +1403,7 @@ def iterate_bmm2_seg(
     signal_single_p=True, single_p_l1: tla.Constexpr[bool] = False,
     cached_ori_columns: tla.Constexpr[int] = D_CHUNK, split_rows=False,
     key_columns: tla.Constexpr[int] = HEAD_DIM, seg_slots: tla.Constexpr[bool] = False,
+    k64_ab: tla.Constexpr[bool] = False,
 ):
     c0 = 0
     with tla.cube():
@@ -1442,7 +1443,39 @@ def iterate_bmm2_seg(
                 tla.wait_flag(sync.o_fix_done0)
             elif seg == HEAD_DIM // (2 * columns) and split_fix:
                 tla.wait_flag(sync.o_fix_done1)
-        if seg < 2:
+        if tla.const_expr(k64_ab):
+            # The 64-dim QK loop leaves four half-buffer ab_free events.  PV
+            # reuses whole L0A/L0B banks, so drain and release both halves of
+            # the bank being overwritten (0/1 for l0a0/l0b0, 2/3 for l0a1/l0b1).
+            if slot == 0:
+                tla.wait_flag(sync.ab_free0)
+                tla.wait_flag(sync.ab_free1)
+            else:
+                tla.wait_flag(sync.ab_free2)
+                tla.wait_flag(sync.ab_free3)
+            if seg < 2:
+                if seg == 0:
+                    if not first_v_loaded:
+                        _csa_copy_value_pieces(bufs, l0_v, v_seg, slot_k, seg, dtype, split_rows, columns)
+                    _wait_both_aiv(sync.p_ready, tla.pipes.MTE1)
+                    if single_p_free is not None and wait_single_p:
+                        tla.wait_flag(single_p_free)
+                    tla.copy(l0_p, p_tile)
+                    if tla.const_expr(single_p_l1):
+                        _set_both_aiv(sync.p_free, tla.pipes.MTE1)
+                else:
+                    if single_p_free is None:
+                        tla.copy(l0_p, p_tile)
+                    _csa_copy_value_pieces(bufs, l0_v, v_seg, slot_k, seg, dtype, split_rows, columns)
+            else:
+                _csa_copy_value_pieces(bufs, l0_v, v_seg, slot_k, seg, dtype, split_rows, columns)
+            if slot == 0:
+                tla.set_flag(sync.ab_ready0)
+                tla.set_flag(sync.ab_ready1)
+            else:
+                tla.set_flag(sync.ab_ready2)
+                tla.set_flag(sync.ab_ready3)
+        elif seg < 2:
             if slot == 0:
                 if not first_v_loaded:
                     tla.wait_flag(sync.ab_free0)
@@ -1478,15 +1511,31 @@ def iterate_bmm2_seg(
         if tla.const_expr(seg > 0 and (seg + 1) * columns == cached_ori_columns):
             if cached_ori:
                 tla.set_flag(ori_free)
-        if slot == 0:
-            tla.wait_flag(sync.ab_ready0)
+        if tla.const_expr(k64_ab):
+            if slot == 0:
+                tla.wait_flag(sync.ab_ready0)
+                tla.wait_flag(sync.ab_ready1)
+            else:
+                tla.wait_flag(sync.ab_ready2)
+                tla.wait_flag(sync.ab_ready3)
         else:
-            tla.wait_flag(sync.ab_ready1)
+            if slot == 0:
+                tla.wait_flag(sync.ab_ready0)
+            else:
+                tla.wait_flag(sync.ab_ready1)
         tla.mmad(l0c_seg, l0_p, l0_v, init_c=True, unit_flag=3 if split_fix else 0)
-        if slot == 0:
-            tla.set_flag(sync.ab_free0)
+        if tla.const_expr(k64_ab):
+            if slot == 0:
+                tla.set_flag(sync.ab_free0)
+                tla.set_flag(sync.ab_free1)
+            else:
+                tla.set_flag(sync.ab_free2)
+                tla.set_flag(sync.ab_free3)
         else:
-            tla.set_flag(sync.ab_free1)
+            if slot == 0:
+                tla.set_flag(sync.ab_free0)
+            else:
+                tla.set_flag(sync.ab_free1)
         if seg == HEAD_DIM // columns - 1 and single_p_free is not None and signal_single_p:
             tla.set_flag(single_p_free)
 
@@ -5555,12 +5604,14 @@ def _csa_decode_schedule(
                             o_lo = i * KV_BLOCK
                             o_cnt = visible - o_lo
                             o_cnt = o_cnt if o_cnt < KV_BLOCK else KV_BLOCK
+                            current_count = o_cnt
                             gather_decode_kv_to_l1(
                                 sync, bufs, ori_kv, idx, 0, ori_bt, seq, ori_pages, ori_page, o_lo,
                                 o_cnt, slot, False, chunk_rows=32 if bulk else 16,
                                 record_bytes=record_bytes, prefix_ready=kv_prefix_ready, topk_value_mode=topk_value_mode,
                             )
                         else:
+                            current_count = visible
                             gather_decode_kv_to_l1(
                                 sync, bufs, ori_kv, idx, 0, ori_bt, seq, ori_pages, ori_page, lo,
                                 visible, slot, False, chunk_rows=32 if bulk else 16,
@@ -5672,11 +5723,12 @@ def _csa_decode_schedule(
                             iterate_bmm2_seg(
                                 sync, bufs, seg, value_slot, m, dtype, slot_p=prob_slot,
                                 n_k=replay_width, compact=True, preload_v=True,
+                                k64_ab=True,
                             )
                         else:
                             iterate_bmm2_seg(
                                 sync, bufs, seg, value_slot, m, dtype, slot_p=prob_slot,
-                                preload_v=True,
+                                preload_v=True, k64_ab=True,
                             )
                 with tla.cube():
                     _set_both_aiv(sync.kv_l1_free, tla.pipes.MTE1)
