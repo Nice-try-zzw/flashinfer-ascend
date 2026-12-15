@@ -71,6 +71,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         softmax_scale,
         rope_head_dim,
         topk_value_mode,
+        return_softmax_lse=False,
     ):
         return {
             "quant_mode": int(quant_mode),
@@ -84,6 +85,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             "softmax_scale": None if softmax_scale is None else float(softmax_scale),
             "rope_head_dim": int(rope_head_dim),
             "topk_value_mode": int(topk_value_mode),
+            "return_softmax_lse": bool(return_softmax_lse),
         }
 
     def _matching(self, inputs, options):
@@ -106,6 +108,8 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         from .kernels import prepare_run_records
         run_options = dict(options)
         quant_mode = run_options.pop("quant_mode")
+        # lse 开关由调用方经 options 传入（纳入 signature 以区分 plan 缓存）。
+        want_lse = bool(run_options.pop("return_softmax_lse", False))
         self._prepared = prepare_run_records(q, quant_mode, **dict(zip(
             (
                 "ori_kv",
@@ -127,7 +131,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
                 "metadata",
             ),
             rest,
-        ), **run_options, return_softmax_lse=False))
+        ), **run_options, return_softmax_lse=want_lse))
         self._signature = (inputs, options)
         return self._prepared
 
@@ -163,6 +167,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         softmax_scale,
         rope_head_dim,
         topk_value_mode,
+        return_softmax_lse=False,
     ):
         """Compile and bind one fixed argument set outside graph capture."""
         import torch
@@ -180,6 +185,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             quant_mode, cmp_ratio, ori_mask_mode, cmp_mask_mode,
             ori_win_left, ori_win_right, layout_q, layout_kv,
             softmax_scale, rope_head_dim, topk_value_mode,
+            return_softmax_lse=return_softmax_lse,
         )
         with torch.npu.device(q.device), self._lock:
             return self._prepare(inputs, options)
@@ -216,6 +222,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         softmax_scale,
         rope_head_dim,
         topk_value_mode,
+        return_softmax_lse=False,
     ):
         import torch
         import torch_npu
@@ -243,7 +250,15 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             quant_mode, cmp_ratio, ori_mask_mode, cmp_mask_mode,
             ori_win_left, ori_win_right, layout_q, layout_kv,
             softmax_scale, rope_head_dim, topk_value_mode,
+            return_softmax_lse=return_softmax_lse,
         )
+
+        def _result(prepared):
+            # 默认保持旧的“仅返回 output”契约；显式 return_softmax_lse=True 时
+            # 返回 (output, lse)，与 FlashMLA decode/prefill 的 lse 输出对齐。
+            if return_softmax_lse:
+                return prepared.output, prepared.lse
+            return prepared.output
 
         with torch.npu.device(q.device):
             with self._lock:
@@ -255,5 +270,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
                     )
                 if not matching:
                     prepared = self._prepare(inputs, dict(options))
-                    return prepared.output
-                return self._prepared.run()
+                    return _result(prepared)
+                self._prepared.run()
+                return _result(self._prepared)

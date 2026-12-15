@@ -9928,6 +9928,24 @@ def _bind_record_destination(value, width, indices):
     return _select_rows(matrix, indices).contiguous()
 
 
+def resolve_ori_window(ori_mask_mode, ori_win_left, ori_win_right):
+    """对齐 FlashMLA：仅 mode=4 使用窗口边界，其余模式一律忽略。
+
+    mode=0 全量可见、mode=3 causal，都不消费 ori_win_left/right。调用方常
+    无条件透传 metadata 的窗口值；若不在这里归一化，无关的窗口值会污染
+    plan 缓存键并可能触发 host 窄页误裁剪。返回 (mode, win_left, win_right)。
+    """
+    om = int(ori_mask_mode)
+    if om not in (0, 3, 4):
+        raise ValueError("ori_mask_mode must be 0, 3 or 4")
+    if om != 4:
+        return om, -1, -1
+    wl, wr = int(ori_win_left), int(ori_win_right)
+    if wl < 0 or wr < 0:
+        raise ValueError("ori_mask_mode=4 requires non-negative window bounds")
+    return om, wl, wr
+
+
 def attention_run(
     q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, ori_block_table, cmp_block_table,
     cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
@@ -10001,10 +10019,11 @@ def attention_run(
     ori_mask_mode = int(ori_mask_mode)
     cmp_mask_mode = int(cmp_mask_mode)
     cmp_ratio = int(cmp_ratio)
-    if ori_mask_mode not in (0, 3, 4):
-        raise ValueError("ori_mask_mode must be 0, 3 or 4")
     if cmp_mask_mode not in (0, 3):
         raise ValueError("cmp_mask_mode must be 0 or 3")
+    # FlashMLA 对齐：mode=0/3 忽略窗口边界，仅 mode=4 使用；见 resolve_ori_window。
+    ori_mask_mode, ori_win_left, ori_win_right = resolve_ori_window(
+        ori_mask_mode, ori_win_left, ori_win_right)
     if cmp_ratio < 1:
         raise ValueError("cmp_ratio must be positive")
     if cmp_kv is None and cmp_mask_mode != 0:
@@ -10099,9 +10118,7 @@ def attention_run(
     if total_rows == 0:
         output = _pooled_output(q)
         lse = (
-            _pooled_lse(
-                device, (1, total_rows, heads) if layout_q == "TND" else (batch, 1, s1_len, heads),
-            )
+            _pooled_lse(device, (total_rows, heads))  # FlashMLA [s_q,h_q] 契约
             if want_lse
             else zero_len
         )
@@ -10228,7 +10245,11 @@ def attention_run(
     pad_out_e = None
     pad_lse_e = None
     if want_lse:
-        lse_shape = (1, total_rows, heads) if layout_q == "TND" else (batch, 1, s1_len, heads)
+        # FlashMLA decode/prefill 的 lse 契约是 [s_q, h_q]（fp32）。TND 与 BSND
+        # 都归一到 [total_rows, heads]，与 q 的 token 展平顺序一致；旧形态
+        # (1,T,H) / (B,1,S,H) 仅多一个长度为 1 的 batch 维，去掉后调用方无需
+        # squeeze 即可直接对齐 FlashMLA 返回值。
+        lse_shape = (total_rows, heads)
         lse = torch.empty(lse_shape, dtype=f32, device=device) if split_decode else _pooled_lse(device, lse_shape)
         lse_flat = (
             torch.empty(run_rows * heads, dtype=f32, device=device) if q_rows_idx is not None else lse.reshape(-1)
@@ -10757,7 +10778,7 @@ def attention_run(
         if pad_out_e is not None:
             output.copy_(pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads])
             if want_lse:
-                lse.copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads].unsqueeze(0))
+                lse.copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads])
             return
         if out_pack is None:
             return
@@ -11129,11 +11150,9 @@ def run(
     if _ori_len == 0 and _cmp_len == 0:
         _empty_out = q.new_zeros(q.shape)
         if return_softmax_lse:
-            if layout_q == "TND":
-                _lse_shape = (1, int(q.shape[0]), _heads_e)
-            else:
-                _lse_shape = (int(q.shape[0]), 1, int(q.shape[1]), _heads_e)
-            _empty_lse = torch.empty(_lse_shape, dtype=torch.float32, device=q.device)
+            # 与 attention_run 的 [total_rows, heads] 契约保持一致。
+            _rows = int(q.shape[0]) if layout_q == "TND" else int(q.shape[0]) * int(q.shape[1])
+            _empty_lse = torch.empty((_rows, _heads_e), dtype=torch.float32, device=q.device)
             _sink_val = (
                 sinks
                 if sinks is not None
@@ -11605,18 +11624,11 @@ def select_mode(ori_idx, cmp_idx, has_cmp):
 
 def normalize_mask(ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right):
     """mask0=全量，mask3=causal，mask4=右对齐窗口。"""
-    om = int(ori_mask_mode)
     cm = int(cmp_mask_mode)
-    if om not in (0, 3, 4):
-        raise ValueError("ori_mask_mode must be 0/3/4")
     if cm not in (0, 3):
         raise ValueError("cmp_mask_mode must be 0/3")
-    if om == 4:
-        wl, wr = int(ori_win_left), int(ori_win_right)
-        if wl < 0 or wr < 0:
-            raise ValueError("ori_mask_mode=4 requires window bounds")
-        return om, cm, wl, wr
-    return om, cm, -1, -1
+    om, wl, wr = resolve_ori_window(ori_mask_mode, ori_win_left, ori_win_right)
+    return om, cm, wl, wr
 
 
 def plan(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=None,
