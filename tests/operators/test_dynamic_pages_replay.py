@@ -32,14 +32,14 @@ def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
     n_pages, page_size = 4, 128
 
     q = (torch.randn((4, 64, 512), dtype=torch.float32, device=device) * 0.05).to(bf)
-    ori_kv = torch.zeros((n_pages, page_size, 1, 544), dtype=torch.uint8, device=device)
-    records = ori_kv.reshape(-1, 544)
+    ori_kv = torch.zeros((n_pages, page_size, 1, 528), dtype=torch.uint8, device=device)
+    records = ori_kv.reshape(-1, 528)
     # 合法 E4M3 编码：0x30=0.5, 0x38=1.0, 0x3C=1.5, 0x40=2.0，按物理页变化
     vals = torch.tensor([0x30, 0x38, 0x3C, 0x40], dtype=torch.uint8, device=device)
     page = torch.arange(records.shape[0], device=device) // page_size
     records[:, :512] = vals[page % 4][:, None]
-    records[:, 512:] = torch.tensor(
-        (0x80, 0x3F), dtype=torch.uint8, device=device).repeat(16)
+    records[:, 512:528] = torch.full(
+        (16,), 0x7F, dtype=torch.uint8, device=device)
     ori_table = torch.arange(n_pages, dtype=torch.int32, device=device).reshape(1, n_pages)
     cu_q = torch.tensor([0, 4], dtype=torch.int32, device=device)
     used_q = torch.tensor([4], dtype=torch.int32, device=device)

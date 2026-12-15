@@ -1,8 +1,8 @@
 """Backend-independent declaration for ascendc.mixed_quant_sparse_flash_mla_catlass.
 
 The operator consumes paged quantized KV records. The original (windowed) branch
-accepts the 544-byte FP8 group32 records of the deployed models; the compressed
-branch accepts 320-byte FP4 group16 records and may be omitted, which selects the
+accepts the 528-byte FP8 group32 records of the deployed models; the compressed
+branch accepts 288-byte FP4 group16 records and may be omitted, which selects the
 SWA / ORI_SPARSE routes. Both block tables address token pages of any size. The
 sparse indices select the top-k compressed tokens per query row. Sinks are
 optional FP32 per head. Queries are TND or BSND with 1..128 heads and an
@@ -21,8 +21,8 @@ TENSOR_SHAPES = (
 
 MASK_MODES = (0, 3, 4)
 QUANT_MODES = (1,)
-ORI_RECORD_BYTES = (544,)
-CMP_RECORD_BYTES = (320,)
+ORI_RECORD_BYTES = (528,)
+CMP_RECORD_BYTES = (288,)
 MAX_HEADS = 128
 
 OPERATOR = OperatorDefinition(
@@ -69,8 +69,8 @@ def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         or int(ori_kv.shape[-1]) not in ORI_RECORD_BYTES
     ):
         if kv_ndim == 3:
-            return "TND original KV requires 544-byte records [rows, 1, 544]"
-        return "original KV requires paged 544-byte records [pages, page, 1, 544]"
+            return "TND original KV requires 528-byte records [rows, 1, 528]"
+        return "original KV requires paged 528-byte records [pages, page, 1, 528]"
     if _dtype(ori_kv) != "uint8" or int(ori_kv.shape[1]) < 1:
         return "original KV requires uint8 records on token pages"
     if cmp_kv is not None:
@@ -80,8 +80,8 @@ def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
             or int(cmp_kv.shape[-1]) not in CMP_RECORD_BYTES
         ):
             if kv_ndim == 3:
-                return "TND compressed KV requires 320-byte records [rows, 1, 320]"
-            return "compressed KV requires paged 320-byte records [pages, page, 1, 320]"
+                return "TND compressed KV requires 288-byte records [rows, 1, 288]"
+            return "compressed KV requires paged 288-byte records [pages, page, 1, 288]"
         if _dtype(cmp_kv) != "uint8" or int(cmp_kv.shape[1]) < 1:
             return "compressed KV requires uint8 records on token pages"
     else:

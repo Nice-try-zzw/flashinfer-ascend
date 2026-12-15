@@ -22,18 +22,18 @@ from tests.operators.test_catlass_mqsfm import KERNEL_ID
 
 
 def _records(n_pages, page, rec_bytes, device, fp4=False):
-    """构造每页 payload 不同的 544B/320B 记录，使物理 slot 对输出敏感。"""
+    """构造每页 payload 不同的 528B/288B 记录，使物理 slot 对输出敏感。"""
     kv = torch.zeros((n_pages, page, 1, rec_bytes), dtype=torch.uint8, device=device)
     r = kv.reshape(-1, rec_bytes)
     if fp4:
         vals = torch.tensor((0x00, 0x11, 0x22, 0x33), dtype=torch.uint8, device=device)
         r[:, :256] = vals[torch.arange(r.shape[0], device=device) % 4][:, None]
-        r[:, 256:] = torch.tensor((0x80, 0x3F), dtype=torch.uint8, device=device).repeat(32)
+        r[:, 256:] = torch.full((32,), 0x38, dtype=torch.uint8, device=device)
     else:
         vals = torch.tensor([0x30, 0x38, 0x3C, 0x40], dtype=torch.uint8, device=device)
         pg = torch.arange(r.shape[0], device=device) // page
         r[:, :512] = vals[(pg + torch.arange(r.shape[0], device=device) % 4) % 4][:, None]
-        r[:, 512:] = torch.tensor((0x80, 0x3F), dtype=torch.uint8, device=device).repeat(16)
+        r[:, 512:] = torch.full((8, 2), 0x7F, dtype=torch.uint8, device=device).reshape(-1)
     return kv
 
 
@@ -48,8 +48,8 @@ def _case(device, T=4, ori_pages=8, page=16, cmp_pages=4, cmp_page=16,
     torch.manual_seed(0)
     bf = torch.bfloat16
     q = (torch.randn((T, 64, 512), dtype=torch.float32, device=device) * 0.05).to(bf)
-    ori = _records(ori_pages, page, 544, device)
-    cmp = _records(cmp_pages, cmp_page, 320, device, fp4=True)
+    ori = _records(ori_pages, page, 528, device)
+    cmp = _records(cmp_pages, cmp_page, 288, device, fp4=True)
     ori_bt, ori_perm = _shuffled_table(ori_pages, device)
     cmp_bt, cmp_perm = _shuffled_table(cmp_pages, device)
     cu_q = torch.tensor([0, T], dtype=torch.int32, device=device)
@@ -295,7 +295,7 @@ def test_mode2_batched_csa_and_dense_run(monkeypatch):
 @pytest.mark.real_compile
 @pytest.mark.requires_soc("Ascend950")
 def test_mode2_ori_sparse_indices_os_route(monkeypatch):
-    """ori 侧稀疏索引（OS 路由，544B 记录直供）也必须支持物理直读。"""
+    """ori 侧稀疏索引（OS 路由，528B 记录直供）也必须支持物理直读。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
     from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
         kernels as K,
