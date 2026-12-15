@@ -332,6 +332,7 @@ class Bufs:
     ub_kv0: object
     ub_kv1: object
     ub_rec_raw: object
+    ub_ori_scale: object
     ub_init: object
     ub_pv_stats: object
     ub_init_lse: object
@@ -517,6 +518,7 @@ def alloc_buffers(
     dtype_in, row_cap=None, sink_cap=None, phy=0, phy_bt=0, bt_gm_ok=False, idx_ring=False,
     rolling=False, kv_pad=0, kv_raw_pad=0, stat_pad=0, keep_q=False, gather32=False,
     records: tla.Constexpr[bool] = False, cache_ori: tla.Constexpr[bool] = False, ub_arena=None,
+    decode_scales: tla.Constexpr[bool] = False,
     reuse_initial_window: tla.Constexpr[bool] = False, one_ub_score: tla.Constexpr[bool] = False,
     split_decode_k: tla.Constexpr[bool] = False, single_p_l1: tla.Constexpr[bool] = False,
     cached_ori_columns: tla.Constexpr[int] = D_CHUNK, alias_query: tla.Constexpr[bool] = False,
@@ -588,6 +590,12 @@ def alloc_buffers(
         if tla.const_expr(records)
         else None
     )
+    # 预转换的 ORI UE8M0 scale：最多 64 行 × 16 个 bf16（32B/行，共 2KB）。
+    ub_ori_scale = (
+        _take_ub(ub_arena, 64 * 16, tla.UInt16, 256)
+        if tla.const_expr(decode_scales)
+        else None
+    )
     ub_init_lse = _take_ub(ub_arena, INIT_POP_ELE, tla.Float32, 256)
     ub_pv_stats = _take_ub(ub_arena, 128, tla.Float32, 256) if stat_pad else None
     phy_cap = phy if phy > 0 else 1
@@ -615,7 +623,8 @@ def alloc_buffers(
         l1_p=l1_p, l1_q=l1_q, l1_k=l1_k, l1_ori=l1_ori, l0a0=l0a0, l0a1=l0a1, l0b0=l0b0, l0b1=l0b1,
         l0c_s=l0c_s, l0c_o=l0c_o, ub_s=ub_s, ub_p=ub_p, ub_otmp_full=ub_otmp_full, ub_o=ub_o,
         ub_o16=ub_o16, ub_sink=ub_sink, ub_max=ub_max, ub_sum=ub_sum, ub_dm=ub_dm, ub_kv0=ub_kv0,
-        ub_kv1=ub_kv1, ub_rec_raw=ub_rec_raw, ub_init=ub_init, ub_init_lse=ub_init_lse,
+        ub_kv1=ub_kv1, ub_rec_raw=ub_rec_raw, ub_ori_scale=ub_ori_scale,
+        ub_init=ub_init, ub_init_lse=ub_init_lse,
         ub_pv_stats=ub_pv_stats, ub_phy_idx=ub_phy_idx, ub_phy_bt=ub_phy_bt, bt_in_gm=bt_in_gm,
         ub_phy_addr=ub_phy_addr, ub_idx_ring=ub_idx_ring, ub_bc_prev=ub_bc_prev,
         ub_bc_max=ub_bc_max, ub_bc_sum=ub_bc_sum, ub_bc_w=ub_bc_w, q_rows=q_rows,
@@ -4344,22 +4353,20 @@ def _stage_paged_records_chunk(
         delta = offs[i] - offs[0] - tla.Int64(i * GM_ORI_BYTES)
         stray = stray + (delta >= tla.Int64(1)).to(tla.Int64) + (delta <= tla.Int64(-1)).to(tla.Int64)
     if stray == tla.Int64(0):
-        pair_gm_to_ub(
-            tla.recast_ptr(kv_tensor.ptr + offs[0], dtype=tla.UInt8),
-            tla.recast_ptr(raw_buffer, dtype=tla.UInt8), rec_bytes, tla.Int64(0), tla.Int64(0),
-            tla.Int64(KV_UNIT),
+        gm_full = _matrix_tensor(
+            kv_tensor.ptr + offs[0], KV_UNIT, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
         )
+        tla.copy(_matrix_view(raw, 0, 0, KV_UNIT, GM_ORI_BYTES), gm_full)
     else:
         for p in static_range(KV_UNIT // 2):
             row_a = 2 * p
             off0 = offs[row_a]
             off1 = offs[row_a + 1]
             if off1 == off0 + rec_bytes:
-                pair_gm_to_ub(
-                    tla.recast_ptr(kv_tensor.ptr + off0, dtype=tla.UInt8),
-                    tla.recast_ptr(raw_buffer, dtype=tla.UInt8), rec_bytes, tla.Int64(0),
-                    tla.Int64(row_a * ORI_REC_BYTES), tla.Int64(2),
+                gm_pair = _matrix_tensor(
+                    kv_tensor.ptr + off0, 2, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
                 )
+                tla.copy(_matrix_view(raw, p, 0, 2, GM_ORI_BYTES), gm_pair)
             else:
                 gm_a = _matrix_tensor(
                     kv_tensor.ptr + off0, 1, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
@@ -5272,9 +5279,11 @@ def _insert_prefetched_decode_tile(sync, bufs, valid, slot, record, slot_lock, p
             _convert_fp4_scales_batch(record, count, FP4_RAW_PITCH)
             _pack_fp4_k_prefix(head, record, count, FP4_RAW_PITCH)
         else:
-            _pack_ori_decode_k_prefix(head, record, count)
+            _convert_ori_scales_batch(record, bufs.ub_ori_scale, count)
+            _pack_ori_decode_k_prefix(head, record, bufs.ub_ori_scale, count)
     else:
-        _pack_ori_decode_k_prefix(head, record, count)
+        _convert_ori_scales_batch(record, bufs.ub_ori_scale, count)
+        _pack_ori_decode_k_prefix(head, record, bufs.ub_ori_scale, count)
     head_lock.unlock(pipe=tla.pipes.VECTOR)
     head_lock.lock(pipe=tla.pipes.MTE3)
     _wait_both_aiv(sync.kv_l1_free, tla.pipes.MTE3)
@@ -5295,9 +5304,13 @@ def _insert_prefetched_decode_tile(sync, bufs, valid, slot, record, slot_lock, p
                     _pack_fp4_k_suffix(dst, record + offset * FP4_RAW_PITCH, live,
                                        FP4_RAW_PITCH)
                 else:
-                    _pack_ori_decode_k_suffix(dst, record + offset * record_bytes, live)
+                    _pack_ori_decode_k_suffix(
+                        dst, record + offset * record_bytes,
+                        bufs.ub_ori_scale + offset * 16, live)
             else:
-                _pack_ori_decode_k_suffix(dst, record + offset * record_bytes, live)
+                _pack_ori_decode_k_suffix(
+                    dst, record + offset * record_bytes,
+                    bufs.ub_ori_scale + offset * 16, live)
             lock.unlock(pipe=tla.pipes.VECTOR)
             lock.lock(pipe=tla.pipes.MTE3)
             l1 = tla.recast_ptr(
@@ -5795,7 +5808,7 @@ def sparse_flash_mla_csa_batched_kernel(
     bufs = alloc_buffers(
         dtype, phy=idx_width if cmp_fp4 else KV_BLOCK // 2, phy_bt=cmp_pages, bt_gm_ok=True,
         kv_pad=2, sink_cap=VL, kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT, stat_pad=VL - rows,
-        keep_q=True, one_ub_score=bulk, split_decode_k=bulk,
+        keep_q=True, one_ub_score=bulk, split_decode_k=bulk, decode_scales=True,
     )
     init_sync(sync, pre_phy_vs=False, pre_idx_ring=False)
     # The 64-dim score loop and its PV ping-pong use the two extra CUBE->MTE1
@@ -6019,6 +6032,7 @@ def sparse_flash_mla_csa_kernel(
         stat_pad=VL - rows if folded or direct_kv else 0, keep_q=folded or shared_pair,
         gather32=folded, cache_ori=folded, ub_arena=_phase_view(ub_storage),
         single_p_l1=single_p_l1, cached_ori_columns=cached_ori_columns, alias_query=alias_query,
+        decode_scales=direct_kv,
     )
     init_sync(
         sync, pre_phy_vs=use_vec_gather and (not idx_ring_on), pre_idx_ring=idx_ring_on,
@@ -8232,25 +8246,24 @@ static constexpr CastTrait fp4_expand = {RegLayout::ZERO, SatMode::UNKNOWN,
 
 // Convert 32 E4M3 group scales at +256 into BF16 at +288 inside each 512B UB row.
 // Vectorized: hardware fp8->f32->bf16 handles normals, subnormals and NaN exactly.
-// The 64-byte load covers 32 valid scales plus padding within the 512B row.
-__simd_callee__ inline void ConvertFp4ScalesRow(__ubuf__ uint8_t* src,
-                                                __ubuf__ bfloat16_t* dst) {
-    auto f32Mask = CreateMask<float, MaskPattern::ALL>();
-    auto b16All = CreateMask<bfloat16_t, MaskPattern::ALL>();
-    RegTensor<fp8_e4m3fn_t> f8;
-    RegTensor<float> val;
-    RegTensor<bfloat16_t> out;
-    LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
-        f8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(src));
-    Cast<float, fp8_e4m3fn_t, expand>(val, f8, f32Mask);
-    Cast<bfloat16_t, float, narrow>(out, val, f32Mask);
-    StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst, out, b16All);
-}
-
+// Only the first 32 lanes are valid scales; a 32-output mask writes 64B (+288..351).
 __simd_vf__ void ConvertFp4ScalesBatch(__ubuf__ uint8_t* raw, int32_t rows, int32_t in_pitch) {
+    auto f32Mask = CreateMask<float, MaskPattern::ALL>();
+    uint32_t c32 = 32;
+    MaskReg storeMask = UpdateMask<float>(c32);
+    #pragma unroll 4
     for (int32_t row = 0; row < rows; ++row) {
         auto* base = raw + row * in_pitch;
-        ConvertFp4ScalesRow(base + 256, reinterpret_cast<__ubuf__ bfloat16_t*>(base + 288));
+        auto* src = base + 256;
+        auto* dst = reinterpret_cast<__ubuf__ bfloat16_t*>(base + 288);
+        RegTensor<fp8_e4m3fn_t> f8;
+        RegTensor<float> val;
+        RegTensor<bfloat16_t> out;
+        LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
+            f8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(src));
+        Cast<float, fp8_e4m3fn_t, expand>(val, f8, f32Mask);
+        Cast<bfloat16_t, float, narrow>(out, val, f32Mask);
+        StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst, out, storeMask);
     }
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 }
@@ -8258,6 +8271,41 @@ __simd_vf__ void ConvertFp4ScalesBatch(__ubuf__ uint8_t* raw, int32_t rows, int3
 extern "C" [aicore] __attribute__((always_inline)) void convert_fp4_scales_batch(
     uint64_t raw, int32_t rows, int32_t in_pitch) {
     ConvertFp4ScalesBatch(reinterpret_cast<__ubuf__ uint8_t*>(raw), rows, in_pitch);
+}
+
+// 528B ORI 记录：每行 16 个 uint8 UE8M0 scale 位于 +512..527，预转换成 16 个
+// BF16（行距 16 bf16=32B）存入独立 UB scale_buf；随后 PackFp8KvOri 可复用原来的
+// DIST_E2B_B16 + Interleave 两条指令广播 scale。
+__simd_vf__ void ConvertOriScalesBatch(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* scales,
+                                       int32_t rows) {
+    auto mask32 = CreateMask<uint32_t, MaskPattern::ALL>();
+    uint32_t c16 = 16;
+    MaskReg storeMask = UpdateMask<float>(c16);
+    RegTensor<uint32_t> m8, sub;
+    Duplicate(m8, 0x000000FFu);
+    Duplicate(sub, 0x00000040u);
+    for (int32_t r = 0; r < rows; ++r) {
+        auto* src = raw + r * UB_ORI_BYTES_C + 512;
+        auto* dst = scales + r * 16;
+        RegTensor<fp8_e4m3fn_t> raw8;
+        RegTensor<uint32_t> v;
+        LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
+            raw8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(src));
+        And(v, reinterpret_cast<RegTensor<uint32_t>&>(raw8), m8, mask32);
+        ShiftLefts(v, v, static_cast<int16_t>(7), mask32);
+        MaskReg z;
+        Compares<uint32_t, AscendC::CMPMODE::EQ>(z, v, static_cast<uint32_t>(0), mask32);
+        Select(v, sub, v, z);
+        StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(
+            dst, reinterpret_cast<RegTensor<bfloat16_t>&>(v), storeMask);
+    }
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+}
+
+extern "C" [aicore] __attribute__((always_inline)) void convert_ori_scales_batch(
+    uint64_t raw, uint64_t scales, int32_t rows) {
+    ConvertOriScalesBatch(reinterpret_cast<__ubuf__ uint8_t*>(raw),
+                          reinterpret_cast<__ubuf__ bfloat16_t*>(scales), rows);
 }
 
 // FP4 记录（GM 288B）：[0,256) 为 512 个 packed fp4（逻辑列序，2/字节），
@@ -8626,54 +8674,15 @@ __simd_callee__ inline void DecodeBlockOri(
     out = reinterpret_cast<RegTensor<bfloat16_t>&>(packed);
 }
 
-// 528B UE8M0 scale: 8x uint16 packed, each = E_even(lo u8)|E_odd(hi u8).
-// BF16 bit pattern of scale 2^(E-127) is (E<<7); E==0 maps to 2^-127 (0x0040).
-// A 256-column segment needs 8 scales (4 packed uint16 at base=Start/64):
-// first 128 cols use g0..g3, next 128 use g4..g7, each broadcast to 32 lanes
-// by three Selects with quarter/half masks built once in PackFp8KvOri.
+// 528B UE8M0 scales are pre-converted to a small BF16 UB array (16 per row) by
+// ConvertOriScalesBatch; here only the original 2-instruction E2B + Interleave
+// broadcast is needed (base = first scale index of the 256-column segment).
 __simd_callee__ inline void LoadScalePairOri(
     RegTensor<bfloat16_t>& s0, RegTensor<bfloat16_t>& s1,
-    __ubuf__ uint16_t* sbase, int32_t base,
-    MaskReg mask16, MaskReg lt32, MaskReg lt64, MaskReg lt96) {
-    RegTensor<uint16_t> pw0, pw1, pw2, pw3, m8;
-    Duplicate(m8, static_cast<uint16_t>(0x00FF));
-    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw0, sbase + base);
-    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw1, sbase + base + 1);
-    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw2, sbase + base + 2);
-    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw3, sbase + base + 3);
-    RegTensor<uint16_t> lo0, hi0, lo1, hi1, lo2, hi2, lo3, hi3;
-    And(lo0, pw0, m8, mask16);
-    And(lo1, pw1, m8, mask16);
-    And(lo2, pw2, m8, mask16);
-    And(lo3, pw3, m8, mask16);
-    ShiftRights(hi0, pw0, static_cast<int16_t>(8), mask16);
-    ShiftRights(hi1, pw1, static_cast<int16_t>(8), mask16);
-    ShiftRights(hi2, pw2, static_cast<int16_t>(8), mask16);
-    ShiftRights(hi3, pw3, static_cast<int16_t>(8), mask16);
-    ShiftLefts(lo0, lo0, static_cast<int16_t>(7), mask16);
-    ShiftLefts(lo1, lo1, static_cast<int16_t>(7), mask16);
-    ShiftLefts(lo2, lo2, static_cast<int16_t>(7), mask16);
-    ShiftLefts(lo3, lo3, static_cast<int16_t>(7), mask16);
-    ShiftLefts(hi0, hi0, static_cast<int16_t>(7), mask16);
-    ShiftLefts(hi1, hi1, static_cast<int16_t>(7), mask16);
-    ShiftLefts(hi2, hi2, static_cast<int16_t>(7), mask16);
-    ShiftLefts(hi3, hi3, static_cast<int16_t>(7), mask16);
-    RegTensor<uint16_t> t01, t23;
-    Select(t01, lo0, hi0, lt32);
-    Select(t23, lo1, hi1, lt96);
-    Select(lo0, t01, t23, lt64);
-    Select(t01, lo2, hi2, lt32);
-    Select(t23, lo3, hi3, lt96);
-    Select(lo2, t01, t23, lt64);
-    MaskReg z0, z1;
-    Compares<uint16_t, AscendC::CMPMODE::EQ>(z0, lo0, static_cast<uint16_t>(0), mask16);
-    Compares<uint16_t, AscendC::CMPMODE::EQ>(z1, lo2, static_cast<uint16_t>(0), mask16);
-    RegTensor<uint16_t> sub;
-    Duplicate(sub, static_cast<uint16_t>(0x0040));
-    Select(lo0, sub, lo0, z0);
-    Select(lo2, sub, lo2, z1);
-    s0 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo0);
-    s1 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo2);
+    __ubuf__ bfloat16_t* sbase, int32_t base) {
+    RegTensor<bfloat16_t> sva;
+    LoadAlign<bfloat16_t, LoadDist::DIST_E2B_B16>(sva, sbase + base);
+    Interleave(s0, s1, sva, sva);
 }
 
 __simd_callee__ inline void PackOriTile(
@@ -8690,29 +8699,25 @@ __simd_callee__ inline void PackOriTile(
 
 template <int Start, int End>
 __simd_vf__ void PackFp8KvOri(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
+                              __ubuf__ bfloat16_t* scale_buf,
                               uint16_t rows, uint16_t pitch, uint16_t padded_rows) {
     auto all = CreateMask<bfloat16_t, MaskPattern::ALL>();
     auto mask8 = CreateMask<uint8_t, MaskPattern::ALL>();
     auto mask32 = CreateMask<uint32_t, MaskPattern::ALL>();
-    auto mask16 = CreateMask<uint16_t, MaskPattern::ALL>();
-    uint32_t c32 = 32, c64 = 64, c96 = 96;
-    MaskReg lt32 = UpdateMask<uint16_t>(c32);
-    MaskReg lt64 = UpdateMask<uint16_t>(c64);
-    MaskReg lt96 = UpdateMask<uint16_t>(c96);
     RegTensor<bfloat16_t> zero;
     Duplicate(zero, 0);
     for (uint16_t r = 0; r < rows; ++r) {
         auto* record = in + r * 544;
-        auto* sbase = reinterpret_cast<__ubuf__ uint16_t*>(record + 512);
+        auto* scales = scale_buf + r * 16;
         RegTensor<bfloat16_t> s0, s1;
-        LoadScalePairOri(s0, s1, sbase, Start / 64, mask16, lt32, lt64, lt96);
+        LoadScalePairOri(s0, s1, scales, Start / 32);
         PackOriTile(out, record, Start, Start, pitch, r, s0, mask8, mask32, all);
         if constexpr (End - Start > 128) {
             PackOriTile(out, record, Start + 128, Start, pitch, r, s1, mask8, mask32, all);
         }
         if constexpr (End - Start > 256) {
             RegTensor<bfloat16_t> s2, s3;
-            LoadScalePairOri(s2, s3, sbase, (Start + 256) / 64, mask16, lt32, lt64, lt96);
+            LoadScalePairOri(s2, s3, scales, (Start + 256) / 32);
             PackOriTile(out, record, Start + 256, Start, pitch, r, s2, mask8, mask32, all);
             if constexpr (End - Start > 384) {
                 PackOriTile(out, record, Start + 384, Start, pitch, r, s3, mask8, mask32, all);
@@ -8730,15 +8735,17 @@ __simd_vf__ void PackFp8KvOri(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
 
 extern "C" {
 [aicore] __attribute__((always_inline)) void pack_ori_decode_k_prefix(
-    uint64_t dst, uint64_t src, int32_t rows) {
+    uint64_t dst, uint64_t src, uint64_t scales, int32_t rows) {
     PackFp8KvOri<0, 256>(reinterpret_cast<__ubuf__ bfloat16_t*>(dst),
-                         reinterpret_cast<__ubuf__ uint8_t*>(src), rows, 65, 64);
+                         reinterpret_cast<__ubuf__ uint8_t*>(src),
+                         reinterpret_cast<__ubuf__ bfloat16_t*>(scales), rows, 65, 64);
 }
 
 [aicore] __attribute__((always_inline)) void pack_ori_decode_k_suffix(
-    uint64_t dst, uint64_t src, int32_t rows) {
+    uint64_t dst, uint64_t src, uint64_t scales, int32_t rows) {
     PackFp8KvOri<256, 512>(reinterpret_cast<__ubuf__ bfloat16_t*>(dst),
-                           reinterpret_cast<__ubuf__ uint8_t*>(src), rows, 33, 32);
+                           reinterpret_cast<__ubuf__ uint8_t*>(src),
+                           reinterpret_cast<__ubuf__ bfloat16_t*>(scales), rows, 33, 32);
 }
 
 [aicore] __attribute__((always_inline)) void single_query_load_ori_records(
@@ -8772,9 +8779,10 @@ extern "C" {
 }
 
 [aicore] __attribute__((always_inline)) void decode_ori_to_nz(
-    uint64_t dst, uint64_t src, int32_t rows, int32_t pitch) {
+    uint64_t dst, uint64_t src, uint64_t scales, int32_t rows, int32_t pitch) {
     PackFp8KvOri<0, 512>(reinterpret_cast<__ubuf__ bfloat16_t *>(dst),
-                         reinterpret_cast<__ubuf__ uint8_t *>(src), rows, pitch, pitch - 1);
+                         reinterpret_cast<__ubuf__ uint8_t *>(src),
+                         reinterpret_cast<__ubuf__ bfloat16_t *>(scales), rows, pitch, pitch - 1);
 }
 
 [aicore] __attribute__((always_inline)) void decode_fp4_to_nz(
@@ -8787,17 +8795,26 @@ extern "C" {
 """
 
 
+@tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="convert_ori_scales_batch")
+def _convert_ori_scales_batch(
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
+    scales: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], rows: tla.Int32,
+) -> None: ...
+
+
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_ori_decode_k_prefix")
 def _pack_ori_decode_k_prefix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], count: tla.Int32,
+    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
+    scales: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], count: tla.Int32,
 ) -> None: ...
 
 
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_ori_decode_k_suffix")
 def _pack_ori_decode_k_suffix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], count: tla.Int32,
+    record: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
+    scales: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], count: tla.Int32,
 ) -> None: ...
 
 
@@ -8879,7 +8896,8 @@ _DECODE_RAW_ROWS = (2 * _DECODE_CHUNK_ROWS * REC_BYTES + 2 * HEAD_DIM - 1) // (2
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="decode_ori_to_nz")
 def _decode_ori_to_nz(
     output: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
-    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub], rows: tla.Int32, pitch: tla.Int32,
+    raw: tla.Pointer[tla.UInt8, tla.AddressSpace.ub],
+    scales: tla.Pointer[tla.UInt16, tla.AddressSpace.ub], rows: tla.Int32, pitch: tla.Int32,
 ) -> None: ...
 
 
@@ -8892,8 +8910,8 @@ def _decode_fp4_to_nz(
 
 @tla.jit
 def _insert_decode_chunk(
-    l1, input_ptr, packed_ptr, kv, indices, table, page_size, start, valid, offset, row, store_rows,
-    sparse, record_lock, packed_lock, slot_free, first_chunk,
+    l1, input_ptr, packed_ptr, scales_ptr, kv, indices, table, page_size, start, valid, offset, row,
+    store_rows, sparse, record_lock, packed_lock, slot_free, first_chunk,
     dst_pitch: tla.Constexpr[int] = KV_BLOCK, use_run_dma: tla.Constexpr[bool] = False,
     chunk_rows: tla.Constexpr[int] = _DECODE_CHUNK_ROWS,
     record_bytes: tla.Constexpr[int] = REC_BYTES, fp4: tla.Constexpr[bool] = False, phy_bt=None,
@@ -8920,7 +8938,8 @@ def _insert_decode_chunk(
         _convert_fp4_scales_batch(record, count, FP4_RAW_PITCH)
         _decode_fp4_to_nz(packed, record, count, chunk_rows + 1)
     else:
-        _decode_ori_to_nz(packed, record, count, chunk_rows + 1)
+        _convert_ori_scales_batch(record, scales_ptr, count)
+        _decode_ori_to_nz(packed, record, scales_ptr, count, chunk_rows + 1)
     record_lock.unlock(pipe=tla.pipes.VECTOR)
     packed_lock.unlock(pipe=tla.pipes.VECTOR)
     packed_lock.lock(pipe=tla.pipes.MTE3)
@@ -8968,27 +8987,29 @@ def gather_decode_kv_to_l1(
             store_rows = store_rows if store_rows < chunk_rows else chunk_rows
             if chunk % 2 == 0:
                 _insert_decode_chunk(
-                    l1, bufs.ub_kv0, bufs.ub_kv1, kv, bufs.ub_phy_idx, table, page_size, start,
-                    valid, offset, first + offset, store_rows, sparse, sync.m_dq_rec0,
-                    sync.m_dq_out0, sync.kv_l1_free, chunk == 0, use_run_dma=use_run_dma,
-                    chunk_rows=chunk_rows, record_bytes=record_bytes, fp4=fp4,
-                    phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
+                    l1, bufs.ub_kv0, bufs.ub_kv1, bufs.ub_ori_scale, kv, bufs.ub_phy_idx, table,
+                    page_size, start, valid, offset, first + offset, store_rows, sparse,
+                    sync.m_dq_rec0, sync.m_dq_out0, sync.kv_l1_free, chunk == 0,
+                    use_run_dma=use_run_dma, chunk_rows=chunk_rows, record_bytes=record_bytes,
+                    fp4=fp4, phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm,
+                    topk_value_mode=topk_value_mode,
                 )
             elif chunk_rows == 32:
                 _insert_decode_chunk(
-                    l1, bufs.ub_o16, bufs.ub_kv1, kv, bufs.ub_phy_idx, table, page_size, start,
-                    valid, offset, first + offset, store_rows, sparse, sync.m_o16, sync.m_dq_out0,
-                    sync.kv_l1_free, False, use_run_dma=use_run_dma, chunk_rows=chunk_rows,
-                    record_bytes=record_bytes, fp4=fp4, phy_bt=bufs.ub_phy_bt,
-                    bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
+                    l1, bufs.ub_o16, bufs.ub_kv1, bufs.ub_ori_scale, kv, bufs.ub_phy_idx, table,
+                    page_size, start, valid, offset, first + offset, store_rows, sparse, sync.m_o16,
+                    sync.m_dq_out0, sync.kv_l1_free, False, use_run_dma=use_run_dma,
+                    chunk_rows=chunk_rows, record_bytes=record_bytes, fp4=fp4,
+                    phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
                 )
             else:
                 _insert_decode_chunk(
-                    l1, bufs.ub_kv0 + _DECODE_CHUNK_ROWS * (record_bytes // 2), bufs.ub_o16, kv,
-                    bufs.ub_phy_idx, table, page_size, start, valid, offset, first + offset,
-                    store_rows, sparse, sync.m_dq_rec1, sync.m_o16, sync.kv_l1_free, False,
-                    use_run_dma=use_run_dma, chunk_rows=chunk_rows, record_bytes=record_bytes,
-                    fp4=fp4, phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
+                    l1, bufs.ub_kv0 + _DECODE_CHUNK_ROWS * (record_bytes // 2), bufs.ub_o16,
+                    bufs.ub_ori_scale, kv, bufs.ub_phy_idx, table, page_size, start, valid, offset,
+                    first + offset, store_rows, sparse, sync.m_dq_rec1, sync.m_o16,
+                    sync.kv_l1_free, False, use_run_dma=use_run_dma, chunk_rows=chunk_rows,
+                    record_bytes=record_bytes, fp4=fp4, phy_bt=bufs.ub_phy_bt,
+                    bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
                 )
         _set_both_aiv(sync.kv_stage_ready, tla.pipes.MTE3)
         # chunk64 的 QK 循环在 c==4 处会再等一次 kv_stage_ready；replay 路径
@@ -11552,15 +11573,16 @@ __simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ TOut* out,
 // 288B：256B packed FP4（512 个值，偶数位在低 nibble）+ 32 个 uint8 E4M3 group16 scale。
 // Convert 32 E4M3 group-scale bytes per row into BF16 scales in a separate UB
 // buffer via the hardware fp8->f32->bf16 cast (covers subnormals and NaN exactly).
-// Output row pitch is 64 uint16 (128B) because the vector path stores 64 BF16
-// values per row; only the first 32 are consumed by DequantCmpRowsNd.
+// A 32-output mask writes only the 32 valid BF16 scales (64B/row).
 __simd_vf__ void ConvertCmpScalesBatch(__ubuf__ uint8_t* raw,
                                        __ubuf__ uint16_t* scale_buf, int32_t rows) {
     auto f32Mask = CreateMask<float, MaskPattern::ALL>();
-    auto b16All = CreateMask<bfloat16_t, MaskPattern::ALL>();
+    uint32_t c32 = 32;
+    MaskReg storeMask = UpdateMask<float>(c32);
+    #pragma unroll 4
     for (int32_t row = 0; row < rows; ++row) {
         auto* src = raw + row * UB_CMP_BYTES_C + 256;
-        auto* dst = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 64);
+        auto* dst = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 32);
         RegTensor<fp8_e4m3fn_t> f8;
         RegTensor<float> f32;
         RegTensor<bfloat16_t> bf;
@@ -11568,7 +11590,7 @@ __simd_vf__ void ConvertCmpScalesBatch(__ubuf__ uint8_t* raw,
             f8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(src));
         Cast<float, fp8_e4m3fn_t, expand_ori>(f32, f8, f32Mask);
         Cast<bfloat16_t, float, narrow_ori>(bf, f32, f32Mask);
-        StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst, bf, b16All);
+        StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst, bf, storeMask);
     }
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 }
@@ -11579,7 +11601,7 @@ __simd_vf__ void DequantCmpRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* ou
     auto byteMask = CreateMask<uint8_t, MaskPattern::ALL>();
     for (uint16_t row = 0; row < rows; ++row) {
         auto* record = raw + row * UB_CMP_BYTES_C;
-        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 64);
+        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 32);
         auto* dst = out + row * 512;
         #pragma unroll
         for (uint16_t col = 0; col < 512; col += 128) {
@@ -11673,7 +11695,7 @@ def dequant_records_kernel(
     out_dtype = tla.Float16 if tla.const_expr(f16) else tla.BFloat16
     ub_rec = tla.allocate(tile_rows * ub_bytes, tla.UInt8, tla.AddressSpace.ub, 256)
     ub_out = tla.allocate(tile_rows * D, out_dtype, tla.AddressSpace.ub, 256)
-    ub_scale = tla.allocate(tile_rows * 64, tla.UInt16, tla.AddressSpace.ub, 256)
+    ub_scale = tla.allocate(tile_rows * 32, tla.UInt16, tla.AddressSpace.ub, 256)
     gm_rec = _row_major(records.ptr, total, gm_bytes)
     gm_out = _row_major(out.ptr, total, D)
     ub_in = _row_major(ub_rec, tile_rows, ub_bytes)
@@ -11690,8 +11712,11 @@ def dequant_records_kernel(
                 live = tile_rows
             m_in.lock(pipe=tla.pipes.MTE2)
             if live == tile_rows:
+                # ub_in 行距是 ub_bytes(544/320)，gm tile 宽 gm_bytes(528/288)；
+                # 整块拷贝必须取 ub_in 的 gm_bytes 宽子 tile，否则形状不一致。
                 tla.copy(
-                    ub_in,
+                    tla.get_tile(ub_in, tla.make_coord(0, 0),
+                                 tla.make_shape(tile_rows, gm_bytes)),
                     tla.get_tile(gm_rec, tla.make_coord(base, 0),
                                  tla.make_shape(tile_rows, gm_bytes)),
                 )
