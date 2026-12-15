@@ -5205,9 +5205,8 @@ def _prefetch_decode_half(
             shift = int(page).bit_length() - 1 if int(page) & (int(page) - 1) == 0 else 0
             mask = int(page) - 1
             if tla.const_expr(fp4):
-                # FP4 rows are 320 B, so both halves pack contiguously instead of
-                # using the 32x raw-bank split of the FP8 layout. The block
-                # table lives in UB so the per-row address has no GM load or divide.
+                # FP4 GM 记录 288B，按 FP4_RAW_PITCH=512 写入 UB 连续 bank。
+                # 块表常驻 UB，逐行寻址无需 GM load / divide。
                 _gather_fp4_run_or_pairs(left, source, index_ptr, table,
                                          bufs.ub_phy_bt, count, page, shift, mask, count,
                                          FP4_RAW_PITCH, int(bufs.bt_in_gm), int(topk_value_mode == 2))
@@ -5223,10 +5222,8 @@ def _prefetch_decode_half(
                                              count - 32, record_bytes, 1, int(topk_value_mode == 2))
     else:
         if tla.const_expr(fp4):
-            # Dense FP4 tiles are 320 B/row.  The packed-record reader already
-            # stores every row into one contiguous bank (`left`), which is what
-            # `_insert_prefetched_decode_tile` expects, so load the whole half in
-            # a single run instead of the 32-row FP8 split.
+            # Dense FP4 GM 记录 288B/行，写入 UB 时按 512B 行距（与
+            # convert/pack 的 in_pitch 一致），整半区块存到 `left` 连续 bank。
             _single_query_load_records32(left, source, table, leaf + first, count, page)
         else:
             rows0 = count if count < 32 else 32
@@ -8234,38 +8231,28 @@ static constexpr CastTrait fp4_expand = {RegLayout::ZERO, SatMode::UNKNOWN,
                                   MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 
 // Convert 32 E4M3 group scales at +256 into BF16 at +288 inside each 512B UB row.
-// Separate SIMD function: scalar stores must not share a function with the FP4 vector Cast.
+// Vectorized: hardware fp8->f32->bf16 handles normals, subnormals and NaN exactly.
+// The 64-byte load covers 32 valid scales plus padding within the 512B row.
+__simd_callee__ inline void ConvertFp4ScalesRow(__ubuf__ uint8_t* src,
+                                                __ubuf__ bfloat16_t* dst) {
+    auto f32Mask = CreateMask<float, MaskPattern::ALL>();
+    auto b16All = CreateMask<bfloat16_t, MaskPattern::ALL>();
+    RegTensor<fp8_e4m3fn_t> f8;
+    RegTensor<float> val;
+    RegTensor<bfloat16_t> out;
+    LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
+        f8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(src));
+    Cast<float, fp8_e4m3fn_t, expand>(val, f8, f32Mask);
+    Cast<bfloat16_t, float, narrow>(out, val, f32Mask);
+    StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst, out, b16All);
+}
+
 __simd_vf__ void ConvertFp4ScalesBatch(__ubuf__ uint8_t* raw, int32_t rows, int32_t in_pitch) {
     for (int32_t row = 0; row < rows; ++row) {
         auto* base = raw + row * in_pitch;
-        auto* src = reinterpret_cast<__ubuf__ uint8_t*>(base + 256);
-        auto* dst = reinterpret_cast<__ubuf__ uint16_t*>(base + 288);
-        #pragma unroll
-        for (uint16_t i = 0; i < 32; ++i) {
-            uint8_t b = src[i];
-            uint16_t sg = static_cast<uint16_t>((b >> 7) & 1);
-            uint16_t eg = static_cast<uint16_t>((b >> 3) & 0xF);
-            uint16_t mg = static_cast<uint16_t>(b & 0x7);
-            uint16_t bf;
-            if (eg == 0) {
-                if (mg == 0) {
-                    bf = 0;
-                } else {
-                    uint16_t mm = mg;
-                    int16_t sh = 0;
-                    while (mm < 8) { mm = static_cast<uint16_t>(mm << 1); ++sh; }
-                    bf = static_cast<uint16_t>((127 - sh - 6) << 7) |
-                         static_cast<uint16_t>((mm - 8) << 4);
-                }
-            } else {
-                bf = static_cast<uint16_t>((eg + 120) << 7) |
-                     static_cast<uint16_t>(mg << 4);
-            }
-            bf = static_cast<uint16_t>(bf | (sg << 15));
-            dst[i] = bf;
-        }
+        ConvertFp4ScalesRow(base + 256, reinterpret_cast<__ubuf__ bfloat16_t*>(base + 288));
     }
-    LocalMemBar<MemType::SCALAR_STORE, MemType::VEC_LOAD>();
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 }
 
 extern "C" [aicore] __attribute__((always_inline)) void convert_fp4_scales_batch(
@@ -8365,9 +8352,10 @@ template <bool Pow2, bool GmTable>
     auto* out = reinterpret_cast<__ubuf__ uint8_t *>(dst);
     auto* in = reinterpret_cast<__gm__ uint8_t *>(src);
     auto* bt = reinterpret_cast<__gm__ int32_t *>(table);
-    // GM 记录 288B，UB 行距 320B（32B 对齐）；逐行 DMA。
+    // GM 记录 288B，UB 行距 512B（与 FP4_RAW_PITCH 及 convert/pack 的 in_pitch 一致）；
+    // 单条 strided DMA 搬运 count 行。
     constexpr uint32_t gm_row_bytes = GM_CMP_BYTES_C;
-    constexpr uint32_t ub_row_bytes = UB_CMP_BYTES_C;
+    constexpr uint32_t ub_row_bytes = 512;
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     for (int32_t done = 0; done < rows;) {
         int32_t logical_row = start + done;
@@ -8379,12 +8367,10 @@ template <bool Pow2, bool GmTable>
         }
         int32_t physical_page = bt[page] >= 0 ? bt[page] : 0;
         uint64_t offset = (uint64_t)physical_page * page_size + row;
-        for (int32_t k = 0; k < count; ++k) {
-            copy_gm_to_ubuf_align_v2(out + (done + k) * ub_row_bytes,
-                                     in + (offset + k) * gm_row_bytes,
-                                     0, 1, gm_row_bytes, 0, 0, false, 4,
-                                     gm_row_bytes, gm_row_bytes);
-        }
+        copy_gm_to_ubuf_align_v2(out + done * ub_row_bytes,
+                                 in + offset * gm_row_bytes,
+                                 0, count, gm_row_bytes, 0, 0, false, 4,
+                                 gm_row_bytes, ub_row_bytes);
         done += count;
     }
 }
@@ -8641,36 +8627,65 @@ __simd_callee__ inline void DecodeBlockOri(
 }
 
 // 528B UE8M0 scale: 8x uint16 packed, each = E_even(lo u8)|E_odd(hi u8).
-// BF16 bit pattern of scale 2^(E-127) is exactly (E<<7) -- no exp needed.
-// Old path: 128 columns -> 4 scales from base=Start/32 (bf16 array).
-// Packed path: 2 scales per uint16, so base=Start/64; take 2 packed uint16,
-// split into 4 BF16 scale values broadcast to 32 lanes each (same as E2B+Interleave).
+// BF16 bit pattern of scale 2^(E-127) is (E<<7); E==0 maps to 2^-127 (0x0040).
+// A 256-column segment needs 8 scales (4 packed uint16 at base=Start/64):
+// first 128 cols use g0..g3, next 128 use g4..g7, each broadcast to 32 lanes
+// by three Selects with quarter/half masks built once in PackFp8KvOri.
 __simd_callee__ inline void LoadScalePairOri(
     RegTensor<bfloat16_t>& s0, RegTensor<bfloat16_t>& s1,
-    __ubuf__ uint16_t* sbase, int32_t base) {
-    auto mask16 = CreateMask<uint16_t, MaskPattern::ALL>();
-    RegTensor<uint16_t> pw0, pw1, lo0, hi0, lo1, hi1, m8;
+    __ubuf__ uint16_t* sbase, int32_t base,
+    MaskReg mask16, MaskReg lt32, MaskReg lt64, MaskReg lt96) {
+    RegTensor<uint16_t> pw0, pw1, pw2, pw3, m8;
     Duplicate(m8, static_cast<uint16_t>(0x00FF));
     LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw0, sbase + base);
     LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw1, sbase + base + 1);
+    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw2, sbase + base + 2);
+    LoadAlign<uint16_t, LoadDist::DIST_BRC_B16>(pw3, sbase + base + 3);
+    RegTensor<uint16_t> lo0, hi0, lo1, hi1, lo2, hi2, lo3, hi3;
     And(lo0, pw0, m8, mask16);
     And(lo1, pw1, m8, mask16);
+    And(lo2, pw2, m8, mask16);
+    And(lo3, pw3, m8, mask16);
     ShiftRights(hi0, pw0, static_cast<int16_t>(8), mask16);
     ShiftRights(hi1, pw1, static_cast<int16_t>(8), mask16);
+    ShiftRights(hi2, pw2, static_cast<int16_t>(8), mask16);
+    ShiftRights(hi3, pw3, static_cast<int16_t>(8), mask16);
     ShiftLefts(lo0, lo0, static_cast<int16_t>(7), mask16);
     ShiftLefts(lo1, lo1, static_cast<int16_t>(7), mask16);
+    ShiftLefts(lo2, lo2, static_cast<int16_t>(7), mask16);
+    ShiftLefts(lo3, lo3, static_cast<int16_t>(7), mask16);
     ShiftLefts(hi0, hi0, static_cast<int16_t>(7), mask16);
     ShiftLefts(hi1, hi1, static_cast<int16_t>(7), mask16);
-    // 4 scales: lo0=g0, hi0=g1, lo1=g2, hi1=g3. Each reg is one scalar
-    // broadcast to all lanes; use Select with a quarter mask for 128-column tile.
-    auto q0 = CreateMask<bfloat16_t, MaskPattern::Q>();
-    RegTensor<bfloat16_t> b0 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo0);
-    RegTensor<bfloat16_t> b1 = reinterpret_cast<RegTensor<bfloat16_t>&>(hi0);
-    RegTensor<bfloat16_t> b2 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo1);
-    RegTensor<bfloat16_t> b3 = reinterpret_cast<RegTensor<bfloat16_t>&>(hi1);
-    // s0 = first 64 cols: [b0 x32, b1 x32]; s1 = next 64: [b2 x32, b3 x32]
-    Select(s0, b0, b1, q0);
-    Select(s1, b2, b3, q0);
+    ShiftLefts(hi2, hi2, static_cast<int16_t>(7), mask16);
+    ShiftLefts(hi3, hi3, static_cast<int16_t>(7), mask16);
+    RegTensor<uint16_t> t01, t23;
+    Select(t01, lo0, hi0, lt32);
+    Select(t23, lo1, hi1, lt96);
+    Select(lo0, t01, t23, lt64);
+    Select(t01, lo2, hi2, lt32);
+    Select(t23, lo3, hi3, lt96);
+    Select(lo2, t01, t23, lt64);
+    MaskReg z0, z1;
+    Compares<uint16_t, AscendC::CMPMODE::EQ>(z0, lo0, static_cast<uint16_t>(0), mask16);
+    Compares<uint16_t, AscendC::CMPMODE::EQ>(z1, lo2, static_cast<uint16_t>(0), mask16);
+    RegTensor<uint16_t> sub;
+    Duplicate(sub, static_cast<uint16_t>(0x0040));
+    Select(lo0, sub, lo0, z0);
+    Select(lo2, sub, lo2, z1);
+    s0 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo0);
+    s1 = reinterpret_cast<RegTensor<bfloat16_t>&>(lo2);
+}
+
+__simd_callee__ inline void PackOriTile(
+    __ubuf__ bfloat16_t* out, __ubuf__ uint8_t* record, int16_t col, int16_t start,
+    uint16_t pitch, uint16_t row, RegTensor<bfloat16_t>& scale,
+    MaskReg mask8, MaskReg mask32, MaskReg all) {
+    RegTensor<bfloat16_t> value;
+    DecodeBlockOri(value, record, col, mask8, mask32);
+    Mul(value, value, scale, all);
+    auto* dst = out + (col - start) * pitch + row * 16;
+    StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
+        dst, value, pitch, 1, all);
 }
 
 template <int Start, int End>
@@ -8679,22 +8694,29 @@ __simd_vf__ void PackFp8KvOri(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
     auto all = CreateMask<bfloat16_t, MaskPattern::ALL>();
     auto mask8 = CreateMask<uint8_t, MaskPattern::ALL>();
     auto mask32 = CreateMask<uint32_t, MaskPattern::ALL>();
+    auto mask16 = CreateMask<uint16_t, MaskPattern::ALL>();
+    uint32_t c32 = 32, c64 = 64, c96 = 96;
+    MaskReg lt32 = UpdateMask<uint16_t>(c32);
+    MaskReg lt64 = UpdateMask<uint16_t>(c64);
+    MaskReg lt96 = UpdateMask<uint16_t>(c96);
     RegTensor<bfloat16_t> zero;
     Duplicate(zero, 0);
     for (uint16_t r = 0; r < rows; ++r) {
         auto* record = in + r * 544;
         auto* sbase = reinterpret_cast<__ubuf__ uint16_t*>(record + 512);
         RegTensor<bfloat16_t> s0, s1;
-        LoadScalePairOri(s0, s1, sbase, Start / 64);
-        #pragma unroll
-        for (int16_t col = Start; col < End; col += 128) {
-            RegTensor<bfloat16_t> value;
-            DecodeBlockOri(value, record, col, mask8, mask32);
-            auto& scale = (col == Start) ? s0 : s1;
-            Mul(value, value, scale, all);
-            auto* dst = out + (col - Start) * pitch + r * 16;
-            StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
-                dst, value, pitch, 1, all);
+        LoadScalePairOri(s0, s1, sbase, Start / 64, mask16, lt32, lt64, lt96);
+        PackOriTile(out, record, Start, Start, pitch, r, s0, mask8, mask32, all);
+        if constexpr (End - Start > 128) {
+            PackOriTile(out, record, Start + 128, Start, pitch, r, s1, mask8, mask32, all);
+        }
+        if constexpr (End - Start > 256) {
+            RegTensor<bfloat16_t> s2, s3;
+            LoadScalePairOri(s2, s3, sbase, (Start + 256) / 64, mask16, lt32, lt64, lt96);
+            PackOriTile(out, record, Start + 256, Start, pitch, r, s2, mask8, mask32, all);
+            if constexpr (End - Start > 384) {
+                PackOriTile(out, record, Start + 384, Start, pitch, r, s3, mask8, mask32, all);
+            }
         }
     }
     for (uint16_t r2 = rows; r2 < padded_rows; ++r2) {
@@ -8740,12 +8762,11 @@ extern "C" {
         int32_t physical_page = bt[page] >= 0 ? bt[page] : 0;
         uint64_t offset = (uint64_t)physical_page * page_size + row;
         // 相邻 query 的 128 窗口只平移一行，ORI 在 L2 内高度复用：走普通缓存。
-        for (int32_t k = 0; k < count; ++k) {
-            copy_gm_to_ubuf_align_v2(out + (done + k) * ub_row_bytes,
-                                     in + (offset + k) * gm_row_bytes,
-                                     0, 1, gm_row_bytes, 0, 0, false, 0,
-                                     gm_row_bytes, gm_row_bytes);
-        }
+        // 一条 strided DMA 完成 count 行（GM 528B -> UB 544B 行距）。
+        copy_gm_to_ubuf_align_v2(out + done * ub_row_bytes,
+                                 in + offset * gm_row_bytes,
+                                 0, count, gm_row_bytes, 0, 0, false, 0,
+                                 gm_row_bytes, ub_row_bytes);
         done += count;
     }
 }
@@ -9791,7 +9812,8 @@ def attention_run(
         raise ValueError("non-paged Q and KV layouts must match")
     ori_records = int(fused_dequant) & 2 == 2
     cmp_records = int(fused_dequant) & 1 == 1
-    ori_record_bytes = int(ori_kv.shape[-1]) if ori_records else GM_ORI_BYTES
+    ori_gm_bytes = int(ori_kv.shape[-1]) if ori_records else GM_ORI_BYTES
+    ori_record_bytes = ORI_REC_BYTES
     if ori_records or cmp_records:
         for _name, _kv, _flag in (
             ("ori_kv", ori_kv, ori_records), ("cmp_kv", cmp_kv, cmp_records),
@@ -10053,7 +10075,7 @@ def attention_run(
         lse_flat = torch.empty(run_rows * heads, dtype=f32, device=device)
     q_rows_flat = _select_rows(q.reshape(total_rows, heads * HEAD_DIM), q_rows_idx)
     q2 = q_rows_flat.reshape(-1, HEAD_DIM).contiguous()
-    kv_width = ori_record_bytes if ori_records else HEAD_DIM
+    kv_width = ori_gm_bytes if ori_records else HEAD_DIM
     kv2 = _bind_record_destination(ori_kv, kv_width, kv_rows_idx)
     if q_rows_idx is not None:
         out_pack = torch.empty(run_rows, heads * HEAD_DIM, dtype=output.dtype, device=device)
@@ -11489,6 +11511,14 @@ __simd_callee__ inline RegTensor<TOut> DecodeChunkOri(
     ShiftRights(hi, pw, static_cast<int16_t>(8), mask16);
     ShiftLefts(lo, lo, static_cast<int16_t>(7), mask16);
     ShiftLefts(hi, hi, static_cast<int16_t>(7), mask16);
+    // E==0 means 2^-127, which is the BF16 subnormal 0x0040 (not zero).
+    MaskReg zlo, zhi;
+    Compares<uint16_t, AscendC::CMPMODE::EQ>(zlo, lo, static_cast<uint16_t>(0), mask16);
+    Compares<uint16_t, AscendC::CMPMODE::EQ>(zhi, hi, static_cast<uint16_t>(0), mask16);
+    RegTensor<uint16_t> sub;
+    Duplicate(sub, static_cast<uint16_t>(0x0040));
+    Select(lo, sub, lo, zlo);
+    Select(hi, sub, hi, zhi);
     RegTensor<bfloat16_t> s16a = reinterpret_cast<RegTensor<bfloat16_t>&>(lo);
     RegTensor<bfloat16_t> s16b = reinterpret_cast<RegTensor<bfloat16_t>&>(hi);
     RegTensor<float> sa, sb;
@@ -11520,39 +11550,27 @@ __simd_vf__ void DequantOriRowsNd(__ubuf__ uint8_t* raw, __ubuf__ TOut* out,
 }
 
 // 288B：256B packed FP4（512 个值，偶数位在低 nibble）+ 32 个 uint8 E4M3 group16 scale。
-// Convert 32 E4M3 group-scale bytes per row into BF16 in a separate UB buffer.
-// Kept in its own SIMD function so scalar stores do not disturb the FP4 vector Cast.
+// Convert 32 E4M3 group-scale bytes per row into BF16 scales in a separate UB
+// buffer via the hardware fp8->f32->bf16 cast (covers subnormals and NaN exactly).
+// Output row pitch is 64 uint16 (128B) because the vector path stores 64 BF16
+// values per row; only the first 32 are consumed by DequantCmpRowsNd.
 __simd_vf__ void ConvertCmpScalesBatch(__ubuf__ uint8_t* raw,
                                        __ubuf__ uint16_t* scale_buf, int32_t rows) {
+    auto f32Mask = CreateMask<float, MaskPattern::ALL>();
+    auto b16All = CreateMask<bfloat16_t, MaskPattern::ALL>();
     for (int32_t row = 0; row < rows; ++row) {
-        auto* src = reinterpret_cast<__ubuf__ uint8_t*>(raw + row * UB_CMP_BYTES_C + 256);
-        auto* dst = scale_buf + row * 32;
-        #pragma unroll
-        for (uint16_t i = 0; i < 32; ++i) {
-            uint8_t b = src[i];
-            uint16_t sg = static_cast<uint16_t>((b >> 7) & 1);
-            uint16_t eg = static_cast<uint16_t>((b >> 3) & 0xF);
-            uint16_t mg = static_cast<uint16_t>(b & 0x7);
-            uint16_t bf;
-            if (eg == 0) {
-                if (mg == 0) {
-                    bf = 0;
-                } else {
-                    uint16_t mm = mg;
-                    int16_t sh = 0;
-                    while (mm < 8) { mm = static_cast<uint16_t>(mm << 1); ++sh; }
-                    bf = static_cast<uint16_t>((127 - sh - 6) << 7) |
-                         static_cast<uint16_t>((mm - 8) << 4);
-                }
-            } else {
-                bf = static_cast<uint16_t>((eg + 120) << 7) |
-                     static_cast<uint16_t>(mg << 4);
-            }
-            bf = static_cast<uint16_t>(bf | (sg << 15));
-            dst[i] = bf;
-        }
+        auto* src = raw + row * UB_CMP_BYTES_C + 256;
+        auto* dst = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 64);
+        RegTensor<fp8_e4m3fn_t> f8;
+        RegTensor<float> f32;
+        RegTensor<bfloat16_t> bf;
+        LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
+            f8, reinterpret_cast<__ubuf__ fp8_e4m3fn_t*>(src));
+        Cast<float, fp8_e4m3fn_t, expand_ori>(f32, f8, f32Mask);
+        Cast<bfloat16_t, float, narrow_ori>(bf, f32, f32Mask);
+        StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(dst, bf, b16All);
     }
-    LocalMemBar<MemType::SCALAR_STORE, MemType::VEC_LOAD>();
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 }
 
 __simd_vf__ void DequantCmpRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* out,
@@ -11561,7 +11579,7 @@ __simd_vf__ void DequantCmpRowsNd(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_t* ou
     auto byteMask = CreateMask<uint8_t, MaskPattern::ALL>();
     for (uint16_t row = 0; row < rows; ++row) {
         auto* record = raw + row * UB_CMP_BYTES_C;
-        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 32);
+        auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(scale_buf + row * 64);
         auto* dst = out + row * 512;
         #pragma unroll
         for (uint16_t col = 0; col < 512; col += 128) {
@@ -11655,7 +11673,7 @@ def dequant_records_kernel(
     out_dtype = tla.Float16 if tla.const_expr(f16) else tla.BFloat16
     ub_rec = tla.allocate(tile_rows * ub_bytes, tla.UInt8, tla.AddressSpace.ub, 256)
     ub_out = tla.allocate(tile_rows * D, out_dtype, tla.AddressSpace.ub, 256)
-    ub_scale = tla.allocate(tile_rows * 32, tla.UInt16, tla.AddressSpace.ub, 256)
+    ub_scale = tla.allocate(tile_rows * 64, tla.UInt16, tla.AddressSpace.ub, 256)
     gm_rec = _row_major(records.ptr, total, gm_bytes)
     gm_out = _row_major(out.ptr, total, D)
     ub_in = _row_major(ub_rec, tile_rows, ub_bytes)
