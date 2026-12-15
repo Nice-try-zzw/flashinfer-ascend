@@ -4343,23 +4343,25 @@ def _stage_paged_records_chunk(
     for i in static_range(1, KV_UNIT):
         delta = offs[i] - offs[0] - tla.Int64(i * GM_ORI_BYTES)
         stray = stray + (delta >= tla.Int64(1)).to(tla.Int64) + (delta <= tla.Int64(-1)).to(tla.Int64)
+    # raw_buffer 行距是 ORI_REC_BYTES=544，而 528B 记录只有 16B 对齐。
+    # pair_gm_to_ub 的 DataCopyPad 硬编码 dstStride=0 且要求 blockLen 32B 对齐，
+    # 连续写入会把 KV_UNIT 行压成 528*KV_UNIT 字节、破坏 544 行距。
+    # 统一改用带行距的 tla.copy（与 fallback 分支同构），避免 dstStride 问题。
     if stray == tla.Int64(0):
-        pair_gm_to_ub(
-            tla.recast_ptr(kv_tensor.ptr + offs[0], dtype=tla.UInt8),
-            tla.recast_ptr(raw_buffer, dtype=tla.UInt8), rec_bytes, tla.Int64(0), tla.Int64(0),
-            tla.Int64(KV_UNIT),
+        gm_full = _matrix_tensor(
+            kv_tensor.ptr + offs[0], KV_UNIT, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
         )
+        tla.copy(_matrix_view(raw, 0, 0, KV_UNIT, GM_ORI_BYTES), gm_full)
     else:
         for p in static_range(KV_UNIT // 2):
             row_a = 2 * p
             off0 = offs[row_a]
             off1 = offs[row_a + 1]
             if off1 == off0 + rec_bytes:
-                pair_gm_to_ub(
-                    tla.recast_ptr(kv_tensor.ptr + off0, dtype=tla.UInt8),
-                    tla.recast_ptr(raw_buffer, dtype=tla.UInt8), rec_bytes, tla.Int64(0),
-                    tla.Int64(row_a * ORI_REC_BYTES), tla.Int64(2),
+                gm_pair = _matrix_tensor(
+                    kv_tensor.ptr + off0, 2, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
                 )
+                tla.copy(_matrix_view(raw, row_a, 0, 2, GM_ORI_BYTES), gm_pair)
             else:
                 gm_a = _matrix_tensor(
                     kv_tensor.ptr + off0, 1, GM_ORI_BYTES, GM_ORI_BYTES, 1, tla.arch.RowMajor
@@ -11690,8 +11692,11 @@ def dequant_records_kernel(
                 live = tile_rows
             m_in.lock(pipe=tla.pipes.MTE2)
             if live == tile_rows:
+                # ub_in 行距是 ub_bytes(544/320)，gm tile 宽 gm_bytes(528/288)；
+                # 整块拷贝必须取 ub_in 的 gm_bytes 宽子 tile，否则形状不一致。
                 tla.copy(
-                    ub_in,
+                    tla.get_tile(ub_in, tla.make_coord(0, 0),
+                                 tla.make_shape(tile_rows, gm_bytes)),
                     tla.get_tile(gm_rec, tla.make_coord(base, 0),
                                  tla.make_shape(tile_rows, gm_bytes)),
                 )
