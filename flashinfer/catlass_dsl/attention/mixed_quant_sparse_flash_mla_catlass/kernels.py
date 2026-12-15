@@ -341,10 +341,7 @@ class Bufs:
     bt_in_gm: object
     ub_phy_addr: object
     ub_idx_ring: object
-    ub_bc_prev: object
-    ub_bc_max: object
-    ub_bc_sum: object
-    ub_bc_w: object
+    ub_pow2_rows: object
     q_rows: object
     p_stride: object
     kv_slots: object
@@ -524,7 +521,7 @@ def alloc_buffers(
     cached_ori_columns: tla.Constexpr[int] = D_CHUNK, alias_query: tla.Constexpr[bool] = False,
     query_columns: tla.Constexpr[int] = 0, key_columns: tla.Constexpr[int] = HEAD_DIM,
     q_rows: tla.Constexpr[int] = Q_ROWS, kv_slots: tla.Constexpr[int] = KV_SLOTS,
-    seg_out: tla.Constexpr[bool] = False,
+    seg_out: tla.Constexpr[bool] = False, pow2_rows: tla.Constexpr[int] = 0,
 ) -> Bufs:
     l1_p = tla.allocate(
         q_rows * KV_BLOCK * (1 if single_p_l1 else 2), dtype_in, tla.AddressSpace.l1, 512,
@@ -612,13 +609,10 @@ def alloc_buffers(
     # weights.  Every other kernel keeps its previous phy_cap * 2 sizing.
     addr_cap = min(phy_cap * 2, 130)
     ub_phy_addr = _take_ub(ub_arena, addr_cap, tla.Int32, 256)
+    ub_pow2_rows = (
+        _take_ub(ub_arena, pow2_rows, tla.Int32, 256) if tla.const_expr(pow2_rows > 0) else None
+    )
     ub_idx_ring = _take_ub(ub_arena, IDX_RING_SLOTS * IDX_RING_STRIDE, tla.Int32, 32) if idx_ring else None
-    bc_cap = 1
-    bc_cap8 = 1
-    ub_bc_prev = _take_ub(ub_arena, bc_cap * D_CHUNK, tla.Float32, 256)
-    ub_bc_max = _take_ub(ub_arena, bc_cap8, tla.Float32, 256)
-    ub_bc_sum = _take_ub(ub_arena, bc_cap8, tla.Float32, 256)
-    ub_bc_w = _take_ub(ub_arena, bc_cap8 * 2, tla.Float32, 256)
     return Bufs(
         l1_p=l1_p, l1_q=l1_q, l1_k=l1_k, l1_ori=l1_ori, l0a0=l0a0, l0a1=l0a1, l0b0=l0b0, l0b1=l0b1,
         l0c_s=l0c_s, l0c_o=l0c_o, ub_s=ub_s, ub_p=ub_p, ub_otmp_full=ub_otmp_full, ub_o=ub_o,
@@ -626,8 +620,7 @@ def alloc_buffers(
         ub_kv1=ub_kv1, ub_rec_raw=ub_rec_raw, ub_ori_scale=ub_ori_scale,
         ub_init=ub_init, ub_init_lse=ub_init_lse,
         ub_pv_stats=ub_pv_stats, ub_phy_idx=ub_phy_idx, ub_phy_bt=ub_phy_bt, bt_in_gm=bt_in_gm,
-        ub_phy_addr=ub_phy_addr, ub_idx_ring=ub_idx_ring, ub_bc_prev=ub_bc_prev,
-        ub_bc_max=ub_bc_max, ub_bc_sum=ub_bc_sum, ub_bc_w=ub_bc_w, q_rows=q_rows,
+        ub_phy_addr=ub_phy_addr, ub_idx_ring=ub_idx_ring, ub_pow2_rows=ub_pow2_rows, q_rows=q_rows,
         p_stride=q_rows * KV_BLOCK, kv_slots=kv_slots, seg_out=seg_out,
     )
 
@@ -5159,7 +5152,8 @@ def _decode_raw_banks(bufs, record_bytes: tla.Constexpr[int] = REC_BYTES):
 
 
 @tla.jit
-def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count):
+def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count,
+                            page=1, physical_mode=0):
     # Stage a whole task's sparse indices and block table once.  Every later
     # tile then reads them straight from UB, so no per-tile MTE2 drain is
     # needed and the scalar address loop overlaps the previous gather.
@@ -5173,6 +5167,34 @@ def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count):
                 tla.copy(tla.make_tensor(bufs.ub_phy_bt, bt_view),
                          tla.make_tensor(bt.ptr + seq * table_pages, bt_view))
             _signal_pipe(sync.idx_m2s0)
+            # 整任务索引已驻 UB：一次性用 Vector 批量算出各 tile 半块的逻辑
+            # 行号（Pow2 page + UB 块表），后续 gather 直接读行号，避免每 tile
+            # 的 V->S 同步阻塞 pack 向量流水。
+            if bufs.ub_pow2_rows is not None:
+                shift = (
+                    int(page).bit_length() - 1
+                    if int(page) & (int(page) - 1) == 0 else 0
+                )
+                if shift > 0 and (not bufs.bt_in_gm or physical_mode == 1):
+                    mask = int(page) - 1
+                    n_tiles = (count + KV_BLOCK - 1) // KV_BLOCK
+                    sub = tla.arch.sub_block_idx()
+                    for t in tla.range(n_tiles):
+                        col = t * KV_BLOCK
+                        valid = count - col
+                        valid = valid if valid < KV_BLOCK else tla.as_numeric(KV_BLOCK)
+                        half = (valid + 15) // 16 * 8
+                        first = sub * half
+                        cnt = valid - first
+                        cnt = cnt if cnt < half else half
+                        if cnt > 0:
+                            _precompute_pow2_rows(
+                                bufs.ub_phy_idx + col + first,
+                                bufs.ub_phy_bt,
+                                bufs.ub_pow2_rows + t * (KV_BLOCK // 2),
+                                cnt, shift, mask, physical_mode,
+                            )
+                    tla.set_flag(sync.phy_vs)
 
 
 @tla.jit
@@ -5211,22 +5233,33 @@ def _prefetch_decode_half(
             count0 = count if count < 32 else 32
             shift = int(page).bit_length() - 1 if int(page) & (int(page) - 1) == 0 else 0
             mask = int(page) - 1
+            scratch = tla.recast_ptr(bufs.ub_ori_scale, dtype=tla.Int32)
+            precomp_on = 0
+            if tla.const_expr(fp4) and tla.const_expr(not copy_idx) and bufs.ub_pow2_rows is not None:
+                if int(page) > 1 and (int(page) & (int(page) - 1)) == 0:
+                    if (not bufs.bt_in_gm) or int(topk_value_mode == 2) == 1:
+                        scratch = bufs.ub_pow2_rows + (idx_ub // KV_BLOCK) * (KV_BLOCK // 2)
+                        precomp_on = 1
             if tla.const_expr(fp4):
                 # FP4 GM 记录 288B，按 FP4_RAW_PITCH=512 写入 UB 连续 bank。
                 # 块表常驻 UB，逐行寻址无需 GM load / divide。
                 _gather_fp4_run_or_pairs(left, source, index_ptr, table,
                                          bufs.ub_phy_bt, count, page, shift, mask, count,
-                                         FP4_RAW_PITCH, int(bufs.bt_in_gm), int(topk_value_mode == 2))
+                                         FP4_RAW_PITCH, int(bufs.bt_in_gm),
+                                         int(topk_value_mode == 2), scratch, precomp_on)
             else:
                 # 528B ORI 记录按稀疏索引 gather：左右各 32 行（与稠密读取的
                 # 32x raw-bank 切分一致）。ORI 块表页数大，直接读 GM 块表。
                 _gather_ori_run_or_pairs(left, source, index_ptr, table,
                                          bufs.ub_phy_bt, count0, page, shift, mask, count0,
-                                         record_bytes, 1, int(topk_value_mode == 2))
+                                         record_bytes, 1, int(topk_value_mode == 2),
+                                         scratch, precomp_on)
                 if count > 32:
                     _gather_ori_run_or_pairs(right, source, index_ptr + 32, table,
                                              bufs.ub_phy_bt, count - 32, page, shift, mask,
-                                             count - 32, record_bytes, 1, int(topk_value_mode == 2))
+                                             count - 32, record_bytes, 1,
+                                             int(topk_value_mode == 2),
+                                             scratch + 32, precomp_on)
     else:
         if tla.const_expr(fp4):
             # Dense FP4 GM 记录 288B/行，写入 UB 时按 512B 行距（与
@@ -5253,12 +5286,14 @@ def _prefetch_decode_tile(
         if bank == 0:
             _prefetch_decode_half(
                 sync, bufs, kv, idx, table, table_width, page, idx0, leaf, valid, sparse, banks[0],
-                banks[1], sync.m_dq_rec0, fp4, idx_ub, copy_idx, record_bytes, topk_value_mode=topk_value_mode,
+                banks[1], sync.m_dq_rec0, fp4, idx_ub, copy_idx, record_bytes,
+                topk_value_mode=topk_value_mode,
             )
         else:
             _prefetch_decode_half(
                 sync, bufs, kv, idx, table, table_width, page, idx0, leaf, valid, sparse, banks[2],
-                banks[3], sync.m_dq_rec1, fp4, idx_ub, copy_idx, record_bytes, topk_value_mode=topk_value_mode,
+                banks[3], sync.m_dq_rec1, fp4, idx_ub, copy_idx, record_bytes,
+                topk_value_mode=topk_value_mode,
             )
 
 
@@ -5461,6 +5496,12 @@ def _csa_decode_schedule(
         steps = 2 if takes_split else 1
     bulk = kv_prefix_ready is not None
     input_ahead = fixed and bulk
+    precomp_active = (
+        tla.const_expr(cmp_fp4) and tla.const_expr(not dense_cmp)
+        and bufs.ub_pow2_rows is not None
+        and int(cmp_page) > 1 and (int(cmp_page) & (int(cmp_page) - 1)) == 0
+        and ((not bufs.bt_in_gm) or int(topk_value_mode == 2) == 1)
+    )
     raw_banks = _decode_raw_banks(bufs, record_bytes) if input_ahead else None
     ori_span = cu_kv[1] if uniform_ori else 0
     cmp_span = cu_cmp[1] if uniform_cmp else 0
@@ -5600,17 +5641,22 @@ def _csa_decode_schedule(
                                 sync, bufs, raw_banks, ori_kv, idx, 0, ori_bt, seq, ori_pages,
                                 ori_page, lo, visible, False, bank, record_bytes=record_bytes, topk_value_mode=topk_value_mode,
                             )
-                    _pack_prefetched_decode_tile(
-                        sync, bufs, raw_banks, current_count, slot, bank, kv_prefix_ready, cmp_fp4,
-                        i >= ori_tiles, record_bytes,
-                    )
-                    # Publish current K before the next sparse-index DMA can wait on Scalar.
                     if tla.const_expr(cmp_fp4) and tla.const_expr(not dense_cmp):
                         if i == 0:
                             _preload_decode_indices(
                                 sync, bufs, idx, cmp_bt, seq, cmp_pages, task * idx_width,
-                                cmp_count,
+                                cmp_count, page=cmp_page,
+                                physical_mode=int(topk_value_mode == 2),
                             )
+                    _pack_prefetched_decode_tile(
+                        sync, bufs, raw_banks, current_count, slot, bank, kv_prefix_ready, cmp_fp4,
+                        i >= ori_tiles, record_bytes,
+                    )
+                    if precomp_active:
+                        if i == 0:
+                            if cmp_count > 0:
+                                with tla.vector():
+                                    tla.wait_flag(sync.phy_vs)
                     _prefetch_next_decode_input(
                         sync, bufs, raw_banks, cmp_kv, ori_kv, idx, topk, cmp_bt, ori_bt, cu_kv,
                         ori_span, task, task + (1 if tla.const_expr(batched) else core_count),
@@ -5816,6 +5862,10 @@ def sparse_flash_mla_csa_batched_kernel(
         dtype, phy=idx_width if cmp_fp4 else KV_BLOCK // 2, phy_bt=cmp_pages, bt_gm_ok=True,
         kv_pad=2, sink_cap=VL, kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT, stat_pad=VL - rows,
         keep_q=True, one_ub_score=bulk, split_decode_k=bulk, decode_scales=True,
+        pow2_rows=(
+            ((idx_width + KV_BLOCK - 1) // KV_BLOCK) * (KV_BLOCK // 2)
+            if cmp_fp4 else 0
+        ),
     )
     init_sync(sync, pre_phy_vs=False, pre_idx_ring=False)
     # The 64-dim score loop and its PV ping-pong use the two extra CUBE->MTE1
@@ -8291,10 +8341,10 @@ __simd_vf__ void ConvertOriScalesBatch(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_
     RegTensor<uint32_t> m8, sub;
     Duplicate(m8, 0x000000FFu);
     Duplicate(sub, 0x00000040u);
+    auto* src = raw + 512;
+    auto* dst = scales;
     #pragma unroll 4
     for (int32_t r = 0; r < rows; ++r) {
-        auto* src = raw + r * UB_ORI_BYTES_C + 512;
-        auto* dst = scales + r * 16;
         RegTensor<fp8_e4m3fn_t> raw8;
         RegTensor<uint32_t> v;
         LoadAlign<fp8_e4m3fn_t, LoadDist::DIST_UNPACK4_B8>(
@@ -8306,6 +8356,8 @@ __simd_vf__ void ConvertOriScalesBatch(__ubuf__ uint8_t* raw, __ubuf__ bfloat16_
         Select(v, sub, v, z);
         StoreAlign<bfloat16_t, StoreDist::DIST_PACK_B32>(
             dst, reinterpret_cast<RegTensor<bfloat16_t>&>(v), storeMask);
+        src += UB_ORI_BYTES_C;
+        dst += 16;
     }
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 }
@@ -8314,6 +8366,51 @@ extern "C" [aicore] __attribute__((always_inline)) void convert_ori_scales_batch
     uint64_t raw, uint64_t scales, int32_t rows) {
     ConvertOriScalesBatch(reinterpret_cast<__ubuf__ uint8_t*>(raw),
                           reinterpret_cast<__ubuf__ bfloat16_t*>(scales), rows);
+}
+
+// Vector 批量预计算 Pow2 逻辑行号：一次处理 64 个 int32 索引，负索引按 0
+// 处理，查 UB 块表（physical_mode=1 直接取 page）后输出 page_size 对齐的
+// 全局行号。scalar gather 只需读取行号乘记录字节数，免去逐对移位/查表/乘法。
+template <bool Physical>
+__simd_vf__ void PrecomputePow2Rows(__ubuf__ int32_t* idx, __ubuf__ int32_t* table,
+                                    __ubuf__ int32_t* out, int32_t rows,
+                                    int32_t shift, uint32_t mask) {
+    uint32_t rem_i = static_cast<uint32_t>(rows);
+    auto live = UpdateMask<int32_t>(rem_i);
+    uint32_t rem_u = static_cast<uint32_t>(rows);
+    auto liveu = UpdateMask<uint32_t>(rem_u);
+    RegTensor<int32_t> raw, clamped, base;
+    LoadAlign<int32_t>(raw, idx);
+    Maxs(clamped, raw, static_cast<int32_t>(0), live);
+    RegTensor<uint32_t>& u = reinterpret_cast<RegTensor<uint32_t>&>(clamped);
+    RegTensor<uint32_t> pg, inner, m, pgsh, row;
+    Duplicate(m, mask);
+    ShiftRights(pg, u, static_cast<int16_t>(shift), liveu);
+    And(inner, u, m, liveu);
+    if constexpr (Physical) {
+        base = reinterpret_cast<RegTensor<int32_t>&>(pg);
+    } else {
+        Gather(base, table, pg, live);
+    }
+    Maxs(base, base, static_cast<int32_t>(0), live);
+    ShiftLefts(pgsh, reinterpret_cast<RegTensor<uint32_t>&>(base),
+               static_cast<int16_t>(shift), liveu);
+    Or(row, pgsh, inner, liveu);
+    StoreAlign<int32_t>(out, reinterpret_cast<RegTensor<int32_t>&>(row), live);
+}
+
+extern "C" [aicore] __attribute__((always_inline)) void precompute_pow2_rows(
+    uint64_t idx, uint64_t table, uint64_t out, int32_t rows, int32_t shift,
+    uint32_t mask, int32_t physical_mode) {
+    if (physical_mode) {
+        PrecomputePow2Rows<true>(reinterpret_cast<__ubuf__ int32_t*>(idx),
+                                 reinterpret_cast<__ubuf__ int32_t*>(table),
+                                 reinterpret_cast<__ubuf__ int32_t*>(out), rows, shift, mask);
+    } else {
+        PrecomputePow2Rows<false>(reinterpret_cast<__ubuf__ int32_t*>(idx),
+                                  reinterpret_cast<__ubuf__ int32_t*>(table),
+                                  reinterpret_cast<__ubuf__ int32_t*>(out), rows, shift, mask);
+    }
 }
 
 // FP4 记录（GM 288B）：[0,256) 为 512 个 packed fp4（逻辑列序，2/字节），
@@ -8329,8 +8426,10 @@ __simd_vf__ void PackFp4Kv(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
     auto byte_mask = CreateMask<uint8_t, MaskPattern::ALL>();
     RegTensor<bfloat16_t> zero;
     Duplicate(zero, 0);
+    auto* record = in;
+    auto* out_row = out;
+    #pragma unroll 4
     for (uint16_t r = 0; r < rows; ++r) {
-        auto* record = in + r * in_pitch;
         auto* scales = reinterpret_cast<__ubuf__ bfloat16_t*>(record + 288);
         #pragma unroll
         for (uint16_t col = Start; col < End; col += 128) {
@@ -8342,10 +8441,12 @@ __simd_vf__ void PackFp4Kv(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
             RegTensor<bfloat16_t> sc;
             LoadAlign<bfloat16_t, LoadDist::DIST_E2B_B16>(sc, scales + col / 16);
             Mul(val, val, sc, all);
-            auto* dst = out + (col - Start) * pitch + r * 16;
+            auto* dst = out_row + (col - Start) * pitch;
             StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
                 dst, val, pitch, 1, all);
         }
+        record += in_pitch;
+        out_row += 16;
     }
     for (uint16_t r2 = rows; r2 < padded_rows; ++r2) {
         for (uint16_t c = 0; c < End - Start; c += 128) {
@@ -8433,10 +8534,47 @@ template <bool Pow2, bool GmTable>
 
 extern "C++" {
 template <bool Pow2, bool GmTable>
+[aicore] __attribute__((always_inline)) void resolve_row_pair(
+    __ubuf__ uint64_t* pairs, __ubuf__ int32_t* pages_ub, __gm__ int32_t* pages_gm,
+    uint32_t shift, uint32_t mask, uint32_t page_size, int32_t physical_mode,
+    int32_t pair, uint64_t& row_a, uint64_t& row_b) {
+    uint32_t pga, pgb, ina, inb;
+    const uint64_t keys = pairs[pair];
+    const int32_t lo = static_cast<int32_t>(keys);
+    const int32_t hi = static_cast<int32_t>(keys >> 32);
+    const uint32_t pos_a = lo >= 0 ? static_cast<uint32_t>(lo) : 0U;
+    const uint32_t pos_b = hi >= 0 ? static_cast<uint32_t>(hi) : 0U;
+    if constexpr (Pow2) {
+        pga = pos_a >> shift;
+        pgb = pos_b >> shift;
+        ina = pos_a & mask;
+        inb = pos_b & mask;
+    } else {
+        pga = pos_a / page_size;
+        pgb = pos_b / page_size;
+        ina = pos_a - pga * page_size;
+        inb = pos_b - pgb * page_size;
+    }
+    const int32_t pa = physical_mode ? static_cast<int32_t>(pga)
+                                     : (GmTable ? pages_gm[pga] : pages_ub[pga]);
+    const int32_t pb = physical_mode ? static_cast<int32_t>(pgb)
+                                     : (GmTable ? pages_gm[pgb] : pages_ub[pgb]);
+    const uint64_t base_a = pa >= 0 ? static_cast<uint64_t>(pa) : 0ULL;
+    const uint64_t base_b = pb >= 0 ? static_cast<uint64_t>(pb) : 0ULL;
+    if constexpr (Pow2) {
+        row_a = (base_a << shift) + ina;
+        row_b = (base_b << shift) + inb;
+    } else {
+        row_a = base_a * page_size + ina;
+        row_b = base_b * page_size + inb;
+    }
+}
+
+template <bool Pow2, bool GmTable>
 [aicore] __attribute__((always_inline)) void gather_fp4_records(
     uint64_t dst, uint64_t src, uint64_t indices, uint64_t table,
     int32_t rows, uint32_t shift, uint32_t mask, uint32_t page_size,
-    int32_t dst_pitch, int32_t physical_mode) {
+    int32_t dst_pitch, int32_t physical_mode, uint64_t precomp, int32_t use_precomp) {
     auto* output = reinterpret_cast<__ubuf__ uint8_t *>(dst);
     auto* input = reinterpret_cast<__gm__ uint8_t *>(src);
     auto* index = reinterpret_cast<__ubuf__ int32_t *>(indices);
@@ -8446,6 +8584,7 @@ template <bool Pow2, bool GmTable>
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     const int32_t paired = rows > 0 ? (rows & ~1) : 0;
     auto* pairs = reinterpret_cast<__ubuf__ uint64_t *>(index);
+    auto* row_pairs = reinterpret_cast<__ubuf__ uint64_t *>(precomp);
     // 成对读取索引后，两行地址各自独立计算（不保留跨行页缓存依赖），
     // 使编译器可以把 UB 页表读取与 DMA 下发流水起来。
     // 每对按物理地址排序后合成一条 nBurst=2 描述符：srcStride 恒为正，
@@ -8453,38 +8592,22 @@ template <bool Pow2, bool GmTable>
     // 故两行交换安全；这样把随机 gather 的描述符数减半。
     #pragma unroll 4
     for (int32_t i = 0; i < paired; i += 2) {
-        const uint64_t keys = pairs[i / 2];
-        const int32_t lo = static_cast<int32_t>(keys);
-        const int32_t hi = static_cast<int32_t>(keys >> 32);
-        const uint32_t pos_a = lo >= 0 ? static_cast<uint32_t>(lo) : 0U;
-        const uint32_t pos_b = hi >= 0 ? static_cast<uint32_t>(hi) : 0U;
-        uint32_t pga, pgb, ina, inb;
+        uint64_t row_a, row_b;
         if constexpr (Pow2) {
-            pga = pos_a >> shift;
-            pgb = pos_b >> shift;
-            ina = pos_a & mask;
-            inb = pos_b & mask;
+            if (use_precomp) {
+                const uint64_t rows_key = row_pairs[i / 2];
+                row_a = static_cast<uint32_t>(rows_key);
+                row_b = static_cast<uint32_t>(rows_key >> 32);
+            } else {
+                resolve_row_pair<true, GmTable>(pairs, pages_ub, pages_gm, shift, mask,
+                                                page_size, physical_mode, i / 2, row_a, row_b);
+            }
         } else {
-            pga = pos_a / page_size;
-            pgb = pos_b / page_size;
-            ina = pos_a - pga * page_size;
-            inb = pos_b - pgb * page_size;
+            resolve_row_pair<false, GmTable>(pairs, pages_ub, pages_gm, shift, mask,
+                                             page_size, physical_mode, i / 2, row_a, row_b);
         }
-        const int32_t pa = physical_mode ? static_cast<int32_t>(pga)
-                                         : (GmTable ? pages_gm[pga] : pages_ub[pga]);
-        const int32_t pb = physical_mode ? static_cast<int32_t>(pgb)
-                                         : (GmTable ? pages_gm[pgb] : pages_ub[pgb]);
-        uint64_t base_a = pa >= 0 ? static_cast<uint64_t>(pa) : 0ULL;
-        uint64_t base_b = pb >= 0 ? static_cast<uint64_t>(pb) : 0ULL;
-        if constexpr (Pow2) {
-            base_a = (base_a << shift) * bytes;
-            base_b = (base_b << shift) * bytes;
-        } else {
-            base_a = base_a * page_size * bytes;
-            base_b = base_b * page_size * bytes;
-        }
-        const uint64_t a = base_a + ina * bytes;
-        const uint64_t b = base_b + inb * bytes;
+        const uint64_t a = row_a * bytes;
+        const uint64_t b = row_b * bytes;
         const uint64_t first = a < b ? a : b;
         const uint64_t second = a < b ? b : a;
         auto* to = output + i * dst_pitch;
@@ -8504,24 +8627,27 @@ template <bool Pow2, bool GmTable>
 [aicore] __attribute__((always_inline)) void gather_fp4_run_or_pairs(
     uint64_t dst, uint64_t src, uint64_t indices, uint64_t table_gm, uint64_t table,
     int32_t rows, int32_t page_size, uint32_t shift, uint32_t mask, int32_t tile_rows,
-    int32_t dst_pitch, int32_t gm_table, int32_t physical_mode) {
+    int32_t dst_pitch, int32_t gm_table, int32_t physical_mode, uint64_t scratch,
+    int32_t use_precomp) {
     const bool pow2 = shift > 0 && mask + 1 == static_cast<uint32_t>(page_size);
     if (gm_table) {
         if (pow2) {
             gather_fp4_records<true, true>(dst, src, indices, table_gm, rows, shift, mask,
-                                           page_size, dst_pitch, physical_mode);
+                                           page_size, dst_pitch, physical_mode, scratch,
+                                           use_precomp);
         } else {
             gather_fp4_records<false, true>(dst, src, indices, table_gm, rows, shift, mask,
-                                            page_size, dst_pitch, physical_mode);
+                                            page_size, dst_pitch, physical_mode, scratch,
+                                            use_precomp);
         }
         return;
     }
     if (pow2) {
         gather_fp4_records<true, false>(dst, src, indices, table, rows, shift, mask, page_size,
-                                        dst_pitch, physical_mode);
+                                        dst_pitch, physical_mode, scratch, use_precomp);
     } else {
         gather_fp4_records<false, false>(dst, src, indices, table, rows, shift, mask, page_size,
-                                         dst_pitch, physical_mode);
+                                         dst_pitch, physical_mode, scratch, use_precomp);
     }
 }
 
@@ -8559,7 +8685,7 @@ template <bool Pow2, bool GmTable>
 [aicore] __attribute__((always_inline)) void gather_ori_records(
     uint64_t dst, uint64_t src, uint64_t indices, uint64_t table,
     int32_t rows, uint32_t shift, uint32_t mask, uint32_t page_size,
-    int32_t dst_pitch, int32_t physical_mode) {
+    int32_t dst_pitch, int32_t physical_mode, uint64_t precomp, int32_t use_precomp) {
     auto* output = reinterpret_cast<__ubuf__ uint8_t *>(dst);
     auto* input = reinterpret_cast<__gm__ uint8_t *>(src);
     auto* index = reinterpret_cast<__ubuf__ int32_t *>(indices);
@@ -8569,40 +8695,25 @@ template <bool Pow2, bool GmTable>
     set_loop_size_outtoub(1ULL << 21 | 1ULL);
     const int32_t paired = rows > 0 ? (rows & ~1) : 0;
     auto* pairs = reinterpret_cast<__ubuf__ uint64_t *>(index);
+    auto* row_pairs = reinterpret_cast<__ubuf__ uint64_t *>(precomp);
     #pragma unroll 4
     for (int32_t i = 0; i < paired; i += 2) {
-        const uint64_t keys = pairs[i / 2];
-        const int32_t lo = static_cast<int32_t>(keys);
-        const int32_t hi = static_cast<int32_t>(keys >> 32);
-        const uint32_t pos_a = lo >= 0 ? static_cast<uint32_t>(lo) : 0U;
-        const uint32_t pos_b = hi >= 0 ? static_cast<uint32_t>(hi) : 0U;
-        uint32_t pga, pgb, ina, inb;
+        uint64_t row_a, row_b;
         if constexpr (Pow2) {
-            pga = pos_a >> shift;
-            pgb = pos_b >> shift;
-            ina = pos_a & mask;
-            inb = pos_b & mask;
+            if (use_precomp) {
+                const uint64_t rows_key = row_pairs[i / 2];
+                row_a = static_cast<uint32_t>(rows_key);
+                row_b = static_cast<uint32_t>(rows_key >> 32);
+            } else {
+                resolve_row_pair<true, GmTable>(pairs, pages_ub, pages_gm, shift, mask,
+                                                page_size, physical_mode, i / 2, row_a, row_b);
+            }
         } else {
-            pga = pos_a / page_size;
-            pgb = pos_b / page_size;
-            ina = pos_a - pga * page_size;
-            inb = pos_b - pgb * page_size;
+            resolve_row_pair<false, GmTable>(pairs, pages_ub, pages_gm, shift, mask,
+                                             page_size, physical_mode, i / 2, row_a, row_b);
         }
-        const int32_t pa = physical_mode ? static_cast<int32_t>(pga)
-                                         : (GmTable ? pages_gm[pga] : pages_ub[pga]);
-        const int32_t pb = physical_mode ? static_cast<int32_t>(pgb)
-                                         : (GmTable ? pages_gm[pgb] : pages_ub[pgb]);
-        uint64_t base_a = pa >= 0 ? static_cast<uint64_t>(pa) : 0ULL;
-        uint64_t base_b = pb >= 0 ? static_cast<uint64_t>(pb) : 0ULL;
-        if constexpr (Pow2) {
-            base_a = (base_a << shift) * bytes;
-            base_b = (base_b << shift) * bytes;
-        } else {
-            base_a = base_a * page_size * bytes;
-            base_b = base_b * page_size * bytes;
-        }
-        const uint64_t a = base_a + ina * bytes;
-        const uint64_t b = base_b + inb * bytes;
+        const uint64_t a = row_a * bytes;
+        const uint64_t b = row_b * bytes;
         const uint64_t first = a < b ? a : b;
         const uint64_t second = a < b ? b : a;
         auto* to = output + i * dst_pitch;
@@ -8621,24 +8732,27 @@ template <bool Pow2, bool GmTable>
 [aicore] __attribute__((always_inline)) void gather_ori_run_or_pairs(
     uint64_t dst, uint64_t src, uint64_t indices, uint64_t table_gm, uint64_t table,
     int32_t rows, int32_t page_size, uint32_t shift, uint32_t mask, int32_t tile_rows,
-    int32_t dst_pitch, int32_t gm_table, int32_t physical_mode) {
+    int32_t dst_pitch, int32_t gm_table, int32_t physical_mode, uint64_t scratch,
+    int32_t use_precomp) {
     const bool pow2 = shift > 0 && mask + 1 == static_cast<uint32_t>(page_size);
     if (gm_table) {
         if (pow2) {
             gather_ori_records<true, true>(dst, src, indices, table_gm, rows, shift, mask,
-                                           page_size, dst_pitch, physical_mode);
+                                           page_size, dst_pitch, physical_mode, scratch,
+                                           use_precomp);
         } else {
             gather_ori_records<false, true>(dst, src, indices, table_gm, rows, shift, mask,
-                                            page_size, dst_pitch, physical_mode);
+                                            page_size, dst_pitch, physical_mode, scratch,
+                                            use_precomp);
         }
         return;
     }
     if (pow2) {
         gather_ori_records<true, false>(dst, src, indices, table, rows, shift, mask, page_size,
-                                        dst_pitch, physical_mode);
+                                        dst_pitch, physical_mode, scratch, use_precomp);
     } else {
         gather_ori_records<false, false>(dst, src, indices, table, rows, shift, mask, page_size,
-                                         dst_pitch, physical_mode);
+                                         dst_pitch, physical_mode, scratch, use_precomp);
     }
 }
 
@@ -8694,13 +8808,13 @@ __simd_callee__ inline void LoadScalePairOri(
 }
 
 __simd_callee__ inline void PackOriTile(
-    __ubuf__ bfloat16_t* out, __ubuf__ uint8_t* record, int16_t col, int16_t start,
-    uint16_t pitch, uint16_t row, RegTensor<bfloat16_t>& scale,
+    __ubuf__ bfloat16_t* out_row, __ubuf__ uint8_t* record, int16_t col, int16_t start,
+    uint16_t pitch, RegTensor<bfloat16_t>& scale,
     MaskReg mask8, MaskReg mask32, MaskReg all) {
     RegTensor<bfloat16_t> value;
     DecodeBlockOri(value, record, col, mask8, mask32);
     Mul(value, value, scale, all);
-    auto* dst = out + (col - start) * pitch + row * 16;
+    auto* dst = out_row + (col - start) * pitch;
     StoreAlign<bfloat16_t, DataCopyMode::DATA_BLOCK_COPY, PostLiteral::POST_MODE_UPDATE>(
         dst, value, pitch, 1, all);
 }
@@ -8714,23 +8828,28 @@ __simd_vf__ void PackFp8KvOri(__ubuf__ bfloat16_t* out, __ubuf__ uint8_t* in,
     auto mask32 = CreateMask<uint32_t, MaskPattern::ALL>();
     RegTensor<bfloat16_t> zero;
     Duplicate(zero, 0);
+    auto* record = in;
+    auto* scales = scale_buf;
+    auto* out_row = out;
+    #pragma unroll 4
     for (uint16_t r = 0; r < rows; ++r) {
-        auto* record = in + r * 544;
-        auto* scales = scale_buf + r * 16;
         RegTensor<bfloat16_t> s0, s1;
         LoadScalePairOri(s0, s1, scales, Start / 32);
-        PackOriTile(out, record, Start, Start, pitch, r, s0, mask8, mask32, all);
+        PackOriTile(out_row, record, Start, Start, pitch, s0, mask8, mask32, all);
         if constexpr (End - Start > 128) {
-            PackOriTile(out, record, Start + 128, Start, pitch, r, s1, mask8, mask32, all);
+            PackOriTile(out_row, record, Start + 128, Start, pitch, s1, mask8, mask32, all);
         }
         if constexpr (End - Start > 256) {
             RegTensor<bfloat16_t> s2, s3;
             LoadScalePairOri(s2, s3, scales, (Start + 256) / 32);
-            PackOriTile(out, record, Start + 256, Start, pitch, r, s2, mask8, mask32, all);
+            PackOriTile(out_row, record, Start + 256, Start, pitch, s2, mask8, mask32, all);
             if constexpr (End - Start > 384) {
-                PackOriTile(out, record, Start + 384, Start, pitch, r, s3, mask8, mask32, all);
+                PackOriTile(out_row, record, Start + 384, Start, pitch, s3, mask8, mask32, all);
             }
         }
+        record += 544;
+        scales += 16;
+        out_row += 16;
     }
     for (uint16_t r2 = rows; r2 < padded_rows; ++r2) {
         for (int16_t c = 0; c < End - Start; c += 128) {
@@ -8810,6 +8929,15 @@ def _convert_ori_scales_batch(
 ) -> None: ...
 
 
+@tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="precompute_pow2_rows")
+def _precompute_pow2_rows(
+    idx: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
+    table: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
+    out: tla.Pointer[tla.Int32, tla.AddressSpace.ub], rows: tla.Int32, shift: tla.Int32,
+    mask: tla.Int32, physical_mode: tla.Int32,
+) -> None: ...
+
+
 @tla.extern(source=_SINGLE_QUERY_KV_SOURCE, name="pack_ori_decode_k_prefix")
 def _pack_ori_decode_k_prefix(
     dst: tla.Pointer[tla.UInt16, tla.AddressSpace.ub],
@@ -8861,6 +8989,7 @@ def _gather_fp4_run_or_pairs(
     table: tla.Pointer[tla.Int32, tla.AddressSpace.ub], rows: tla.Int32, page_size: tla.Int32,
     page_shift: tla.Int32, page_mask: tla.Int32, tile_rows: tla.Int32, dst_pitch: tla.Int32,
     gm_table: tla.Int32, physical_mode: tla.Int32,
+    scratch: tla.Pointer[tla.Int32, tla.AddressSpace.ub], use_precomp: tla.Int32,
 ) -> None: ...
 
 
@@ -8873,6 +9002,7 @@ def _gather_ori_run_or_pairs(
     table: tla.Pointer[tla.Int32, tla.AddressSpace.ub], rows: tla.Int32, page_size: tla.Int32,
     page_shift: tla.Int32, page_mask: tla.Int32, tile_rows: tla.Int32, dst_pitch: tla.Int32,
     gm_table: tla.Int32, physical_mode: tla.Int32,
+    scratch: tla.Pointer[tla.Int32, tla.AddressSpace.ub], use_precomp: tla.Int32,
 ) -> None: ...
 
 
@@ -8918,8 +9048,8 @@ def _decode_fp4_to_nz(
 
 @tla.jit
 def _insert_decode_chunk(
-    l1, input_ptr, packed_ptr, scales_ptr, kv, indices, table, page_size, start, valid, offset, row,
-    store_rows, sparse, record_lock, packed_lock, slot_free, first_chunk,
+    l1, input_ptr, packed_ptr, scales_ptr, pow2_idx, kv, indices, table, page_size, start, valid,
+    offset, row, store_rows, sparse, record_lock, packed_lock, slot_free, first_chunk,
     dst_pitch: tla.Constexpr[int] = KV_BLOCK, use_run_dma: tla.Constexpr[bool] = False,
     chunk_rows: tla.Constexpr[int] = _DECODE_CHUNK_ROWS,
     record_bytes: tla.Constexpr[int] = REC_BYTES, fp4: tla.Constexpr[bool] = False, phy_bt=None,
@@ -8936,7 +9066,7 @@ def _insert_decode_chunk(
         # 288B FP4 记录按稀疏索引 gather 到 UB，块表已在 ub 内。
         _gather_fp4_run_or_pairs(record, source, indices + offset, table, phy_bt,
                                  count, page_size, 0, page_size - 1, count, FP4_RAW_PITCH,
-                                 bt_in_gm, int(topk_value_mode == 2))
+                                 bt_in_gm, int(topk_value_mode == 2), pow2_idx, 0)
     else:
         _single_query_load_ori_records(record, source, table, start + row, count, page_size)
     record_lock.unlock(pipe=tla.pipes.MTE2)
@@ -8995,8 +9125,9 @@ def gather_decode_kv_to_l1(
             store_rows = store_rows if store_rows < chunk_rows else chunk_rows
             if chunk % 2 == 0:
                 _insert_decode_chunk(
-                    l1, bufs.ub_kv0, bufs.ub_kv1, bufs.ub_ori_scale, kv, bufs.ub_phy_idx, table,
-                    page_size, start, valid, offset, first + offset, store_rows, sparse,
+                    l1, bufs.ub_kv0, bufs.ub_kv1, bufs.ub_ori_scale,
+                    tla.recast_ptr(bufs.ub_ori_scale, dtype=tla.Int32), kv, bufs.ub_phy_idx,
+                    table, page_size, start, valid, offset, first + offset, store_rows, sparse,
                     sync.m_dq_rec0, sync.m_dq_out0, sync.kv_l1_free, chunk == 0,
                     use_run_dma=use_run_dma, chunk_rows=chunk_rows, record_bytes=record_bytes,
                     fp4=fp4, phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm,
@@ -9004,20 +9135,23 @@ def gather_decode_kv_to_l1(
                 )
             elif chunk_rows == 32:
                 _insert_decode_chunk(
-                    l1, bufs.ub_o16, bufs.ub_kv1, bufs.ub_ori_scale, kv, bufs.ub_phy_idx, table,
-                    page_size, start, valid, offset, first + offset, store_rows, sparse, sync.m_o16,
-                    sync.m_dq_out0, sync.kv_l1_free, False, use_run_dma=use_run_dma,
+                    l1, bufs.ub_o16, bufs.ub_kv1, bufs.ub_ori_scale,
+                    tla.recast_ptr(bufs.ub_ori_scale, dtype=tla.Int32), kv, bufs.ub_phy_idx,
+                    table, page_size, start, valid, offset, first + offset, store_rows, sparse,
+                    sync.m_o16, sync.m_dq_out0, sync.kv_l1_free, False, use_run_dma=use_run_dma,
                     chunk_rows=chunk_rows, record_bytes=record_bytes, fp4=fp4,
-                    phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
+                    phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm,
+                    topk_value_mode=topk_value_mode,
                 )
             else:
                 _insert_decode_chunk(
                     l1, bufs.ub_kv0 + _DECODE_CHUNK_ROWS * (record_bytes // 2), bufs.ub_o16,
-                    bufs.ub_ori_scale, kv, bufs.ub_phy_idx, table, page_size, start, valid, offset,
-                    first + offset, store_rows, sparse, sync.m_dq_rec1, sync.m_o16,
-                    sync.kv_l1_free, False, use_run_dma=use_run_dma, chunk_rows=chunk_rows,
-                    record_bytes=record_bytes, fp4=fp4, phy_bt=bufs.ub_phy_bt,
-                    bt_in_gm=bufs.bt_in_gm, topk_value_mode=topk_value_mode,
+                    bufs.ub_ori_scale, tla.recast_ptr(bufs.ub_ori_scale, dtype=tla.Int32), kv,
+                    bufs.ub_phy_idx, table, page_size, start, valid, offset, first + offset,
+                    store_rows, sparse, sync.m_dq_rec1, sync.m_o16, sync.kv_l1_free, False,
+                    use_run_dma=use_run_dma, chunk_rows=chunk_rows, record_bytes=record_bytes,
+                    fp4=fp4, phy_bt=bufs.ub_phy_bt, bt_in_gm=bufs.bt_in_gm,
+                    topk_value_mode=topk_value_mode,
                 )
         _set_both_aiv(sync.kv_stage_ready, tla.pipes.MTE3)
         # chunk64 的 QK 循环在 c==4 处会再等一次 kv_stage_ready；replay 路径
