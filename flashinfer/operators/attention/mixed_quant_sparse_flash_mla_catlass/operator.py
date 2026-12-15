@@ -314,6 +314,7 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
         cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
         **attributes,
+        return_softmax_lse=True,
     )
 
 
@@ -346,7 +347,12 @@ def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
     )
     if reason != "supported":
         raise ValueError(reason)
-    return torch.empty_like(q)
+    # 对齐 FlashMLA：公开契约返回 (out, lse)，lse 形状 [s_q, h_q] fp32。
+    # TND q=[T,N1,512] -> (T,N1)；BSND q=[B,S1,N1,512] -> (B*S1,N1)。
+    heads = int(q.shape[1] if len(q.shape) == 3 else q.shape[2])
+    lse_shape = (total_rows, heads)
+    lse = torch.empty(lse_shape, dtype=torch.float32, device=q.device)
+    return torch.empty_like(q), lse
 
 
 _SCHEMA = (
@@ -362,7 +368,7 @@ _SCHEMA = (
     "int cmp_mask_mode=0, int ori_win_left=-1, int ori_win_right=-1, "
     'str layout_q="TND", str layout_kv="PA_BBND", float? softmax_scale=None, '
     "int rope_head_dim=64, int topk_value_mode=1, "
-    'str? backend="auto", str? kernel_id=None) -> Tensor'
+    'str? backend="auto", str? kernel_id=None) -> (Tensor, Tensor)'
 )
 
 

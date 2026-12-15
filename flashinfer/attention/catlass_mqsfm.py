@@ -45,6 +45,12 @@ def mixed_quant_sparse_flash_mla_catlass(
 ):
     """Run mixed-quantized sparse MLA on Ascend950 with CATLASS.
 
+    Returns ``(out, lse)`` where ``out`` is query-shaped (bf16/fp16) and
+    ``lse`` is ``[s_q, h_q]`` fp32 (standard log-sum-exp including the sink
+    term), matching the ``lse`` contract of FlashMLA ``decode``/``prefill``.
+    Note the attention ``out`` here is bf16/fp16 (the FP8 cast lives in the
+    downstream epilogue), unlike FlashMLA's fused FP8+scale output.
+
     ``q`` is a TND ``bfloat16``/``float16`` ``[T, N1, 512]`` tensor with ``N1``
     in 1..128 and an arbitrary token count. ``ori_kv`` holds paged 528-byte
     original KV records and ``cmp_kv`` holds paged 288-byte FP4 compressed
