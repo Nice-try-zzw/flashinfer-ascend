@@ -40,7 +40,7 @@ def test_public_api_returns_out_and_lse(T, mode, ori_mask, monkeypatch):
         cu_seqlens_q=args[7], cu_seqlens_ori_kv=args[8], cu_seqlens_cmp_kv=args[9],
         seqused_q=args[10], seqused_ori_kv=args[11], seqused_cmp_kv=args[12],
         cmp_residual_kv=args[13], ori_topk_length=args[14], cmp_topk_length=args[15],
-        sinks=args[16], metadata=args[17],
+        sinks=args[16],
         **options,
     )
     torch.npu.synchronize()

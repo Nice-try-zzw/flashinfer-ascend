@@ -35,7 +35,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata,
     ):
         return (
             q,
@@ -55,7 +54,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             ori_topk_length,
             cmp_topk_length,
             sinks,
-            metadata,
         )
 
     @staticmethod
@@ -128,7 +126,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
                 "ori_topk_length",
                 "cmp_topk_length",
                 "sinks",
-                "metadata",
             ),
             rest,
         ), **run_options, return_softmax_lse=want_lse))
@@ -154,7 +151,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata,
+        metadata=None,  # 兼容旧 18 参位置调用；忽略，不进 inputs/signature
         *,
         quant_mode,
         cmp_ratio,
@@ -179,7 +176,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
             ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
             cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-            cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+            cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         )
         options = self._options(
             quant_mode, cmp_ratio, ori_mask_mode, cmp_mask_mode,
@@ -209,7 +206,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata,
+        metadata=None,  # 兼容旧 18 参位置调用；忽略，不进 inputs/signature
         *,
         quant_mode,
         cmp_ratio,
@@ -244,7 +241,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
             ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
             cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-            cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+            cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         )
         options = self._options(
             quant_mode, cmp_ratio, ori_mask_mode, cmp_mask_mode,

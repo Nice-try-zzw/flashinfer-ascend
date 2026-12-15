@@ -77,7 +77,6 @@ def _arguments(heads=64, ori_bytes=528, cmp_bytes=288, ratio=4, sinks=True):
         sinks=(
             torch.empty((heads,), dtype=torch.float32, **meta) if sinks else None
         ),
-        metadata=None,
         cmp_ratio=ratio,
         ori_mask_mode=4,
         ori_win_left=127,

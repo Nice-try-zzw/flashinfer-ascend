@@ -65,6 +65,14 @@ def test_flashmla_aligned_options_still_exposed():
     assert params["quant_mode"].default == 1
 
 
+def test_metadata_plan_param_removed():
+    """metadata(plan) 已从公开 API 移除：CATLASS 自带 launch plan。"""
+    params = inspect.signature(API.mixed_quant_sparse_flash_mla_catlass).parameters
+    assert "metadata" not in params
+    src = inspect.getsource(API.mixed_quant_sparse_flash_mla_catlass)
+    assert "metadata," not in src
+
+
 def test_adapter_forwards_window_only_for_mode4():
     """adapter 源码里窗口透传受 ori_mask_mode==4 保护。"""
     import os

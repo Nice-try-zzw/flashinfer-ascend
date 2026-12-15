@@ -44,7 +44,7 @@ def _dtype(tensor):
 def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
               ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
               cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-              cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+              cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
               quantization, attributes):
     """Validate the public contract before any output allocation."""
     if len(q.shape) not in (3, 4) or int(q.shape[-1]) != 512:
@@ -130,9 +130,6 @@ def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
     if sinks is not None:
         if _dtype(sinks) != "float32" or tuple(sinks.shape) != (heads,):
             return "sinks require float32 [%d]" % heads
-    if metadata is not None:
-        if _dtype(metadata) != "int32" or len(metadata.shape) != 1:
-            return "metadata requires int32 [N]"
     if attributes["layout_kv"] == "PA_BBND":
         if ori_block_table is None:
             return "paged KV requires an original block table"
@@ -223,12 +220,12 @@ def _flatten_query_indices(indices, total_rows):
 def _arguments(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
                ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
                cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-               cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata):
+               cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks):
     return (
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
     )
 
 
@@ -236,7 +233,7 @@ def metadata_reason(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
                     ori_block_table, cmp_block_table, cu_seqlens_q,
                     cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q,
                     seqused_ori_kv, seqused_cmp_kv, cmp_residual_kv,
-                    ori_topk_length, cmp_topk_length, sinks, metadata,
+                    ori_topk_length, cmp_topk_length, sinks,
                     *, quant_mode=1, cmp_ratio=1, ori_mask_mode=0,
                     cmp_mask_mode=0, ori_win_left=-1, ori_win_right=-1,
                     layout_q="TND", layout_kv="PA_BBND", softmax_scale=None,
@@ -247,7 +244,7 @@ def metadata_reason(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         dict(quant_mode=int(quant_mode), cmp_ratio=int(cmp_ratio)),
         dict(ori_mask_mode=int(ori_mask_mode), cmp_mask_mode=int(cmp_mask_mode),
              ori_win_left=int(ori_win_left), ori_win_right=int(ori_win_right),
@@ -262,7 +259,7 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
            ori_block_table=None, cmp_block_table=None, cu_seqlens_q=None,
            cu_seqlens_ori_kv=None, cu_seqlens_cmp_kv=None, seqused_q=None,
            seqused_ori_kv=None, seqused_cmp_kv=None, cmp_residual_kv=None,
-           ori_topk_length=None, cmp_topk_length=None, sinks=None, metadata=None,
+           ori_topk_length=None, cmp_topk_length=None, sinks=None,
            *, quant_mode=1, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
            ori_win_left=-1, ori_win_right=-1, layout_q="TND",
            layout_kv="PA_BBND", softmax_scale=None, rope_head_dim=64,
@@ -287,13 +284,13 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
     )
     contract = _contract(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         dict(quant_mode=attributes["quant_mode"],
              cmp_ratio=attributes["cmp_ratio"]),
         attributes,
@@ -312,7 +309,7 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         **attributes,
         return_softmax_lse=True,
     )
@@ -323,7 +320,7 @@ def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
                 cmp_block_table=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None,
                 cu_seqlens_cmp_kv=None, seqused_q=None, seqused_ori_kv=None,
                 seqused_cmp_kv=None, cmp_residual_kv=None, ori_topk_length=None,
-                cmp_topk_length=None, sinks=None, metadata=None, *, quant_mode=1,
+                cmp_topk_length=None, sinks=None, *, quant_mode=1,
                 cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0, ori_win_left=-1,
                 ori_win_right=-1, layout_q="TND", layout_kv="PA_BBND",
                 softmax_scale=None, rope_head_dim=64, topk_value_mode=1,
@@ -338,7 +335,7 @@ def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         quant_mode=quant_mode, cmp_ratio=cmp_ratio, ori_mask_mode=ori_mask_mode,
         cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
         ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
@@ -363,7 +360,7 @@ _SCHEMA = (
     "Tensor? cu_seqlens_cmp_kv=None, Tensor? seqused_q=None, "
     "Tensor? seqused_ori_kv=None, Tensor? seqused_cmp_kv=None, "
     "Tensor? cmp_residual_kv=None, Tensor? ori_topk_length=None, "
-    "Tensor? cmp_topk_length=None, Tensor? sinks=None, Tensor? metadata=None, "
+    "Tensor? cmp_topk_length=None, Tensor? sinks=None, "
     "*, int quant_mode=1, int cmp_ratio=1, int ori_mask_mode=0, "
     "int cmp_mask_mode=0, int ori_win_left=-1, int ori_win_right=-1, "
     'str layout_q="TND", str layout_kv="PA_BBND", float? softmax_scale=None, '

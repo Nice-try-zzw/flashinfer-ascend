@@ -27,7 +27,6 @@ def mixed_quant_sparse_flash_mla_catlass(
     ori_topk_length=None,
     cmp_topk_length=None,
     sinks=None,
-    metadata=None,
     *,
     quant_mode=1,
     cmp_ratio=1,
@@ -111,7 +110,6 @@ def mixed_quant_sparse_flash_mla_catlass(
         ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata,
         **options,
     )
 

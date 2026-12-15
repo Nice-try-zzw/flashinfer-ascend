@@ -9949,7 +9949,7 @@ def resolve_ori_window(ori_mask_mode, ori_win_left, ori_win_right):
 def attention_run(
     q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, ori_block_table, cmp_block_table,
     cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-    cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata, softmax_scale, cmp_ratio,
+    cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, softmax_scale, cmp_ratio,
     ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, layout_q, layout_kv,
     return_softmax_lse, *, compile_only=False, return_plan=False, fused_dequant=0,
     rolling_records=False, sparse_ori=False, topk_value_mode=1,
@@ -9961,7 +9961,7 @@ def attention_run(
         _metadata_cache_key(cu_seqlens_q), _metadata_cache_key(cu_seqlens_ori_kv),
         _metadata_cache_key(cu_seqlens_cmp_kv), _metadata_cache_key(seqused_q),
         _metadata_cache_key(seqused_ori_kv), _metadata_cache_key(seqused_cmp_kv),
-        id(cmp_residual_kv), id(ori_topk_length), id(cmp_topk_length), id(sinks), id(metadata),
+        id(cmp_residual_kv), id(ori_topk_length), id(cmp_topk_length), id(sinks),
         None if softmax_scale is None else float(softmax_scale), int(cmp_ratio), int(ori_mask_mode),
         int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), str(layout_q), str(layout_kv),
         bool(return_softmax_lse), bool(compile_only), int(fused_dequant), bool(rolling_records),
@@ -10030,10 +10030,6 @@ def attention_run(
         raise ValueError("cmp_mask_mode must be 0 without compressed KV")
     if cmp_kv is None and cmp_sparse_indices is not None:
         raise ValueError("compressed sparse indices require compressed KV")
-    if metadata is None or metadata.dtype != torch.int32:
-        raise ValueError("metadata must be int32")
-    if metadata.ndim != 1:
-        raise ValueError("metadata must be 1-D")
     scale_value = float(softmax_scale)
     want_lse = bool(return_softmax_lse)
     has_cmp = cmp_kv is not None
@@ -11306,32 +11302,14 @@ def run(
             "raw uint8 records require the 528B record path (run_records)"
         )
     ori_bt_use, cmp_bt_use = ori_block_table, cmp_block_table
-    meta = metadata
-    if meta is None:
-        # Only validated on the host and never bound to the kernel; keep one
-        # zeroed buffer per device instead of a fresh ZerosLike per call.
-        meta = _META_ZERO.get(str(q.device))
-        if meta is None:
-            meta = torch.zeros(METADATA_FA_SIZE, dtype=torch.int32, device=q.device)
-            _META_ZERO[str(q.device)] = meta
-    else:
-        key = id(metadata)
-        hit = _META_VIEW.get(key)
-        if hit is not None and hit[0] is metadata:
-            meta = hit[1]
-        else:
-            meta = metadata.reshape(-1)[:METADATA_FA_SIZE]
-            if not meta.is_contiguous():
-                meta = meta.contiguous()
-            if len(_META_VIEW) >= 16:
-                _META_VIEW.clear()
-            _META_VIEW[key] = (metadata, meta)
+    # metadata(plan) 已移除：CATLASS 自带 launch plan，从不读取 CANNBotDSL plan。
+    # 内部 run/run_records 仍接受 metadata 形参以兼容历史调用，但完全忽略。
     scale = 512 ** (-0.5) if softmax_scale is None else float(softmax_scale)
     return attention_run(
         q, ori_k, cmp_k, ori_sparse_indices, cmp_sparse_indices, ori_bt_use, cmp_bt_use,
         cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv,
         seqused_cmp_kv, cmp_residual_kv, _topk_length(ori_sparse_indices, ori_topk_length),
-        _topk_length(cmp_sparse_indices, cmp_topk_length), sinks, meta, scale, int(cmp_ratio),
+        _topk_length(cmp_sparse_indices, cmp_topk_length), sinks, scale, int(cmp_ratio),
         int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), layout_q,
         layout_kv, bool(return_softmax_lse), return_plan=bool(return_plan), fused_dequant=fused,
         rolling_records=rolling_records, sparse_ori=bool(_sparse_ori),
@@ -11600,8 +11578,6 @@ def _validate_record_entry(
             or int(sinks.numel()) != heads
         ):
             raise ValueError("sinks must be contiguous float32 [N1]")
-    if metadata is not None and (metadata.dtype != torch.int32 or metadata.ndim != 1):
-        raise ValueError("metadata must be int32 1-D")
     return _normalize_topk_mode(
         topk_value_mode, layout_q, layout_kv,
         ori_sparse_indices is not None or cmp_sparse_indices is not None)
