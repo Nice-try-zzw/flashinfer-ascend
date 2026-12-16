@@ -21,7 +21,7 @@ from tests.operators.test_catlass_mqsfm import KERNEL_ID
 @pytest.mark.requires_soc("Ascend950")
 def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
 

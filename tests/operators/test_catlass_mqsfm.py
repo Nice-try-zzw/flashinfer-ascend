@@ -15,8 +15,8 @@ from flashinfer.npu import graph_requirements
 from tests.production_inventory import SMOKE_SIGNATURES
 
 
-OP = "ascendc.mixed_quant_sparse_flash_mla_catlass"
-KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla_catlass/Ascend950"
+OP = "ascendc.mixed_quant_sparse_flash_mla"
+KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla/Ascend950"
 
 
 def test_catlass_explicit_selection_keeps_hardware_gate(monkeypatch):
@@ -85,7 +85,7 @@ def _arguments(heads=64, ori_bytes=528, cmp_bytes=288, ratio=4, sinks=True):
 
 
 def test_metadata_contract_accepts_reviewed_scenario():
-    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla.operator import (
         metadata_reason,
     )
 
@@ -94,7 +94,7 @@ def test_metadata_contract_accepts_reviewed_scenario():
 
 def test_metadata_contract_accepts_causal_cmp_with_window():
     """真实 CSA 组合：滑窗原始侧(4) + causal 压缩侧(3) 必须被公共入口放行。"""
-    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla.operator import (
         metadata_reason,
     )
 
@@ -103,7 +103,7 @@ def test_metadata_contract_accepts_causal_cmp_with_window():
 
 @pytest.mark.parametrize("heads", [1, 4, 64, 128])
 def test_metadata_contract_accepts_head_range(heads):
-    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla.operator import (
         metadata_reason,
     )
 
@@ -111,7 +111,7 @@ def test_metadata_contract_accepts_head_range(heads):
 
 
 def test_metadata_contract_accepts_optional_cmp():
-    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla.operator import (
         metadata_reason,
     )
 
@@ -131,7 +131,7 @@ def test_metadata_contract_accepts_optional_cmp():
     ],
 )
 def test_metadata_contract_rejects_unsupported_metadata(change, reason):
-    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla_catlass.operator import (
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla.operator import (
         metadata_reason,
     )
 
@@ -268,7 +268,7 @@ def test_records_match_dense_decode(monkeypatch):
 
     import torch
 
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as dense,
     )
 
@@ -397,7 +397,7 @@ def test_csa_fused_matches_dense(monkeypatch):
 
     import torch
 
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as dense,
     )
 
@@ -470,7 +470,7 @@ def test_csa_fused_dynamic_block_table(monkeypatch):
 
     import torch
 
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels,
     )
 

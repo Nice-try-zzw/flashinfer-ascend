@@ -13,7 +13,7 @@ import inspect
 
 import pytest
 
-from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import kernels as K
+from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import kernels as K
 from flashinfer.attention import catlass_mqsfm as API
 
 
@@ -58,19 +58,23 @@ def test_lse_shape_contract_is_flat_rows_by_heads():
 
 def test_flashmla_aligned_options_still_exposed():
     """接口对齐优先：rope_head_dim / quant_mode 仍是对外参数。"""
-    params = inspect.signature(API.mixed_quant_sparse_flash_mla_catlass).parameters
+    params = inspect.signature(API.mixed_quant_sparse_flash_mla).parameters
     assert "rope_head_dim" in params
     assert "quant_mode" in params
     assert params["rope_head_dim"].default == 64
     assert params["quant_mode"].default == 1
 
 
-def test_metadata_plan_param_removed():
-    """metadata(plan) 已从公开 API 移除：CATLASS 自带 launch plan。"""
-    params = inspect.signature(API.mixed_quant_sparse_flash_mla_catlass).parameters
-    assert "metadata" not in params
-    src = inspect.getsource(API.mixed_quant_sparse_flash_mla_catlass)
-    assert "metadata," not in src
+def test_metadata_reserved_optional_and_lse_flag():
+    """metadata 作为预留可选输入保留（CATLASS 不消费）；lse 默认关闭。"""
+    params = inspect.signature(API.mixed_quant_sparse_flash_mla).parameters
+    assert "metadata" in params
+    assert params["metadata"].default is None
+    assert "return_softmax_lse" in params
+    assert params["return_softmax_lse"].default is False
+    src = inspect.getsource(API.mixed_quant_sparse_flash_mla)
+    assert "metadata," in src
+    assert "return_softmax_lse" in src
 
 
 def test_adapter_forwards_window_only_for_mode4():

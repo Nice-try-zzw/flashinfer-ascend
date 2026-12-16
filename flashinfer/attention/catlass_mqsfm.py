@@ -1,6 +1,6 @@
 """The CATLASS mixed-quantized sparse flash MLA entry.
 
-The internal ``ascendc.mixed_quant_sparse_flash_mla_catlass`` op uses the
+The internal ``ascendc.mixed_quant_sparse_flash_mla`` op uses the
 generic Torch tensor ABI. The reserved ``attention.*`` domain binds the separate
 Attention POD ABI; this standalone eager package does not claim that framework
 integration.
@@ -9,7 +9,7 @@ integration.
 from ..runtime import Backend
 
 
-def mixed_quant_sparse_flash_mla_catlass(
+def mixed_quant_sparse_flash_mla(
     q,
     ori_kv,
     cmp_kv=None,
@@ -27,6 +27,7 @@ def mixed_quant_sparse_flash_mla_catlass(
     ori_topk_length=None,
     cmp_topk_length=None,
     sinks=None,
+    metadata=None,
     *,
     quant_mode=1,
     cmp_ratio=1,
@@ -39,16 +40,21 @@ def mixed_quant_sparse_flash_mla_catlass(
     softmax_scale=None,
     rope_head_dim=64,
     topk_value_mode=1,
+    return_softmax_lse=False,
     backend="auto",
     kernel_id=None,
 ):
     """Run mixed-quantized sparse MLA on Ascend950 with CATLASS.
 
-    Returns ``(out, lse)`` where ``out`` is query-shaped (bf16/fp16) and
-    ``lse`` is ``[s_q, h_q]`` fp32 (standard log-sum-exp including the sink
-    term), matching the ``lse`` contract of FlashMLA ``decode``/``prefill``.
+    Returns ``out`` (query-shaped, bf16/fp16) by default. When
+    ``return_softmax_lse=True``, returns ``(out, lse)`` where ``lse`` is
+    ``[s_q, h_q]`` fp32 (standard log-sum-exp including the sink term),
+    matching the ``lse`` contract of FlashMLA ``decode``/``prefill``.
     Note the attention ``out`` here is bf16/fp16 (the FP8 cast lives in the
     downstream epilogue), unlike FlashMLA's fused FP8+scale output.
+
+    ``metadata`` is a reserved optional tensor input; it is accepted for
+    ABI compatibility but is not consumed by the CATLASS kernel.
 
     ``q`` is a TND ``bfloat16``/``float16`` ``[T, N1, 512]`` tensor with ``N1``
     in 1..128 and an arbitrary token count. ``ori_kv`` holds paged 528-byte
@@ -89,10 +95,11 @@ def mixed_quant_sparse_flash_mla_catlass(
         softmax_scale=None if softmax_scale is None else float(softmax_scale),
         rope_head_dim=int(rope_head_dim),
         topk_value_mode=int(topk_value_mode),
+        return_softmax_lse=bool(return_softmax_lse),
         backend=backend.value if isinstance(backend, Backend) else backend,
         kernel_id=kernel_id,
     )
-    return torch.ops.flashinfer.mixed_quant_sparse_flash_mla_catlass(
+    out, lse = torch.ops.flashinfer.mixed_quant_sparse_flash_mla(
         q,
         ori_kv,
         cmp_kv,
@@ -110,8 +117,15 @@ def mixed_quant_sparse_flash_mla_catlass(
         ori_topk_length,
         cmp_topk_length,
         sinks,
+        metadata,
         **options,
     )
+    if return_softmax_lse:
+        return out, lse
+    return out
 
 
-__all__ = ["mixed_quant_sparse_flash_mla_catlass"]
+# 兼容别名：对外算子名已去除 _catlass 后缀，保留旧名供既有调用方平滑迁移。
+mixed_quant_sparse_flash_mla_catlass = mixed_quant_sparse_flash_mla
+
+__all__ = ["mixed_quant_sparse_flash_mla", "mixed_quant_sparse_flash_mla_catlass"]

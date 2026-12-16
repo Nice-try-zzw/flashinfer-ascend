@@ -6,9 +6,9 @@ from tests.inventory import ReviewedKernel, shape_ranges
 
 KERNELS = (
     ReviewedKernel(
-        "catlass_dsl/attention/mixed_quant_sparse_flash_mla_catlass/Ascend950",
+        "catlass_dsl/attention/mixed_quant_sparse_flash_mla/Ascend950",
         CapabilitySpec(
-            op="ascendc.mixed_quant_sparse_flash_mla_catlass",
+            op="ascendc.mixed_quant_sparse_flash_mla",
             dtypes=("bfloat16", "float16", "uint8", "int32", "float32", "none"),
             soc_models=("Ascend950",),
             specializations=(("tensor_contract", ("supported",)),),
@@ -20,7 +20,7 @@ KERNELS = (
         backend="catlass_dsl",
         source=("catlass_dsl", "Ascend950"),
         smoke_signature=InputSignature(
-            "ascendc.mixed_quant_sparse_flash_mla_catlass",
+            "ascendc.mixed_quant_sparse_flash_mla",
             dtypes=(
                 "bfloat16", "uint8", "uint8", "int32", "int32", "int32", "int32",
                 "int32", "int32", "int32", "int32", "int32", "int32", "float32",

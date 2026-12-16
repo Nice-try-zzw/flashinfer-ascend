@@ -132,7 +132,7 @@ def _clear(K):
 def test_mode2_matches_mode1_logical(page, cmp_page, cmp_ratio, T, mask, monkeypatch):
     """物理直读与逻辑索引（反查后）结果必须完全一致，且对索引敏感。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
     device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))
@@ -158,7 +158,7 @@ def test_mode2_matches_mode1_logical(page, cmp_page, cmp_ratio, T, mask, monkeyp
 def test_mode2_no_remap_and_constexpr_isolation(monkeypatch):
     """mode=2 不执行反查链，且 mode=1/2 各编译一份 executor。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
     device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))
@@ -193,7 +193,7 @@ def test_mode2_no_remap_and_constexpr_isolation(monkeypatch):
 def test_mode2_graph_replay_dynamic_physical_indices(monkeypatch):
     """图重放：原地更新物理索引后输出随之变化，capture 内无编译/无反查。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
     device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))
@@ -265,7 +265,7 @@ def test_mode2_graph_replay_dynamic_physical_indices(monkeypatch):
 def test_mode2_batched_csa_and_dense_run(monkeypatch):
     """批量 CSA 记录直供路径与 run 裸调稠密路径都支持物理直读。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
     device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))
@@ -297,7 +297,7 @@ def test_mode2_batched_csa_and_dense_run(monkeypatch):
 def test_mode2_ori_sparse_indices_os_route(monkeypatch):
     """ori 侧稀疏索引（OS 路由，528B 记录直供）也必须支持物理直读。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
     device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))
@@ -339,7 +339,7 @@ def test_mode2_ori_sparse_indices_os_route(monkeypatch):
 def test_mode2_constraints_and_invalid_indices(monkeypatch):
     """非法组合必须显式报错；-1 / 越界项不得触发异常或 NaN。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
     device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))

@@ -15,7 +15,7 @@ import pytest
 import torch
 import torch_npu  # noqa: F401
 
-from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import kernels as K
+from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import kernels as K
 
 B = 64
 Q_SPAN = 4

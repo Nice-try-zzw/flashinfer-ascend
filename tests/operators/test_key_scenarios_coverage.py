@@ -25,11 +25,11 @@ import pytest
 import torch
 
 from flashinfer.runtime import get_global_registry
-from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
     kernels as K,
 )
 
-KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla_catlass/Ascend950"
+KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla/Ascend950"
 
 # (name, dtype, T, page, cmp_ratio, mode, ori_mask_mode, cmp_mask_mode)
 CASES = (

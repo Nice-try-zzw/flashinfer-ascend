@@ -22,7 +22,7 @@ import os
 import pytest
 import torch
 
-from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
     kernels as K,
 )
 from tests.operators.test_key_scenarios_coverage import build_case

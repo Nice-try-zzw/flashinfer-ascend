@@ -1,4 +1,4 @@
-"""Backend-independent declaration for ascendc.mixed_quant_sparse_flash_mla_catlass.
+"""Backend-independent declaration for ascendc.mixed_quant_sparse_flash_mla.
 
 The operator consumes paged quantized KV records. The original (windowed) branch
 accepts the 528-byte FP8 group32 records of the deployed models; the compressed
@@ -11,7 +11,7 @@ arbitrary token count, which covers Prefill, Decode and Draft.
 
 from flashinfer.operators.definition import OperatorDefinition
 
-OP = "ascendc.mixed_quant_sparse_flash_mla_catlass"
+OP = "ascendc.mixed_quant_sparse_flash_mla"
 
 TENSOR_SHAPES = (
     ("Tokens", "Heads", "D"),
@@ -26,11 +26,11 @@ CMP_RECORD_BYTES = (288,)
 MAX_HEADS = 128
 
 OPERATOR = OperatorDefinition(
-    name="mixed_quant_sparse_flash_mla_catlass",
+    name="mixed_quant_sparse_flash_mla",
     domain="attention",
     op=OP,
     public_entry=(
-        "flashinfer.attention.catlass_mqsfm:mixed_quant_sparse_flash_mla_catlass"
+        "flashinfer.attention.catlass_mqsfm:mixed_quant_sparse_flash_mla"
     ),
     tensor_shapes=TENSOR_SHAPES,
     torch_declarations=lambda: torch_declarations(),
@@ -233,7 +233,7 @@ def metadata_reason(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
                     ori_block_table, cmp_block_table, cu_seqlens_q,
                     cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q,
                     seqused_ori_kv, seqused_cmp_kv, cmp_residual_kv,
-                    ori_topk_length, cmp_topk_length, sinks,
+                    ori_topk_length, cmp_topk_length, sinks, metadata=None,
                     *, quant_mode=1, cmp_ratio=1, ori_mask_mode=0,
                     cmp_mask_mode=0, ori_win_left=-1, ori_win_right=-1,
                     layout_q="TND", layout_kv="PA_BBND", softmax_scale=None,
@@ -259,11 +259,11 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
            ori_block_table=None, cmp_block_table=None, cu_seqlens_q=None,
            cu_seqlens_ori_kv=None, cu_seqlens_cmp_kv=None, seqused_q=None,
            seqused_ori_kv=None, seqused_cmp_kv=None, cmp_residual_kv=None,
-           ori_topk_length=None, cmp_topk_length=None, sinks=None,
+           ori_topk_length=None, cmp_topk_length=None, sinks=None, metadata=None,
            *, quant_mode=1, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
            ori_win_left=-1, ori_win_right=-1, layout_q="TND",
            layout_kv="PA_BBND", softmax_scale=None, rope_head_dim=64,
-           topk_value_mode=1, backend="auto", kernel_id=None):
+           topk_value_mode=1, return_softmax_lse=False, backend="auto", kernel_id=None):
     """PrivateUse1 implementation; the public call enters through Torch schemas."""
     from flashinfer.runtime import build_signature, current_hardware, dispatch
     from flashinfer.runtime.runner import resolve_operator_runner, run_selected
@@ -305,14 +305,18 @@ def _mqsfm(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=N
         backend=None if backend in (None, "auto") else backend,
         kernel_id=kernel_id, select=dispatch, fallback=run_selected,
     )
-    return runner(
+    result = runner(
         q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
         cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
         **attributes,
-        return_softmax_lse=True,
+        return_softmax_lse=return_softmax_lse,
     )
+    # torch schema 静态返回 (Tensor, Tensor?)：lse 仅在请求时有效。
+    if return_softmax_lse:
+        return result[0], result[1]
+    return result, None
 
 
 def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
@@ -320,11 +324,11 @@ def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
                 cmp_block_table=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None,
                 cu_seqlens_cmp_kv=None, seqused_q=None, seqused_ori_kv=None,
                 seqused_cmp_kv=None, cmp_residual_kv=None, ori_topk_length=None,
-                cmp_topk_length=None, sinks=None, *, quant_mode=1,
+                cmp_topk_length=None, sinks=None, metadata=None, *, quant_mode=1,
                 cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0, ori_win_left=-1,
                 ori_win_right=-1, layout_q="TND", layout_kv="PA_BBND",
                 softmax_scale=None, rope_head_dim=64, topk_value_mode=1,
-                backend="auto", kernel_id=None):
+                return_softmax_lse=False, backend="auto", kernel_id=None):
     """Allocate the query-shaped output from metadata only."""
     import torch
 
@@ -344,11 +348,12 @@ def _mqsfm_meta(q, ori_kv, cmp_kv=None, ori_sparse_indices=None,
     )
     if reason != "supported":
         raise ValueError(reason)
-    # 对齐 FlashMLA：公开契约返回 (out, lse)，lse 形状 [s_q, h_q] fp32。
+    # torch schema 返回 (Tensor, Tensor?)：lse 仅在 return_softmax_lse 时分配。
     # TND q=[T,N1,512] -> (T,N1)；BSND q=[B,S1,N1,512] -> (B*S1,N1)。
     heads = int(q.shape[1] if len(q.shape) == 3 else q.shape[2])
-    lse_shape = (total_rows, heads)
-    lse = torch.empty(lse_shape, dtype=torch.float32, device=q.device)
+    lse = None
+    if return_softmax_lse:
+        lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device)
     return torch.empty_like(q), lse
 
 
@@ -360,12 +365,12 @@ _SCHEMA = (
     "Tensor? cu_seqlens_cmp_kv=None, Tensor? seqused_q=None, "
     "Tensor? seqused_ori_kv=None, Tensor? seqused_cmp_kv=None, "
     "Tensor? cmp_residual_kv=None, Tensor? ori_topk_length=None, "
-    "Tensor? cmp_topk_length=None, Tensor? sinks=None, "
+    "Tensor? cmp_topk_length=None, Tensor? sinks=None, Tensor? metadata=None, "
     "*, int quant_mode=1, int cmp_ratio=1, int ori_mask_mode=0, "
     "int cmp_mask_mode=0, int ori_win_left=-1, int ori_win_right=-1, "
     'str layout_q="TND", str layout_kv="PA_BBND", float? softmax_scale=None, '
-    "int rope_head_dim=64, int topk_value_mode=1, "
-    'str? backend="auto", str? kernel_id=None) -> (Tensor, Tensor)'
+    "int rope_head_dim=64, int topk_value_mode=1, bool return_softmax_lse=False, "
+    'str? backend="auto", str? kernel_id=None) -> (Tensor, Tensor?)'
 )
 
 
@@ -374,7 +379,7 @@ def torch_declarations():
 
     return (
         AscendCOp(
-            "flashinfer::mixed_quant_sparse_flash_mla_catlass",
+            "flashinfer::mixed_quant_sparse_flash_mla",
             _SCHEMA,
             _mqsfm,
             _mqsfm_meta,

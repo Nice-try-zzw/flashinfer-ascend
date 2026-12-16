@@ -33,7 +33,7 @@ from torch_npu.profiler.experimental_config import _ExperimentalConfig as EC
 
 from flashinfer.runtime import get_global_registry
 
-KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla_catlass/Ascend950"
+KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla/Ascend950"
 RESULT = os.path.join(os.path.dirname(__file__), "results", "csa_target_device_time.json")
 
 

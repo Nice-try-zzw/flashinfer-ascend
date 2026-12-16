@@ -17,7 +17,7 @@ import torch
 
 @pytest.mark.requires_soc("Ascend950")
 def test_eager_cu_buffer_is_live_and_recomputed():
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
 
@@ -59,7 +59,7 @@ def test_eager_reuse_after_inplace_length_change(monkeypatch):
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
     from flashinfer.runtime import get_global_registry
     from tests.operators.test_catlass_mqsfm import KERNEL_ID
-    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla_catlass import (
+    from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
     )
 
