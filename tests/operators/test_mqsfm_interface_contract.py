@@ -106,6 +106,53 @@ def test_cmp_ratio_restricted_to_1_or_2():
     assert OP.metadata_reason(q, ori_kv, None, cmp_ratio=3, **common) == "cmp_ratio must be 1 or 2"
 
 
+def test_os_ocs_hca_routes_rejected_by_host_contract():
+    """OS/OCS/HCA 在 host contract 显式拒绝；只保留 SWA + CSA。"""
+    import torch
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla import operator as OP
+
+    q = torch.zeros((1, 1, 512), dtype=torch.bfloat16, device="meta")
+    ori_kv = torch.zeros((1, 1, 1, 528), dtype=torch.uint8, device="meta")
+    cmp_kv = torch.zeros((1, 1, 1, 288), dtype=torch.uint8, device="meta")
+    bt = torch.zeros((1, 1), dtype=torch.int32, device="meta")
+    cmp_bt = torch.zeros((1, 1), dtype=torch.int32, device="meta")
+    cu_q = torch.tensor([0, 1], dtype=torch.int32, device="meta")
+    used = torch.tensor([1], dtype=torch.int32, device="meta")
+    sinks = torch.zeros((1,), dtype=torch.float32, device="meta")
+    ori_idx = torch.zeros((1, 1), dtype=torch.int32, device="meta")
+    cmp_idx = torch.zeros((1, 1), dtype=torch.int32, device="meta")
+    quant = dict(quant_mode=1, cmp_ratio=1)
+    attrs = dict(
+        ori_mask_mode=4, cmp_mask_mode=0, ori_win_left=0, ori_win_right=0,
+        layout_q="TND", layout_kv="PA_BBND", softmax_scale=None,
+        rope_head_dim=64, topk_value_mode=1,
+    )
+
+    os_reason = OP._contract(
+        q, ori_kv, None, ori_idx, None, bt, None, cu_q, None, None,
+        None, used, None, None, None, None, sinks, quant, attrs,
+    )
+    assert "ori_sparse_indices is not supported" in os_reason
+
+    hca_reason = OP._contract(
+        q, ori_kv, cmp_kv, None, None, bt, cmp_bt, cu_q, None, None,
+        None, used, used, None, None, None, sinks, quant, attrs,
+    )
+    assert "HCA route is not supported" in hca_reason
+
+    assert K.select_mode(None, None, False) == "swa"
+    assert K.select_mode(None, cmp_idx, True) == "csa"
+    with pytest.raises(ValueError, match="HCA route removed"):
+        K.select_mode(None, None, True)
+
+    for removed in (
+        "sparse_flash_mla_hca_kernel", "sparse_flash_mla_rolling_hca_kernel",
+        "sparse_flash_mla_ori_sparse_kernel", "sparse_flash_mla_ori_cmp_sparse_kernel",
+        "_os_via_csa_args", "_os_records_ok",
+    ):
+        assert not hasattr(K, removed), removed
+
+
 def test_adapter_forwards_window_only_for_mode4():
     """adapter 源码里窗口透传受 ori_mask_mode==4 保护。"""
     import os

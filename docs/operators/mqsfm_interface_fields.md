@@ -13,7 +13,7 @@
 |---|---|---|---|---|---|---|---|---|
 | mixed_quant_sparse_flash_mla | INPUT | q | tensor | bfloat16 / float16 | `[T,N1,512]`(TND) 或 `[B,S1,N1,512]`(BSND) | 无（必需） | ND | 已做 Q Norm/Q RoPE；N1∈[1,128]，末维恒 512 |
 | mixed_quant_sparse_flash_mla | INPUT | ori_kv | tensor | uint8 | PA_BBND `[pages,page,1,528]`；非分页 `[rows,1,528]` | 无（必需） | ND | 528B=512B E4M3 数据+16B packed E8M0 scale；单 KV head；`shape[-2]==1` |
-| mixed_quant_sparse_flash_mla | INPUT(OPTIONAL) | cmp_kv | tensor | uint8 | PA_BBND `[pages,page,1,288]`；非分页 `[rows,1,288]` | None | ND | 288B=256B E2M1(FP4)+32B E4M3 scale；省略且无 cmp_sparse_indices 则走 SWA（只支持 SWA+CSA，ORI_SPARSE/OS/OCS 不对外） |
+| mixed_quant_sparse_flash_mla | INPUT(OPTIONAL) | cmp_kv | tensor | uint8 | PA_BBND `[pages,page,1,288]`；非分页 `[rows,1,288]` | None | ND | 288B=256B E2M1(FP4)+32B E4M3 scale；省略则走 SWA，提供时必须同时提供 cmp_sparse_indices 走 CSA；HCA/OS/OCS host 拒绝 |
 | mixed_quant_sparse_flash_mla | INPUT(OPTIONAL) | cmp_sparse_indices | tensor | int32 | `[T,topk]` | None | ND | 压缩侧 top-k token 索引；无 cmp_kv 时不得传入 |
 | mixed_quant_sparse_flash_mla | INPUT(OPTIONAL) | ori_block_table | tensor | int32 | `[batch,pages]` | None | ND | 原始侧逻辑页→物理页映射；PA_BBND 时必需 |
 | mixed_quant_sparse_flash_mla | INPUT(OPTIONAL) | cmp_block_table | tensor | int32 | `[batch,pages]` | None | ND | 压缩侧页表；有 cmp_kv 且 PA_BBND 时必需 |
@@ -62,6 +62,6 @@
 | PA_BBND 页表 | ori_block_table + seqused_ori_kv 必需，有 cmp 另需 cmp_block_table + seqused_cmp_kv | dispatch 前 ValueError |
 | mask 组合 | ori∈{0,3,4}，cmp∈{0,3}；cmp=3 要求 ori∈{3,4}；ori=4 要求窗口≥0 | dispatch 前 ValueError |
 | cmp_ratio∈{1,2} | 非 1/2 被 host 契约与 kernel 入口拦截 | dispatch 前 ValueError |
-| 只支持 SWA + CSA | OS/OCS/ORI_SPARSE 路由不对外；原始侧稀疏索引/长度已去除 | 无对应对外参数 |
+| 只支持 SWA + CSA | OS/OCS/HCA 路由 host contract 显式拒绝，kernel 实现已移除；topk_value_mode=2 物理索引仅内部保留 | cmp_kv 必须搭配 cmp_sparse_indices |
 | 窗口归一 | mode=0/3 时 ori_win_left/right 强制归一为 -1（不进缓存键、不参与窄页裁剪） | 静默归一 |
 | graph capture | capture 前须 runner.prepare 绑定固定参数地址 | capture 时 RuntimeError |

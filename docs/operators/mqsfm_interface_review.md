@@ -196,7 +196,9 @@ flashinfer::mixed_quant_sparse_flash_mla(
 ### 5.3 索引与长度
 - `cmp_sparse_indices`：int32 `[T,topk]`，行数=`total_rows`，`topk>=1`（CSA 必需）
 - `cmp_topk_length`：int32 `[total_rows]`（CSA 必需，变长有效 topk）
-- 只支持 SWA + CSA；原始侧稀疏索引/长度（`ori_sparse_indices`/`ori_topk_length`）已从接口去除，OS/OCS 路由不对外
+- 只支持 SWA + CSA；原始侧稀疏索引/长度（`ori_sparse_indices`/`ori_topk_length`）已从接口去除，host contract 显式拒绝，OS/OCS kernel 实现已移除
+- `cmp_kv` 必须搭配 `cmp_sparse_indices`；否则命中 HCA 路由，host contract 显式拒绝，HCA kernel 实现已移除
+- `topk_value_mode=2` 物理行号直读保留在内部实现与测试路径中，但不对外暴露（公开 API 固定注入 mode=1）
 - `sinks`：float32 `[N1]`，非 contiguous 报错
 
 ### 5.4 页表与长度缓冲
@@ -221,7 +223,7 @@ mode=0（全量）/3（causal）时无论调用方传入何值，`ori_win_left/r
 
 | 场景 | 原因 | 规避/建议 |
 |---|---|---|
-| ~~`topk_value_mode=2`（物理行号直读）~~ | 已从接口去除，内部固定 mode=1 | 无（不再对外可达） |
+| `topk_value_mode=2`（物理行号直读） | 已从接口去除，内部固定 mode=1；实现保留供内部验证 | 无（不再对外可达） |
 | FP4 压缩记录（288B）特定调度 | 需命中 bulk prefetch / 批量 CSA decode 路径，否则内核拒绝 | 大 T 自动合成 0 长度压缩侧转批量 kernel；极端形态退回稠密反量化路径（正确但更慢） |
 | 小 batch decode 长度归约 | 判断全空 KV 需长度归约，已用 D2H 取 max 省掉 ReduceSum kernel，但仍有约 4µs 主机同步 | 稀疏索引路径可跳过该归约 |
 | `heads<4`（如 N1=1） | cube 的 M 无法落入 16 行分形，实测 heads=1 触发 CUBE 指令非法 | host 侧把 head 维补零到 16 计算，再回写真实 head；有额外 padding 开销 |
@@ -241,7 +243,7 @@ mode=0（全量）/3（causal）时无论调用方传入何值，`ori_win_left/r
 - **mask 模式**：ori∈{0,3,4}，cmp∈{0,3}；其它值拒绝
 - **`ori_mask_mode` 取值含义**：0=全量、3=causal、4=右对齐滑窗；不支持其它 mask 编码
 - **布局组合**：非分页时 q/kv 布局必须一致
-- **OS/OCS 路由**：不对外支持；接口只暴露 SWA + CSA
+- **OS/OCS/HCA 路由**：不对外支持；host contract 显式拒绝，kernel 中相关实现已移除，仅保留 SWA + CSA
 
 ---
 

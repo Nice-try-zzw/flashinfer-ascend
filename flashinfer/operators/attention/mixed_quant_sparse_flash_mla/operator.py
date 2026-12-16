@@ -2,9 +2,9 @@
 
 The operator consumes paged quantized KV records. The original (windowed) branch
 accepts the 528-byte FP8 group32 records of the deployed models; the compressed
-branch accepts 288-byte FP4 group16 records and may be omitted, which selects the
-SWA / ORI_SPARSE routes. Both block tables address token pages of any size. The
-sparse indices select the top-k compressed tokens per query row. Sinks are
+branch accepts 288-byte FP4 group16 records and may be omitted, which selects
+SWA. With compressed KV, ``cmp_sparse_indices`` is required and selects CSA.
+Both block tables address token pages of any size. Sinks are
 optional FP32 per head. Queries are TND or BSND with 1..128 heads and an
 arbitrary token count, which covers Prefill, Decode and Draft.
 """
@@ -54,6 +54,12 @@ def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
         return "mixed-quant sparse MLA requires 1..%d query heads" % MAX_HEADS
     if _dtype(q) not in ("bfloat16", "float16"):
         return "mixed-quant sparse MLA requires bfloat16 or float16 queries"
+    if ori_sparse_indices is not None:
+        return "ori_sparse_indices is not supported (only SWA and CSA are exposed)"
+    if ori_topk_length is not None:
+        return "ori_topk_length is not supported (only SWA and CSA are exposed)"
+    if cmp_kv is not None and cmp_sparse_indices is None:
+        return "cmp_kv requires cmp_sparse_indices (HCA route is not supported)"
     if attributes["layout_q"] not in ("TND", "BSND"):
         return "mixed-quant sparse MLA requires TND or BSND queries"
     if attributes["layout_kv"] not in ("TND", "BSND", "PA_BBND"):
