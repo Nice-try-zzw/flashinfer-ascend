@@ -1,41 +1,47 @@
 """公开 API 的可选 lse 输出验证（Ascend950 NPU）。
 
-公开入口 ``flashinfer.mixed_quant_sparse_flash_mla(...)``：
+公开入口 ``flashinfer.mixed_quant_sparse_flash_mla(...)``（只暴露 SWA + CSA）：
 - 默认（return_softmax_lse=False）只返回 out；
 - 显式 return_softmax_lse=True 返回 (out, lse)，lse 形状 [s_q, h_q] fp32。
+
+quant_mode / rope_head_dim / topk_value_mode / ori_sparse_indices /
+ori_topk_length / metadata 已从对外接口去除，由内部以固定值注入。
 """
 import os
 
 import pytest
 import torch
 
-from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import kernels as K
 from tests.operators.test_key_scenarios_coverage import build_case
 
 KERNEL_ID = "catlass_dsl/attention/mixed_quant_sparse_flash_mla/Ascend950"
 
+# 这些常量/内部参数已不在公开 API 中；build_case 仍会产出它们，调用时剔除。
+_REMOVED_OPTIONS = ("quant_mode", "rope_head_dim", "topk_value_mode")
 
-def _call(api, args, options, *, want_lse, metadata=None):
+
+def _call(api, args, options, *, want_lse):
+    opts = {k: v for k, v in options.items() if k not in _REMOVED_OPTIONS}
     return api(
         args[0],
         ori_kv=args[1], cmp_kv=args[2],
-        ori_sparse_indices=args[3], cmp_sparse_indices=args[4],
+        cmp_sparse_indices=args[4],
         ori_block_table=args[5], cmp_block_table=args[6],
         cu_seqlens_q=args[7], cu_seqlens_ori_kv=args[8], cu_seqlens_cmp_kv=args[9],
         seqused_q=args[10], seqused_ori_kv=args[11], seqused_cmp_kv=args[12],
-        cmp_residual_kv=args[13], ori_topk_length=args[14], cmp_topk_length=args[15],
-        sinks=args[16], metadata=metadata,
+        cmp_residual_kv=args[13], cmp_topk_length=args[15],
+        sinks=args[16],
         return_softmax_lse=want_lse,
-        **options,
+        **opts,
     )
 
 
 @pytest.mark.real_compile
 @pytest.mark.requires_soc("Ascend950")
 @pytest.mark.parametrize("T,mode,ori_mask", [
-    (4, "swa_dsa", 4),      # decode
-    (65, "swa_dsa", 4),     # prefill
-    (4, "swa", 0),          # draft / noncausal
+    (4, "swa_dsa", 4),      # decode / CSA
+    (65, "swa_dsa", 4),     # prefill / CSA
+    (4, "swa", 4),          # SWA
 ])
 def test_public_api_returns_out_and_lse(T, mode, ori_mask, monkeypatch):
     import flashinfer
@@ -68,18 +74,13 @@ def test_public_api_returns_out_and_lse(T, mode, ori_mask, monkeypatch):
 
 @pytest.mark.real_compile
 @pytest.mark.requires_soc("Ascend950")
-def test_public_api_accepts_reserved_metadata(monkeypatch):
-    """metadata 作为预留可选输入，传入后不影响数值。"""
+def test_public_api_rejects_removed_options(monkeypatch):
+    """被去除的 6 个参数不再被公开 API 接受。"""
+    import inspect
     import flashinfer
-    monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
-    device = torch.device("npu", int(os.environ.get("FLASHINFER_TEST_NPU_DEVICE", "0")))
-    torch.npu.set_device(device)
-    args, options, _ = build_case(device, torch.bfloat16, 4, 64, 1, "swa", 4, 0)
-    api = flashinfer.mixed_quant_sparse_flash_mla
-
-    out_no_meta = _call(api, args, options, want_lse=True)
-    reserved = torch.zeros((1024,), dtype=torch.int32, device=device)
-    out_with_meta = _call(api, args, options, want_lse=True, metadata=reserved)
-    torch.npu.synchronize()
-    assert torch.equal(out_no_meta[0], out_with_meta[0]), "预留 metadata 不应改变输出"
-    assert torch.equal(out_no_meta[1], out_with_meta[1]), "预留 metadata 不应改变 lse"
+    params = inspect.signature(flashinfer.mixed_quant_sparse_flash_mla).parameters
+    for name in (
+        "quant_mode", "rope_head_dim", "topk_value_mode",
+        "ori_sparse_indices", "ori_topk_length", "metadata",
+    ):
+        assert name not in params, name

@@ -10024,8 +10024,8 @@ def attention_run(
     # FlashMLA 对齐：mode=0/3 忽略窗口边界，仅 mode=4 使用；见 resolve_ori_window。
     ori_mask_mode, ori_win_left, ori_win_right = resolve_ori_window(
         ori_mask_mode, ori_win_left, ori_win_right)
-    if cmp_ratio < 1:
-        raise ValueError("cmp_ratio must be positive")
+    if cmp_ratio not in (1, 2):
+        raise ValueError("cmp_ratio must be 1 or 2")
     if cmp_kv is None and cmp_mask_mode != 0:
         raise ValueError("cmp_mask_mode must be 0 without compressed KV")
     if cmp_kv is None and cmp_sparse_indices is not None:

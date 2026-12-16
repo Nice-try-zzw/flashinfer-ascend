@@ -4,7 +4,9 @@
   * FlashMLA 对齐：ori_mask_mode=0 全量可见、=3 causal 时窗口参数无效（归一到 -1），
     只有 mode=4 才保留窗口边界；
   * lse 形状契约：TND / BSND 都归一到 [total_rows, heads]，与 FlashMLA [s_q,h_q] 一致；
-  * 对外 API 形态：rope_head_dim / quant_mode 仍暴露（接口对齐优先），值恒为 64 / 1。
+  * 对外 API 形态：只暴露 SWA + CSA 所需参数；quant_mode / rope_head_dim /
+    topk_value_mode / ori_sparse_indices / ori_topk_length / metadata 已从接口去除，
+    内部以固定值注入。
 
 设备侧的真实 lse 数值与三场景（decode/prefill/draft）覆盖见
 tests/operators/test_mqsfm_scenarios_npu.py（requires_soc Ascend950）。
@@ -56,25 +58,52 @@ def test_lse_shape_contract_is_flat_rows_by_heads():
     assert "(batch, 1, s1_len, heads)" not in src
 
 
-def test_flashmla_aligned_options_still_exposed():
-    """接口对齐优先：rope_head_dim / quant_mode 仍是对外参数。"""
+def test_constant_and_internal_only_options_removed_from_api():
+    """只支持 SWA+CSA：这 6 个常量/内部参数不再对外暴露。"""
     params = inspect.signature(API.mixed_quant_sparse_flash_mla).parameters
-    assert "rope_head_dim" in params
-    assert "quant_mode" in params
-    assert params["rope_head_dim"].default == 64
-    assert params["quant_mode"].default == 1
+    for name in (
+        "quant_mode", "rope_head_dim", "topk_value_mode",
+        "ori_sparse_indices", "ori_topk_length", "metadata",
+    ):
+        assert name not in params, name
+    # SWA + CSA 真正需要的数据参数仍在
+    for name in ("q", "ori_kv", "cmp_kv", "cmp_sparse_indices",
+                 "cmp_topk_length", "ori_block_table", "sinks"):
+        assert name in params, name
 
 
-def test_metadata_reserved_optional_and_lse_flag():
-    """metadata 作为预留可选输入保留（CATLASS 不消费）；lse 默认关闭。"""
+def test_lse_flag_still_exposed():
+    """lse 开关保留，默认关闭。"""
     params = inspect.signature(API.mixed_quant_sparse_flash_mla).parameters
-    assert "metadata" in params
-    assert params["metadata"].default is None
     assert "return_softmax_lse" in params
     assert params["return_softmax_lse"].default is False
     src = inspect.getsource(API.mixed_quant_sparse_flash_mla)
-    assert "metadata," in src
     assert "return_softmax_lse" in src
+
+
+def test_cmp_ratio_restricted_to_1_or_2():
+    """host 契约把 cmp_ratio 收紧为 1/2（主线仅用这两档）。"""
+    import torch
+    from flashinfer.operators.attention.mixed_quant_sparse_flash_mla import operator as OP
+
+    q = torch.zeros((1, 1, 512), dtype=torch.bfloat16)
+    ori_kv = torch.zeros((1, 1, 1, 528), dtype=torch.uint8)
+    cu_q = torch.tensor([0, 1], dtype=torch.int32)
+    used = torch.tensor([1], dtype=torch.int32)
+    sinks = torch.zeros((1,), dtype=torch.float32)
+    bt = torch.zeros((1, 1), dtype=torch.int32)
+    common = dict(
+        cmp_sparse_indices=None, ori_block_table=bt, cmp_block_table=None,
+        cu_seqlens_q=cu_q, cu_seqlens_ori_kv=None, cu_seqlens_cmp_kv=None,
+        seqused_q=None, seqused_ori_kv=used, seqused_cmp_kv=None,
+        cmp_residual_kv=None, cmp_topk_length=None, sinks=sinks,
+        ori_mask_mode=4, cmp_mask_mode=0, ori_win_left=0, ori_win_right=0,
+        layout_q="TND", layout_kv="PA_BBND", softmax_scale=None,
+    )
+    assert OP.metadata_reason(q, ori_kv, None, cmp_ratio=1, **common) == "supported"
+    assert OP.metadata_reason(q, ori_kv, None, cmp_ratio=2, **common) == "supported"
+    assert OP.metadata_reason(q, ori_kv, None, cmp_ratio=0, **common) == "cmp_ratio must be 1 or 2"
+    assert OP.metadata_reason(q, ori_kv, None, cmp_ratio=3, **common) == "cmp_ratio must be 1 or 2"
 
 
 def test_adapter_forwards_window_only_for_mode4():

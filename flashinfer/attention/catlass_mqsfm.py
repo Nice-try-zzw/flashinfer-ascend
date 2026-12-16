@@ -13,7 +13,6 @@ def mixed_quant_sparse_flash_mla(
     q,
     ori_kv,
     cmp_kv=None,
-    ori_sparse_indices=None,
     cmp_sparse_indices=None,
     ori_block_table=None,
     cmp_block_table=None,
@@ -24,12 +23,9 @@ def mixed_quant_sparse_flash_mla(
     seqused_ori_kv=None,
     seqused_cmp_kv=None,
     cmp_residual_kv=None,
-    ori_topk_length=None,
     cmp_topk_length=None,
     sinks=None,
-    metadata=None,
     *,
-    quant_mode=1,
     cmp_ratio=1,
     ori_mask_mode=0,
     cmp_mask_mode=0,
@@ -38,8 +34,6 @@ def mixed_quant_sparse_flash_mla(
     layout_q="TND",
     layout_kv="PA_BBND",
     softmax_scale=None,
-    rope_head_dim=64,
-    topk_value_mode=1,
     return_softmax_lse=False,
     backend="auto",
     kernel_id=None,
@@ -53,8 +47,15 @@ def mixed_quant_sparse_flash_mla(
     Note the attention ``out`` here is bf16/fp16 (the FP8 cast lives in the
     downstream epilogue), unlike FlashMLA's fused FP8+scale output.
 
-    ``metadata`` is a reserved optional tensor input; it is accepted for
-    ABI compatibility but is not consumed by the CATLASS kernel.
+    Only SWA (sliding-window attention on the original KV) and CSA
+    (compressed sparse attention) are exposed. Parameters that were previously
+    accepted but are constant or internal-only are no longer part of this API:
+    ``quant_mode`` (always 1), ``rope_head_dim`` (always 64),
+    ``topk_value_mode`` (always 1), the original-KV sparse index/length pair
+    (``ori_sparse_indices``/``ori_topk_length``, needed only by the OS/OCS
+    routes which are not exposed), and ``metadata`` (the CANNBotDSL plan,
+    never consumed by the CATLASS kernel). They are injected with their
+    fixed values internally.
 
     ``q`` is a TND ``bfloat16``/``float16`` ``[T, N1, 512]`` tensor with ``N1``
     in 1..128 and an arbitrary token count. ``ori_kv`` holds paged 528-byte
@@ -63,10 +64,11 @@ def mixed_quant_sparse_flash_mla(
     (1..1024) and one KV head. ``cmp_sparse_indices`` selects the compressed
     top-k tokens per query row (``int32 [T, topk]``). The original branch is
     addressed by ``ori_block_table`` with an optional sliding window
-    (``ori_mask_mode=4`` plus ``ori_win_left``/``ori_win_right``); the
-    compressed branch uses ``cmp_block_table``. ``sinks`` is FP32 per head.
-    ``cmp_ratio`` is >= 1, ``quant_mode`` is 1, and the SDPA scale defaults to
-    ``512 ** -0.5``.
+    (``ori_mask_mode=4`` plus ``ori_win_left``/``ori_win_right``); noncausal
+    (DSpark) draft blocks are expressed by the same window with
+    ``ori_win_right > 0``. The compressed branch uses ``cmp_block_table``.
+    ``sinks`` is FP32 per head. ``cmp_ratio`` is 1 or 2, and the SDPA scale
+    defaults to ``512 ** -0.5``.
 
     The result is a query-shaped tensor taken from a per-shape round-robin pool
     of 4 buffers (graph-capture friendly): consecutive calls on the same shape
@@ -84,7 +86,6 @@ def mixed_quant_sparse_flash_mla(
 
     ensure_registered()
     options = dict(
-        quant_mode=int(quant_mode),
         cmp_ratio=int(cmp_ratio),
         ori_mask_mode=int(ori_mask_mode),
         cmp_mask_mode=int(cmp_mask_mode),
@@ -93,8 +94,6 @@ def mixed_quant_sparse_flash_mla(
         layout_q=str(layout_q),
         layout_kv=str(layout_kv),
         softmax_scale=None if softmax_scale is None else float(softmax_scale),
-        rope_head_dim=int(rope_head_dim),
-        topk_value_mode=int(topk_value_mode),
         return_softmax_lse=bool(return_softmax_lse),
         backend=backend.value if isinstance(backend, Backend) else backend,
         kernel_id=kernel_id,
@@ -103,7 +102,6 @@ def mixed_quant_sparse_flash_mla(
         q,
         ori_kv,
         cmp_kv,
-        ori_sparse_indices,
         cmp_sparse_indices,
         ori_block_table,
         cmp_block_table,
@@ -114,10 +112,8 @@ def mixed_quant_sparse_flash_mla(
         seqused_ori_kv,
         seqused_cmp_kv,
         cmp_residual_kv,
-        ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata,
         **options,
     )
     if return_softmax_lse:

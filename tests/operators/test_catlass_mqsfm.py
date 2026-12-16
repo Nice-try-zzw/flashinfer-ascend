@@ -41,7 +41,7 @@ def test_catlass_explicit_selection_keeps_hardware_gate(monkeypatch):
         dispatch(signature, hardware, backend="catlass_dsl")
 
 
-def _arguments(heads=64, ori_bytes=528, cmp_bytes=288, ratio=4, sinks=True):
+def _arguments(heads=64, ori_bytes=528, cmp_bytes=288, ratio=2, sinks=True):
     import torch
 
     meta = dict(device="meta")
@@ -52,7 +52,6 @@ def _arguments(heads=64, ori_bytes=528, cmp_bytes=288, ratio=4, sinks=True):
             None if cmp_bytes is None
             else torch.empty((1, 128, 1, cmp_bytes), dtype=torch.uint8, **meta)
         ),
-        ori_sparse_indices=None,
         cmp_sparse_indices=(
             None if cmp_bytes is None
             else torch.empty((32, 512), dtype=torch.int32, **meta)
@@ -72,7 +71,6 @@ def _arguments(heads=64, ori_bytes=528, cmp_bytes=288, ratio=4, sinks=True):
             else torch.empty((1,), dtype=torch.int32, **meta)
         ),
         cmp_residual_kv=None,
-        ori_topk_length=None,
         cmp_topk_length=None,
         sinks=(
             torch.empty((heads,), dtype=torch.float32, **meta) if sinks else None
@@ -126,7 +124,8 @@ def test_metadata_contract_accepts_optional_cmp():
     [
         (dict(heads=129), "1..128 query heads"),
         (dict(ori_bytes=641), "528-byte"),
-        (dict(ratio=0), "cmp_ratio must be positive"),
+        (dict(ratio=0), "cmp_ratio must be 1 or 2"),
+        (dict(ratio=3), "cmp_ratio must be 1 or 2"),
         (dict(sinks=False, cmp_bytes=None), "supported"),
     ],
 )
@@ -362,7 +361,7 @@ def _device_arguments_csa_records(device):
     )
     options = dict(
         quant_mode=1,
-        cmp_ratio=4,
+        cmp_ratio=2,
         ori_mask_mode=4,
         cmp_mask_mode=0,
         ori_win_left=127,

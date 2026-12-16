@@ -2,7 +2,9 @@
 
 > 用途：为在 flashinfer 仓新增 `mixed_quant_sparse_flash_mla` **torch 接口**提供评审材料。
 > **评审口径**：本文评审的对象是注册到 `torch.ops.flashinfer.mixed_quant_sparse_flash_mla` 的 torch schema 本身——
-> 其**全部参数**（18 个张量（含预留的 `metadata`）+ 14 个 keyword-only 属性，含 `backend`/`kernel_id`/`return_softmax_lse`）与返回 `(Tensor out, Tensor? lse)`；
+> 其**全部参数**（15 个张量 + 11 个 keyword-only 属性，含 `backend`/`kernel_id`/`return_softmax_lse`）与返回 `(Tensor out, Tensor? lse)`；
+> 对外**只支持 SWA + CSA**。`quant_mode`/`rope_head_dim`/`topk_value_mode`/`ori_sparse_indices`/`ori_topk_length`/`metadata` 已从接口去除，
+> 由算子内部注入固定值（1 / 64 / 1 / None / None / None）；OS/OCS 与 ORI_SPARSE 路由不再对外可达。
 > `lse` 是可选输出：schema 固定返回两个槽位，`return_softmax_lse=False`（默认）时 `lse=None`，仅 `True` 时为有效 `[s_q,h_q]` fp32 张量；
 > 框架分发参数 `backend`/`kernel_id` 虽不参与算子语义校验，但属于 torch 接口正式参数，纳入评审范围。
 > 本文描述的是当前 `catlass/mqsfm` 分支已实现并验证的接口，代码来源：
@@ -42,7 +44,6 @@ def mixed_quant_sparse_flash_mla(
     q,                       # Tensor, 必需
     ori_kv,                  # Tensor, 必需
     cmp_kv=None,
-    ori_sparse_indices=None,
     cmp_sparse_indices=None,
     ori_block_table=None,
     cmp_block_table=None,
@@ -53,12 +54,9 @@ def mixed_quant_sparse_flash_mla(
     seqused_ori_kv=None,
     seqused_cmp_kv=None,
     cmp_residual_kv=None,
-    ori_topk_length=None,
     cmp_topk_length=None,
     sinks=None,
-    metadata=None,           # 预留可选输入（CATLASS 不消费）
     *,
-    quant_mode=1,
     cmp_ratio=1,
     ori_mask_mode=0,
     cmp_mask_mode=0,
@@ -67,14 +65,14 @@ def mixed_quant_sparse_flash_mla(
     layout_q="TND",
     layout_kv="PA_BBND",
     softmax_scale=None,
-    rope_head_dim=64,
-    topk_value_mode=1,
     return_softmax_lse=False,
     backend="auto",
     kernel_id=None,
 )
 # 默认 -> Tensor(out)
 # return_softmax_lse=True -> tuple[Tensor(out), Tensor(lse)]
+# 已去除(内部固定注入)：quant_mode=1, rope_head_dim=64, topk_value_mode=1,
+#   ori_sparse_indices=None, ori_topk_length=None, metadata=None
 ```
 
 ### 2.2 Torch schema
@@ -82,37 +80,37 @@ def mixed_quant_sparse_flash_mla(
 ```
 flashinfer::mixed_quant_sparse_flash_mla(
     Tensor q, Tensor ori_kv, Tensor? cmp_kv=None,
-    Tensor? ori_sparse_indices=None, Tensor? cmp_sparse_indices=None,
+    Tensor? cmp_sparse_indices=None,
     Tensor? ori_block_table=None, Tensor? cmp_block_table=None,
     Tensor? cu_seqlens_q=None, Tensor? cu_seqlens_ori_kv=None,
     Tensor? cu_seqlens_cmp_kv=None, Tensor? seqused_q=None,
     Tensor? seqused_ori_kv=None, Tensor? seqused_cmp_kv=None,
-    Tensor? cmp_residual_kv=None, Tensor? ori_topk_length=None,
-    Tensor? cmp_topk_length=None, Tensor? sinks=None, Tensor? metadata=None,
-    *, int quant_mode=1, int cmp_ratio=1, int ori_mask_mode=0,
+    Tensor? cmp_residual_kv=None,
+    Tensor? cmp_topk_length=None, Tensor? sinks=None,
+    *, int cmp_ratio=1, int ori_mask_mode=0,
     int cmp_mask_mode=0, int ori_win_left=-1, int ori_win_right=-1,
     str layout_q="TND", str layout_kv="PA_BBND", float? softmax_scale=None,
-    int rope_head_dim=64, int topk_value_mode=1, bool return_softmax_lse=False,
+    bool return_softmax_lse=False,
     str? backend="auto", str? kernel_id=None,
 ) -> (Tensor, Tensor?)
 ```
 
-> 共 18 个张量参数（前 2 个必需，含预留的 `metadata`）+ 14 个关键字属性（含 `return_softmax_lse`）。
+> 共 15 个张量参数（前 2 个必需）+ 11 个关键字属性（含 `return_softmax_lse`）。
 
 ### 2.3 torch 接口参数总览（评审口径）
 
-以 `_SCHEMA` 为准，torch 接口共暴露 **32 个入参 + 2 个返回槽位**：
+以 `_SCHEMA` 为准，torch 接口共暴露 **26 个入参 + 2 个返回槽位**：
 
 | 段 | 参数（按 schema 顺序） | 数量 |
 |---|---|---|
 | 张量位置参数（必需） | `q`, `ori_kv` | 2 |
-| 张量位置参数（可选 `Tensor?`） | `cmp_kv`, `ori_sparse_indices`, `cmp_sparse_indices`, `ori_block_table`, `cmp_block_table`, `cu_seqlens_q`, `cu_seqlens_ori_kv`, `cu_seqlens_cmp_kv`, `seqused_q`, `seqused_ori_kv`, `seqused_cmp_kv`, `cmp_residual_kv`, `ori_topk_length`, `cmp_topk_length`, `sinks`, `metadata`（预留，CATLASS 不消费） | 16 |
-| keyword-only 属性（`*` 之后，均有默认值） | `quant_mode`, `cmp_ratio`, `ori_mask_mode`, `cmp_mask_mode`, `ori_win_left`, `ori_win_right`, `layout_q`, `layout_kv`, `softmax_scale`, `rope_head_dim`, `topk_value_mode`, `return_softmax_lse`, `backend`, `kernel_id` | 14 |
+| 张量位置参数（可选 `Tensor?`） | `cmp_kv`, `cmp_sparse_indices`, `ori_block_table`, `cmp_block_table`, `cu_seqlens_q`, `cu_seqlens_ori_kv`, `cu_seqlens_cmp_kv`, `seqused_q`, `seqused_ori_kv`, `seqused_cmp_kv`, `cmp_residual_kv`, `cmp_topk_length`, `sinks` | 13 |
+| keyword-only 属性（`*` 之后，均有默认值） | `cmp_ratio`, `ori_mask_mode`, `cmp_mask_mode`, `ori_win_left`, `ori_win_right`, `layout_q`, `layout_kv`, `softmax_scale`, `return_softmax_lse`, `backend`, `kernel_id` | 11 |
 | 返回槽位 | `(Tensor out, Tensor? lse)`；`lse` 仅 `return_softmax_lse=True` 时有效 | 2 |
 
 > `backend`/`kernel_id` 为框架分发参数（选择 kernel 实现、graph capture 绑定），不参与 `_contract()` 校验，
 > 但作为 torch schema 的正式参数列入本节与字段表（分组 ATTR(OPTIONAL)）。
-> `metadata` 作为预留可选张量输入接受（ABI 占位），不进入 kernel/signature；`return_softmax_lse` 控制可选 `lse` 输出。
+> `quant_mode`/`rope_head_dim`/`topk_value_mode`/`ori_sparse_indices`/`ori_topk_length`/`metadata` 已从接口去除，内部注入固定值（1/64/1/None/None/None）；`return_softmax_lse` 控制可选 `lse` 输出。
 
 ---
 
@@ -125,7 +123,6 @@ flashinfer::mixed_quant_sparse_flash_mla(
 | `q` | 是 | TND `[T,N1,512]` / BSND `[B,S1,N1,512]` | bf16/fp16 | 已做 Q Norm/Q RoPE 的 query；`N1`=1..128；最后一维恒 512 |
 | `ori_kv` | 是 | PA_BBND `[pages,page,1,528]`；非分页 `[rows,1,528]` | uint8 | 原始滑动窗口 KV 记录：512B E4M3 数据 + 16B packed E8M0 scale |
 | `cmp_kv` | 否 | PA_BBND `[pages,page,1,288]`；非分页 `[rows,1,288]` | uint8 | 压缩长上下文 KV 记录：256B E2M1(FP4) + 32B E4M3 scale |
-| `ori_sparse_indices` | 否 | `[T,topk]` int32 | int32 | 原始侧稀疏索引（OS 路由）；`topk>=1` |
 | `cmp_sparse_indices` | 否 | `[T,topk]` int32 | int32 | 压缩侧 top-k 索引；`topk>=1` |
 | `ori_block_table` | PA_BBND 时必需 | `[batch,pages]` | int32 | 原始侧逻辑页→物理页映射 |
 | `cmp_block_table` | 有 cmp_kv 且 PA_BBND 时必需 | `[batch,pages]` | int32 | 压缩侧页表 |
@@ -136,10 +133,8 @@ flashinfer::mixed_quant_sparse_flash_mla(
 | `seqused_ori_kv` | PA_BBND 时必需 | `[batch]` | int32 | 原始 KV 有效长度 |
 | `seqused_cmp_kv` | PA_BBND 且有 cmp 时必需 | `[batch]` | int32 | 压缩 KV 有效长度 |
 | `cmp_residual_kv` | 否 | `[batch]` | int32 | 压缩侧尾部残差长度（causal cmp 时参与边界计算） |
-| `ori_topk_length` | 否 | `[total_rows]` | int32 | 每个 query 原始侧实际有效 topk 数 |
 | `cmp_topk_length` | 否 | `[total_rows]` | int32 | 每个 query 压缩侧实际有效 topk 数 |
 | `sinks` | 否 | `[N1]` | fp32 | per-head attention sink 偏置；参与 softmax 与 lse |
-| `metadata` | 否（预留） | 任意（当前 `int32 [1024]` 约定） | 任意 | 预留可选输入（ABI 占位）；接受但不被 CATLASS kernel 消费，不进入 signature/缓存键 |
 
 关于长度语义：`total_rows = T`（TND）或 `B*S1`（BSND）；所有 `*topk_length` 与索引张量的行数必须等于 `total_rows`。
 
@@ -166,17 +161,14 @@ flashinfer::mixed_quant_sparse_flash_mla(
 
 | 属性 | 默认 | 取值域 | 说明 |
 |---|---|---|---|
-| `quant_mode` | 1 | 仅 1 | 量化模式；当前只实现 1（528B FP8 / 288B FP4 混合量化） |
-| `cmp_ratio` | 1 | ≥1 | 压缩比，压缩 KV 长度相对原始长度的倍率 |
-| `ori_mask_mode` | 0 | 0/3/4 | 原始侧 mask：0=全量可见，3=causal，4=右对齐滑窗 |
+| `cmp_ratio` | 1 | 1 / 2 | 压缩比；host 契约与 kernel 入口均拦截非 1/2（主线仅用这两档） |
+| `ori_mask_mode` | 0 | 0/3/4 | 原始侧 mask：0=全量可见，3=causal，4=右对齐滑窗；DSpark noncausal 用 4 + `ori_win_right>0` 表达尾窗+整块双向可见 |
 | `cmp_mask_mode` | 0 | 0/3 | 压缩侧 mask：0=按 topk，3=causal；为 3 时要求 `ori_mask_mode∈{3,4}` |
 | `ori_win_left` | -1 | mode=4 时 ≥0 | 滑窗左界；仅 mode=4 使用，其余模式被忽略并归一为 -1 |
 | `ori_win_right` | -1 | mode=4 时 ≥0 | 滑窗右界；同上 |
 | `layout_q` | "TND" | TND/BSND | query 布局 |
 | `layout_kv` | "PA_BBND" | TND/BSND/PA_BBND | KV 布局；非分页时必须与 layout_q 相同 |
 | `softmax_scale` | None | >0 或 None | SDPA 缩放；None 时取 `512**-0.5` |
-| `rope_head_dim` | 64 | 仅 64 | RoPE 头维度；为对齐 FlashMLA 对外暴露，但实现仅支持 64 |
-| `topk_value_mode` | 1 | 1/2 | 1=索引为逻辑 token 序号（查页表），2=索引为物理 KV 行号（直读） |
 | `return_softmax_lse` | False | True/False | 可选 lse 输出开关；False 只返回 out，True 返回 (out, lse) |
 | `backend` | "auto" | auto/指定后端 | 后端选择 |
 | `kernel_id` | None | - | 指定 kernel id（用于 prepare/graph capture 绑定） |
@@ -202,9 +194,9 @@ flashinfer::mixed_quant_sparse_flash_mla(
 - 只支持单 KV head（`num_kv_heads==1`）
 
 ### 5.3 索引与长度
-- `ori_sparse_indices`/`cmp_sparse_indices`：int32 `[T,topk]`，行数=`total_rows`，`topk>=1`
-- `ori_topk_length`/`cmp_topk_length`：int32 `[total_rows]`
-- `ori_sparse_indices` 与 `cmp_kv` 同时存在时必须也提供 `cmp_sparse_indices`
+- `cmp_sparse_indices`：int32 `[T,topk]`，行数=`total_rows`，`topk>=1`（CSA 必需）
+- `cmp_topk_length`：int32 `[total_rows]`（CSA 必需，变长有效 topk）
+- 只支持 SWA + CSA；原始侧稀疏索引/长度（`ori_sparse_indices`/`ori_topk_length`）已从接口去除，OS/OCS 路由不对外
 - `sinks`：float32 `[N1]`，非 contiguous 报错
 
 ### 5.4 页表与长度缓冲
@@ -212,12 +204,11 @@ flashinfer::mixed_quant_sparse_flash_mla(
 - `cu_seqlens_*` 长度=`batch+1`，`seqused_*`/`cmp_residual_kv` 长度=`batch`，均为 int32
 
 ### 5.5 属性组合
-- `quant_mode==1`；`cmp_ratio>=1`
+- `cmp_ratio∈{1,2}`（非 1/2 被 host 契约与 kernel 双重拦截）
 - `ori_mask_mode∈{0,3,4}`，`cmp_mask_mode∈{0,3}`
 - `cmp_mask_mode==3` 要求 `ori_mask_mode∈{3,4}`
 - `ori_mask_mode==4` 要求 `ori_win_left/right>=0`
-- `topk_value_mode∈{1,2}`；为 2 时强制 `layout_q=TND`、`layout_kv=PA_BBND` 且必须有稀疏索引
-- `rope_head_dim==64`；`softmax_scale>0`（或 None）
+- `softmax_scale>0`（或 None）
 
 ### 5.6 mask/窗口语义修复（本次新增约束）
 仅 `ori_mask_mode=4` 消费窗口边界。`resolve_ori_window()` 统一执行入口与 host plan 的语义：
@@ -230,7 +221,7 @@ mode=0（全量）/3（causal）时无论调用方传入何值，`ori_win_left/r
 
 | 场景 | 原因 | 规避/建议 |
 |---|---|---|
-| `topk_value_mode=2`（物理行号直读） | 需整表物化 KV，无法按索引紧凑反量化 | 仅在确有物理 slot 索引时使用；否则用 mode=1 |
+| ~~`topk_value_mode=2`（物理行号直读）~~ | 已从接口去除，内部固定 mode=1 | 无（不再对外可达） |
 | FP4 压缩记录（288B）特定调度 | 需命中 bulk prefetch / 批量 CSA decode 路径，否则内核拒绝 | 大 T 自动合成 0 长度压缩侧转批量 kernel；极端形态退回稠密反量化路径（正确但更慢） |
 | 小 batch decode 长度归约 | 判断全空 KV 需长度归约，已用 D2H 取 max 省掉 ReduceSum kernel，但仍有约 4µs 主机同步 | 稀疏索引路径可跳过该归约 |
 | `heads<4`（如 N1=1） | cube 的 M 无法落入 16 行分形，实测 heads=1 触发 CUBE 指令非法 | host 侧把 head 维补零到 16 计算，再回写真实 head；有额外 padding 开销 |
@@ -246,12 +237,11 @@ mode=0（全量）/3（causal）时无论调用方传入何值，`ori_win_left/r
 - **dtype**：q 仅 bf16/fp16；KV 记录仅 uint8（内部可 int8）；sinks 仅 fp32；索引/长度/页表仅 int32
 - **head_dim**：仅 512
 - **num_kv_heads**：仅 1
-- **quant_mode**：仅 1
-- **rope_head_dim**：仅 64
+- **quant_mode / rope_head_dim / topk_value_mode / 原始侧稀疏索引与长度 / metadata**：已从接口去除，不再由调用方提供
 - **mask 模式**：ori∈{0,3,4}，cmp∈{0,3}；其它值拒绝
 - **`ori_mask_mode` 取值含义**：0=全量、3=causal、4=右对齐滑窗；不支持其它 mask 编码
-- **布局组合**：非分页时 q/kv 布局必须一致；`topk_value_mode=2` 仅 TND+PA_BBND
-- **metadata(plan)**：作为预留可选输入接受，但任意取值均被忽略（CATLASS 自带 launch plan，不消费该 plan）
+- **布局组合**：非分页时 q/kv 布局必须一致
+- **OS/OCS 路由**：不对外支持；接口只暴露 SWA + CSA
 
 ---
 
@@ -289,11 +279,10 @@ mode=0（全量）/3（causal）时无论调用方传入何值，`ori_win_left/r
 ### 9.2 典型异常消息示例
 - `mixed-quant sparse MLA requires q [T, N1, 512] or [B, S1, N1, 512]`
 - `mixed-quant sparse MLA requires 1..128 query heads`
-- `mixed-quant sparse MLA implements quant_mode=1`
+- `cmp_ratio must be 1 or 2`（本轮收紧）
 - `cmp_mask_mode=3 requires ori_mask_mode=3 or 4`
 - `ori_mask_mode=4 requires non-negative window bounds`
-- `topk_value_mode=2 requires TND queries and PA_BBND KV`
-- `mixed-quant sparse MLA implements rope_head_dim=64`
+- 以下常量校验仍存在于内部 `_contract()`，但对应参数已从公开接口去除，调用方无法触发：`quant_mode=1`、`topk_value_mode=2`、`rope_head_dim=64`
 - `FP4 compressed records need the bulk prefetch schedule`
 - graph capture 未 prepare：`mixed-quant sparse MLA must be prepared with the captured arguments before graph capture`
 
@@ -306,22 +295,22 @@ mode=0（全量）/3（causal）时无论调用方传入何值，`ori_win_left/r
 eager 复用检测到 `seqused_*` 原地变化、`cu_*` 需在 launch 前重算时，会发出 `RuntimeWarning`
 （告知派生 cu 已重算；显式传入的 cu 需调用方自行更新）。
 
-### 9.5 metadata(plan) 预留说明
-`metadata` 张量作为**预留可选输入**保留在公开 schema 中（`Tensor? metadata=None`），但内核从不读取 CANNBotDSL 的 A5 smla plan：
-- `attention_run` 原仅将其用于 `id(metadata)` 缓存键与 dtype/ndim 校验；
-- `run` 原将其 reshape/contiguous 成 1024 长度 buffer 后传入即被丢弃。
-CATLASS 自带 launch plan，故该参数不参与计算。当前实现中它进入 schema 与公开 API 签名以预留 ABI 兼容性，
-但**不进入 signature/缓存键、不传给 kernel**。adapter 侧透传 `task_metadata`，并保留 plan 查找作为
-`wait_for_device_metadata(ATTENTION, ...)` 的 id 锚点。
+### 9.5 常量与内部参数内化说明
+本轮从公开接口去除了 6 个参数，均由算子内部注入固定值，kernel 计算路径不变：
+- `quant_mode=1`、`rope_head_dim=64`、`topk_value_mode=1`（只支持逻辑索引查页表）；
+- `ori_sparse_indices=None`、`ori_topk_length=None`（OS/OCS 路由不对外；DSpark noncausal 用 `ori_mask_mode=4 + ori_win_right>0` 表达，实机验证与显式索引路径逐值一致）；
+- `metadata=None`（CANNBotDSL A5 plan 从不被引擎读取，CATLASS 自带 launch plan）。
+adapter 侧保留 plan 查找仅作为 `wait_for_device_metadata(ATTENTION, ...)` 的 id 锚点，不向算子传递。
 
 ---
 
 ## 10. 评审检查清单（建议）
 
 - [ ] 可选 lse 输出（schema `(Tensor, Tensor?)` + `return_softmax_lse` 开关）是否与 flashinfer 其它 MLA 算子风格一致
+- [ ] `cmp_ratio` 收紧为 1/2（host 契约 + kernel 双重拦截）是否满足替换场景
 - [ ] lse 全空 KV 语义（sink vs +inf）是否需与 FlashMLA 逐值对齐
 - [ ] out 为 bf16 而非 FP8+scale 是否在组合级文档中被接受
-- [ ] 18 张量参数（含预留 metadata）+ 14 属性的接口规模是否可简化
+- [ ] 15 张量参数 + 11 属性（只支持 SWA+CSA，已去除 6 个常量/内部参数）的接口规模是否合适
 - [ ] 算子名去除 `_catlass` 后缀（`flashinfer::mixed_quant_sparse_flash_mla`）是否与其它算子命名一致
 - [ ] 输出对象语义（runner matching 稳定 / 底层 4 缓冲池）是否需在公开文档显著标注
 - [ ] graph capture 的 prepare 前置要求是否纳入接口文档
