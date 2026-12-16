@@ -48,7 +48,10 @@ def mixed_quant_sparse_flash_mla(
     downstream epilogue), unlike FlashMLA's fused FP8+scale output.
 
     Only SWA (sliding-window attention on the original KV) and CSA
-    (compressed sparse attention) are exposed. Parameters that were previously
+    (compressed sparse attention) are exposed. Supported shapes always take a
+    fused quantized-record path: SWA uses its own SWA kernel and CSA uses the
+    CSA batched/generic kernels; no supported case falls back to dense KV
+    materialization. Parameters that were previously
     accepted but are constant or internal-only are no longer part of this API:
     ``quant_mode`` (always 1), ``rope_head_dim`` (always 64),
     ``topk_value_mode`` (always 1), the original-KV sparse index/length pair

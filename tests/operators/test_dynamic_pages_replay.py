@@ -1,9 +1,8 @@
 """Regression: 动态页集合 + seqused_* 原地递增后的 graph replay 不得漏页。
 
-prepare_run_records 的紧凑页计划把页集合 / 块表重映射在 prepare 期固化成
-Python 快照；若直接用于 ACLGraph，重放出现新页时 gather 不会更新、重映射
-块表把新页写成 -1，得到捕获时的旧结果。修复后 prepare 期额外构造一份全量页
-计划（整表反量化 + 原块表），capture 期把它录进图，eager 仍走紧凑快路径。
+SWA 全场景已走融合 record kernel：prepare 期不再固化紧凑页反量化计划，
+capture/replay 直接按原地更新的 seqused_* 与原块表读取 528B 记录，因此
+新增物理页会随图重放生效。
 
 判据：初始 seqused_ori_kv=128 只用到物理页 0；replay 前原地递增到 257，
 物理页 1/2 的 KV payload 与页 0 不同，故输出对页集合强敏感。
@@ -85,10 +84,9 @@ def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
     with torch.npu.stream(stream):
         clear_caches()
         prepared = runner.prepare(*args, **options)
-        full = getattr(prepared, "_full", None)
-        assert full is not None, "紧凑页计划未配套全量页计划"
-        # eager 快路径仍做页紧凑；全量页计划只做整表反量化（无 gather）
-        assert len(prepared._launches) > len(full._launches)
+        # 融合 record 路径不物化稠密 KV，也没有 prepare 期页快照 / 反量化 launch。
+        assert not getattr(prepared, "_launches", None), "SWA 仍走稠密反量化计划"
+        assert getattr(prepared, "_full", None) is None, "SWA 不应保留稠密全量页计划"
 
         # eager 复用路径必须执行 cu 重算（graph/eager 语义统一）
         # 观测 launch plan 的固有步骤本身，而不是某个具体算子：cu 重算在

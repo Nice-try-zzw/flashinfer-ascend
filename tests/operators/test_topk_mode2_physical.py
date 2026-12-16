@@ -76,7 +76,7 @@ def _case(device, T=4, ori_pages=8, page=16, cmp_pages=4, cmp_page=16,
     args = (
         q, ori, cmp, None, phys, ori_bt, cmp_bt,
         cu_q, None, None, used_q, used_ori, used_cmp,
-        None, topk_len, None, sinks, None,
+        None, None, topk_len, sinks, None,
     )
     return dict(q=q, ori=ori, cmp=cmp, phys=phys, logical=None, topk_len=topk_len,
                 cmp_len=cmp_len, options=options, common=common, args=args,
@@ -294,8 +294,8 @@ def test_mode2_batched_csa_and_dense_run(monkeypatch):
 
 @pytest.mark.real_compile
 @pytest.mark.requires_soc("Ascend950")
-def test_mode2_ori_sparse_indices_os_route(monkeypatch):
-    """ori 侧稀疏索引（OS 路由，528B 记录直供）也必须支持物理直读。"""
+def test_mode2_ori_sparse_indices_route_rejected(monkeypatch):
+    """OS 路由已移除：ori 侧稀疏索引（含物理直读）必须被显式拒绝。"""
     monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
     from flashinfer.catlass_dsl.attention.mixed_quant_sparse_flash_mla import (
         kernels as K,
@@ -306,9 +306,6 @@ def test_mode2_ori_sparse_indices_os_route(monkeypatch):
     ori_len = c["args"][1].shape[0] * c["args"][1].shape[1]
     phys = torch.randint(0, ori_len, (4, 64), dtype=torch.int32, device=device)
     phys[:, -8:] = -1
-    batch = torch.zeros((4,), dtype=torch.int32, device=device)
-    logical = K._logical_from_physical(
-        phys, batch, c["args"][5], 16, c["args"][1].shape[0])
     topk_len = torch.full((4,), 56, dtype=torch.int32, device=device)
     kw = dict(
         cu_seqlens_q=c["args"][7], seqused_q=c["args"][10],
@@ -319,19 +316,9 @@ def test_mode2_ori_sparse_indices_os_route(monkeypatch):
         softmax_scale=None, rope_head_dim=64,
     )
 
-    def call(mode, idx):
-        ret = K.run_records(c["q"], 1, ori_kv=c["ori"], ori_sparse_indices=idx,
-                            topk_value_mode=mode, **kw)
-        torch.npu.synchronize()
-        return ret[0] if isinstance(ret, tuple) else ret
-
-    out2 = call(2, phys)
-    out1 = call(1, logical)
-    assert bool(torch.isfinite(out2).all().item())
-    assert (out2.float() - out1.float()).abs().max().item() < 1e-6
-    changed = phys.clone()
-    changed[:, :1] = (changed[:, :1] + 7) % ori_len
-    assert not torch.equal(call(2, changed), out2), "ori 物理索引变化未反映到输出"
+    with pytest.raises(ValueError, match="ori_sparse_indices/ori_topk_length are not supported"):
+        K.run_records(c["q"], 1, ori_kv=c["ori"], ori_sparse_indices=phys,
+                      topk_value_mode=2, **kw)
 
 
 @pytest.mark.real_compile
@@ -351,7 +338,7 @@ def test_mode2_constraints_and_invalid_indices(monkeypatch):
         bad.update(layout_q="BSND", layout_kv="BSND")
         K.run_records(c["q"], 1, ori_kv=c["ori"], cmp_kv=c["cmp"],
                       cmp_sparse_indices=c["phys"], topk_value_mode=2, **bad)
-    with pytest.raises(ValueError, match="requires sparse indices"):
+    with pytest.raises(ValueError, match="cmp_kv requires cmp_sparse_indices"):
         K.run_records(c["q"], 1, ori_kv=c["ori"], cmp_kv=c["cmp"],
                       topk_value_mode=2, **c["common"])
     with pytest.raises(ValueError, match="must be 1 or 2"):

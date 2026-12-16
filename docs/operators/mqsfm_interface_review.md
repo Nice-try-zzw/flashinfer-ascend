@@ -197,6 +197,9 @@ flashinfer::mixed_quant_sparse_flash_mla(
 - `cmp_sparse_indices`：int32 `[T,topk]`，行数=`total_rows`，`topk>=1`（CSA 必需）
 - `cmp_topk_length`：int32 `[total_rows]`（CSA 必需，变长有效 topk）
 - 只支持 SWA + CSA；原始侧稀疏索引/长度（`ori_sparse_indices`/`ori_topk_length`）已从接口去除，host contract 显式拒绝，OS/OCS kernel 实现已移除
+- 所有受支持形态均走融合 record 路径：SWA 进入 `sparse_flash_mla_swa_fused_kernel`（零长度压缩侧不参与计算），CSA 进入 `sparse_flash_mla_csa_batched_kernel` 或 `sparse_flash_mla_csa_kernel`；公开 API 不再路由到稠密反量化回退
+- fp16 全链路原生：融合反量化（FP8/FP4→fp16）、online softmax（`exp(score-max)`，规避 bf16 固定 anchor 在 fp16 下的下溢）、PV 与输出写回均按 q.dtype 进行，无边界 cast、不损失尾数精度、不回退到稠密 KV 反量化；物理索引 mode=2 仍保留在内部路径
+- 泛化精度矩阵 `tests/operators/test_mqsfm_generalized_precision.py` 交叉覆盖 SWA/CSA、bf16/fp16、TND/BSND query、PA_BBND/TND/BSND KV、多 batch 非均匀分段、heads 1/4/64/128、page 1~1024、mask 0/3/4、变长 topk、物理索引和显式 scale/sinks，并在每例拦截编译与稠密反量化入口，断言只命中 SWA/CSA 融合 kernel
 - `cmp_kv` 必须搭配 `cmp_sparse_indices`；否则命中 HCA 路由，host contract 显式拒绝，HCA kernel 实现已移除
 - `topk_value_mode=2` 物理行号直读保留在内部实现与测试路径中，但不对外暴露（公开 API 固定注入 mode=1）
 - `sinks`：float32 `[N1]`，非 contiguous 报错

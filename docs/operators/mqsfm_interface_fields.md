@@ -62,6 +62,6 @@
 | PA_BBND 页表 | ori_block_table + seqused_ori_kv 必需，有 cmp 另需 cmp_block_table + seqused_cmp_kv | dispatch 前 ValueError |
 | mask 组合 | ori∈{0,3,4}，cmp∈{0,3}；cmp=3 要求 ori∈{3,4}；ori=4 要求窗口≥0 | dispatch 前 ValueError |
 | cmp_ratio∈{1,2} | 非 1/2 被 host 契约与 kernel 入口拦截 | dispatch 前 ValueError |
-| 只支持 SWA + CSA | OS/OCS/HCA 路由 host contract 显式拒绝，kernel 实现已移除；topk_value_mode=2 物理索引仅内部保留 | cmp_kv 必须搭配 cmp_sparse_indices |
+| 只支持 SWA + CSA | OS/OCS/HCA 路由 host contract 显式拒绝，kernel 实现已移除；SWA/CSA 全场景走融合 record kernel，不路由稠密反量化；topk_value_mode=2 物理索引仅内部保留 | cmp_kv 必须搭配 cmp_sparse_indices |
 | 窗口归一 | mode=0/3 时 ori_win_left/right 强制归一为 -1（不进缓存键、不参与窄页裁剪） | 静默归一 |
 | graph capture | capture 前须 runner.prepare 绑定固定参数地址 | capture 时 RuntimeError |
