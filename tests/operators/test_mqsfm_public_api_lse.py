@@ -25,12 +25,12 @@ def _call(api, args, options, *, want_lse):
     return api(
         args[0],
         ori_kv=args[1], cmp_kv=args[2],
-        cmp_sparse_indices=args[4],
-        ori_block_table=args[5], cmp_block_table=args[6],
-        cu_seqlens_q=args[7], cu_seqlens_ori_kv=args[8], cu_seqlens_cmp_kv=args[9],
-        seqused_q=args[10], seqused_ori_kv=args[11], seqused_cmp_kv=args[12],
-        cmp_residual_kv=args[13], cmp_topk_length=args[15],
-        sinks=args[16],
+        cmp_sparse_indices=args[3],
+        ori_block_table=args[4], cmp_block_table=args[5],
+        cu_seqlens_q=args[6], cu_seqlens_ori_kv=args[7], cu_seqlens_cmp_kv=args[8],
+        seqused_q=args[9], seqused_ori_kv=args[10], seqused_cmp_kv=args[11],
+        cmp_residual_kv=args[12], cmp_topk_length=args[13],
+        sinks=args[14],
         return_softmax_lse=want_lse,
         **opts,
     )

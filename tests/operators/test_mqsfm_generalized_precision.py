@@ -234,11 +234,11 @@ def _build_case(case, device):
     )
     om = case["ori_mask"]
     options = dict(
-        quant_mode=1, cmp_ratio=ratio, ori_mask_mode=om, cmp_mask_mode=case["cmp_mask"],
+        cmp_ratio=ratio, ori_mask_mode=om, cmp_mask_mode=case["cmp_mask"],
         ori_win_left=(win - 1 if om == 4 else -1),
         ori_win_right=(0 if om == 4 else -1),
         layout_q=case["layout_q"], layout_kv=layout_kv,
-        softmax_scale=case["scale"], rope_head_dim=64,
+        softmax_scale=case["scale"],
         topk_value_mode=case["topk_mode"],
     )
     ctx = dict(cmp_len=cmp_len, cmp_phys_rows=cmp_phys_rows, kv_len=kv_len,
@@ -248,13 +248,12 @@ def _build_case(case, device):
 
 def _entry_kwargs(args, options):
     kw = dict(options)
-    kw.pop("quant_mode", None)
     kw.update(
         ori_kv=args[1], cmp_kv=args[2], cmp_sparse_indices=args[4],
         ori_block_table=args[5], cmp_block_table=args[6],
         cu_seqlens_q=args[7], cu_seqlens_ori_kv=args[8], cu_seqlens_cmp_kv=args[9],
         seqused_q=args[10], seqused_ori_kv=args[11], seqused_cmp_kv=args[12],
-        cmp_residual_kv=args[13], ori_topk_length=args[14], cmp_topk_length=args[15],
+        cmp_residual_kv=args[13], cmp_topk_length=args[15],
         sinks=args[16],
     )
     return kw
@@ -302,7 +301,7 @@ def _records_out_traced(args, options, case):
     K._compact_records = no_dense
     K._decode_indexed = no_dense
     try:
-        ret = K.run_records(args[0], 1, **_entry_kwargs(args, options),
+        ret = K.run_records(args[0], **_entry_kwargs(args, options),
                             return_softmax_lse=True)
     finally:
         K.tla.compile = orig_compile
@@ -329,7 +328,7 @@ def _dense_out(args, options, dtype):
     if args[2] is not None:
         cmp_dense = K.decode_cmp_records_torch(args[2])
         kw["cmp_kv"] = cmp_dense.to(dtype) if dtype != torch.bfloat16 else cmp_dense
-    ret = K.run(args[0], 1, **kw, return_softmax_lse=True)
+    ret = K.run(args[0], **kw, return_softmax_lse=True)
     torch.npu.synchronize()
     return ret[0], ret[1]
 

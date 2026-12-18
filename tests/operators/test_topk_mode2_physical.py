@@ -62,24 +62,27 @@ def _case(device, T=4, ori_pages=8, page=16, cmp_pages=4, cmp_page=16,
     phys[:, -invalid:] = -1
     topk_len = torch.full((T,), topk - invalid, dtype=torch.int32, device=device)
     options = dict(
-        quant_mode=1, cmp_ratio=cmp_ratio, ori_mask_mode=ori_mask_mode,
+        cmp_ratio=cmp_ratio, ori_mask_mode=ori_mask_mode,
         cmp_mask_mode=cmp_mask_mode, ori_win_left=127, ori_win_right=0,
-        layout_q="TND", layout_kv="PA_BBND", softmax_scale=None, rope_head_dim=64,
+        layout_q="TND", layout_kv="PA_BBND", softmax_scale=None,
     )
-    rec_options = dict(options)
-    rec_options.pop("quant_mode")  # _out 以位置参数传 quant_mode
     common = dict(
         cu_seqlens_q=cu_q, seqused_q=used_q, seqused_ori_kv=used_ori,
         seqused_cmp_kv=used_cmp, sinks=sinks, cmp_topk_length=topk_len,
-        ori_block_table=ori_bt, cmp_block_table=cmp_bt, **rec_options,
+        ori_block_table=ori_bt, cmp_block_table=cmp_bt, **options,
     )
     args = (
         q, ori, cmp, None, phys, ori_bt, cmp_bt,
         cu_q, None, None, used_q, used_ori, used_cmp,
         None, None, topk_len, sinks, None,
     )
+    runner_args = (
+        q, ori, cmp, phys, ori_bt, cmp_bt,
+        cu_q, None, None, used_q, used_ori, used_cmp,
+        None, topk_len, sinks,
+    )
     return dict(q=q, ori=ori, cmp=cmp, phys=phys, logical=None, topk_len=topk_len,
-                cmp_len=cmp_len, options=options, common=common, args=args,
+                cmp_len=cmp_len, options=options, common=common, args=args, runner_args=runner_args,
                 cmp_bt=cmp_bt, cmp_page=cmp_page, cmp_pages=cmp_pages,
                 ori_perm=ori_perm, cmp_perm=cmp_perm)
 
@@ -96,20 +99,18 @@ def _out(K, c, mode, indices=None, entry="records"):
     idx = c["phys"] if indices is None else indices
     if entry == "records":
         ret = K.run_records(
-            c["q"], 1, ori_kv=c["ori"], cmp_kv=c["cmp"], cmp_sparse_indices=idx,
+            c["q"], ori_kv=c["ori"], cmp_kv=c["cmp"], cmp_sparse_indices=idx,
             topk_value_mode=mode, **c["common"])
     else:
         dense_ori = K.decode_ori_records_torch(c["ori"])
         dense_cmp = K.decode_cmp_records(c["cmp"])
-        opt = dict(c["options"])
-        opt.pop("quant_mode")
         ret = K.run(
-            c["q"], 1, ori_kv=dense_ori, cmp_kv=dense_cmp,
+            c["q"], ori_kv=dense_ori, cmp_kv=dense_cmp,
             cmp_sparse_indices=idx, ori_block_table=c["args"][5],
             cmp_block_table=c["cmp_bt"], cu_seqlens_q=c["args"][7],
             seqused_q=c["args"][10], seqused_ori_kv=c["args"][11],
             seqused_cmp_kv=c["args"][12], cmp_topk_length=c["topk_len"],
-            sinks=c["args"][16], topk_value_mode=mode, **opt)
+            sinks=c["args"][16], topk_value_mode=mode, **c["options"])
     torch.npu.synchronize()
     return ret[0] if isinstance(ret, tuple) else ret
 
@@ -202,7 +203,7 @@ def test_mode2_graph_replay_dynamic_physical_indices(monkeypatch):
     runner = get_global_registry().get(KERNEL_ID).runner
     opt = dict(c["options"])
     opt["topk_value_mode"] = 2
-    args = c["args"]
+    args = c["runner_args"]
 
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
@@ -310,14 +311,14 @@ def test_mode2_ori_sparse_indices_route_rejected(monkeypatch):
     kw = dict(
         cu_seqlens_q=c["args"][7], seqused_q=c["args"][10],
         seqused_ori_kv=c["args"][11], sinks=c["args"][16],
-        ori_block_table=c["args"][5], ori_topk_length=topk_len,
+        ori_block_table=c["args"][5],
         cmp_ratio=1, ori_mask_mode=4, cmp_mask_mode=0,
         ori_win_left=127, ori_win_right=0, layout_q="TND", layout_kv="PA_BBND",
-        softmax_scale=None, rope_head_dim=64,
+        softmax_scale=None,
     )
 
-    with pytest.raises(ValueError, match="ori_sparse_indices/ori_topk_length are not supported"):
-        K.run_records(c["q"], 1, ori_kv=c["ori"], ori_sparse_indices=phys,
+    with pytest.raises(TypeError):
+        K.run_records(c["q"], ori_kv=c["ori"], ori_sparse_indices=phys,
                       topk_value_mode=2, **kw)
 
 
@@ -336,13 +337,13 @@ def test_mode2_constraints_and_invalid_indices(monkeypatch):
     with pytest.raises((ValueError, NotImplementedError)):
         bad = dict(c["common"])
         bad.update(layout_q="BSND", layout_kv="BSND")
-        K.run_records(c["q"], 1, ori_kv=c["ori"], cmp_kv=c["cmp"],
+        K.run_records(c["q"], ori_kv=c["ori"], cmp_kv=c["cmp"],
                       cmp_sparse_indices=c["phys"], topk_value_mode=2, **bad)
     with pytest.raises(ValueError, match="cmp_kv requires cmp_sparse_indices"):
-        K.run_records(c["q"], 1, ori_kv=c["ori"], cmp_kv=c["cmp"],
+        K.run_records(c["q"], ori_kv=c["ori"], cmp_kv=c["cmp"],
                       topk_value_mode=2, **c["common"])
     with pytest.raises(ValueError, match="must be 1 or 2"):
-        K.run_records(c["q"], 1, ori_kv=c["ori"], cmp_kv=c["cmp"],
+        K.run_records(c["q"], ori_kv=c["ori"], cmp_kv=c["cmp"],
                       cmp_sparse_indices=c["phys"], topk_value_mode=3, **c["common"])
 
     # 主线契约：[topk_length, K) 为无效区，可填 -1 或任意值，kernel 不读取。

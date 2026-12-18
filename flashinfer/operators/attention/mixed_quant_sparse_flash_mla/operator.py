@@ -111,28 +111,16 @@ def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
             return "BSND query layout requires q [B, S1, N1, 512]"
         batch = int(q.shape[0])
         total_rows = batch * int(q.shape[1])
-    if ori_sparse_indices is not None and cmp_kv is not None and cmp_sparse_indices is None:
-        return "original sparse indices with compressed KV require compressed sparse indices"
-    for name, tensor in (
-        ("original sparse indices", ori_sparse_indices),
-        ("compressed sparse indices", cmp_sparse_indices),
-    ):
-        if tensor is None:
-            continue
-        if _dtype(tensor) != "int32" or len(tensor.shape) != 2:
-            return name + " require int32 [T, topk]"
-        if int(tensor.shape[0]) != total_rows:
-            return name + " require one row per query token"
-        if int(tensor.shape[1]) < 1:
-            return name + " require topk >= 1"
-    for name, tensor in (
-        ("ori_topk_length", ori_topk_length),
-        ("cmp_topk_length", cmp_topk_length),
-    ):
-        if tensor is None:
-            continue
-        if _dtype(tensor) != "int32" or int(tensor.numel()) != total_rows:
-            return name + " requires int32 with one length per query token"
+    if cmp_sparse_indices is not None:
+        if _dtype(cmp_sparse_indices) != "int32" or len(cmp_sparse_indices.shape) != 2:
+            return "compressed sparse indices require int32 [T, topk]"
+        if int(cmp_sparse_indices.shape[0]) != total_rows:
+            return "compressed sparse indices require one row per query token"
+        if int(cmp_sparse_indices.shape[1]) < 1:
+            return "compressed sparse indices require topk >= 1"
+    if cmp_topk_length is not None:
+        if _dtype(cmp_topk_length) != "int32" or int(cmp_topk_length.numel()) != total_rows:
+            return "cmp_topk_length requires int32 with one length per query token"
     if sinks is not None:
         if _dtype(sinks) != "float32" or tuple(sinks.shape) != (heads,):
             return "sinks require float32 [%d]" % heads
@@ -199,7 +187,7 @@ def _contract(q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
     if attributes["topk_value_mode"] == 2:
         if attributes["layout_q"] != "TND" or attributes["layout_kv"] != "PA_BBND":
             return "topk_value_mode=2 requires TND queries and PA_BBND KV"
-        if ori_sparse_indices is None and cmp_sparse_indices is None:
+        if cmp_sparse_indices is None:
             return "topk_value_mode=2 requires sparse indices"
     if attributes["rope_head_dim"] != 64:
         return "mixed-quant sparse MLA implements rope_head_dim=64"
@@ -315,12 +303,16 @@ def _mqsfm(q, ori_kv, cmp_kv=None, cmp_sparse_indices=None,
         backend=None if backend in (None, "auto") else backend,
         kernel_id=kernel_id, select=dispatch, fallback=run_selected,
     )
+    runner_attrs = {
+        k: v for k, v in attributes.items()
+        if k not in ("quant_mode", "rope_head_dim")
+    }
     result = runner(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+        q, ori_kv, cmp_kv, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, _FIXED_ORI_TOPK_LENGTH, cmp_topk_length, sinks,
-        **attributes,
+        cmp_residual_kv, cmp_topk_length, sinks,
+        **runner_attrs,
         return_softmax_lse=return_softmax_lse,
     )
     # torch schema 静态返回 (Tensor, Tensor?)：lse 仅在请求时有效。

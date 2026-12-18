@@ -5524,7 +5524,7 @@ def _prefetch_next_decode_input(
     idx_width: tla.Constexpr[int], uniform_ori: tla.Constexpr[bool], cmp_page: tla.Constexpr[int],
     cmp_pages: tla.Constexpr[int], ori_page: tla.Constexpr[int], ori_pages: tla.Constexpr[int],
     fp4: tla.Constexpr[bool] = False, full_ori: tla.Constexpr[bool] = False,
-    dense_cmp: tla.Constexpr[bool] = False, dense_ori: tla.Constexpr[bool] = False,
+    dense_ori: tla.Constexpr[bool] = False,
     record_bytes: tla.Constexpr[int] = REC_BYTES, win_span: tla.Constexpr[int] = KV_BLOCK,
     topk_value_mode: tla.Constexpr[int] = 1, ori_tile_start=0, ori_lo=0,
     ori_win_right: tla.Constexpr[int] = 0, cmp_skip=0,
@@ -5630,7 +5630,7 @@ def _csa_decode_schedule(
     q_span: tla.Constexpr[int], uniform_ori: tla.Constexpr[bool], uniform_cmp: tla.Constexpr[bool],
     batched: tla.Constexpr[bool] = False, cmp_fp4: tla.Constexpr[bool] = False,
     kv_prefix_ready=None, right_free=None, right_ready=None, full_ori: tla.Constexpr[bool] = False,
-    dense_cmp: tla.Constexpr[bool] = False, dense_ori: tla.Constexpr[bool] = False,
+    dense_ori: tla.Constexpr[bool] = False,
     cmp_ratio: tla.Constexpr[int] = 1,
     record_bytes: tla.Constexpr[int] = REC_BYTES, win_span: tla.Constexpr[int] = KV_BLOCK,
     topk_value_mode: tla.Constexpr[int] = 1, skip_first_out: tla.Constexpr[bool] = False,
@@ -5679,7 +5679,7 @@ def _csa_decode_schedule(
     input_ahead = fixed and bulk
     precomp_active = (
         tla.const_expr(not rem_split_phase)
-        and tla.const_expr(cmp_fp4) and tla.const_expr(not dense_cmp)
+        and tla.const_expr(cmp_fp4)
         and bufs.ub_pow2_rows is not None
         and int(cmp_page) > 1 and (int(cmp_page) & (int(cmp_page) - 1)) == 0
         and ((not bufs.bt_in_gm) or int(topk_value_mode == 2) == 1)
@@ -5768,21 +5768,10 @@ def _csa_decode_schedule(
                 visible = hi if hi < win_span else win_span
                 lo = hi - visible
                 ori_tiles = tla.as_numeric(1)
-            if tla.const_expr(dense_cmp):
-                # mask_mode=3 keeps the compressed KV in causal order instead of
-                # top-k selection: the visible window is the prefix that ends at
-                # the query position, capped by the sparse block count (the
-                # cmp_sparse_indices width / per-query top-k length).
-                cmp_end = (row + 1 - q_length + cmp_length * cmp_ratio) // cmp_ratio
-                cmp_count = cmp_end if cmp_end < cmp_length else cmp_length
-                cap = topk[task]
-                cap = cap if cap < idx_width else idx_width
-                cmp_count = cmp_count if cmp_count < cap else cap
-            else:
-                count = topk[task]
-                count = count if count > 0 else 0
-                count = count if count < idx_width else idx_width
-                cmp_count = count if count < cmp_length else cmp_length
+            count = topk[task]
+            count = count if count > 0 else 0
+            count = count if count < idx_width else idx_width
+            cmp_count = count if count < cmp_length else cmp_length
             if not batched and step == 1:
                 key_budget = cmp_count - visible // 2
                 left_count = (key_budget + 32) // 64 * 32
@@ -5854,7 +5843,7 @@ def _csa_decode_schedule(
                                 sync, bufs, raw_banks, ori_kv, idx, 0, ori_bt, seq, ori_pages,
                                 ori_page, lo, current_count, False, bank, record_bytes=record_bytes, topk_value_mode=topk_value_mode, page_stride=ori_page_stride,
                             )
-                    if tla.const_expr(not rem_split_phase) and tla.const_expr(cmp_fp4) and tla.const_expr(not dense_cmp):
+                    if tla.const_expr(not rem_split_phase) and tla.const_expr(cmp_fp4):
                         if i == 0:
                             _preload_decode_indices(
                                 sync, bufs, idx, cmp_bt, seq, cmp_pages, task * idx_width,
@@ -5868,7 +5857,7 @@ def _csa_decode_schedule(
                             ori_span, task, task + (1 if tla.const_expr(batched) else core_count),
                             step + 1 < steps, i, tiles, 1 - bank, seq, cmp_count, visible, ori_tiles,
                             q_span, idx_width, uniform_ori, cmp_page, cmp_pages, ori_page, ori_pages,
-                            cmp_fp4, full_ori, dense_cmp, dense_ori, record_bytes, win_span, topk_value_mode=topk_value_mode,
+                            cmp_fp4, full_ori, dense_ori, record_bytes, win_span, topk_value_mode=topk_value_mode,
                             ori_tile_start=ori_tile_start, ori_lo=lo, ori_win_right=ori_win_right,
                             cmp_skip=cmp_skip, force_copy_idx=rem_split_phase, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
                         )
@@ -5885,7 +5874,7 @@ def _csa_decode_schedule(
                             ori_span, task, task + (1 if tla.const_expr(batched) else core_count),
                             step + 1 < steps, i, tiles, 1 - bank, seq, cmp_count, visible, ori_tiles,
                             q_span, idx_width, uniform_ori, cmp_page, cmp_pages, ori_page, ori_pages,
-                            cmp_fp4, full_ori, dense_cmp, dense_ori, record_bytes, win_span, topk_value_mode=topk_value_mode,
+                            cmp_fp4, full_ori, dense_ori, record_bytes, win_span, topk_value_mode=topk_value_mode,
                             ori_tile_start=ori_tile_start, ori_lo=lo, ori_win_right=ori_win_right,
                             cmp_skip=cmp_skip, force_copy_idx=rem_split_phase, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
                         )
@@ -6086,7 +6075,7 @@ def sparse_flash_mla_csa_batched_kernel(
     cmp_pages: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[bool],
     q_span: tla.Constexpr[int], uniform_ori: tla.Constexpr[bool], uniform_cmp: tla.Constexpr[bool],
     batched: tla.Constexpr[bool] = False, cmp_fp4: tla.Constexpr[bool] = False,
-    full_ori: tla.Constexpr[bool] = False, dense_cmp: tla.Constexpr[bool] = False,
+    full_ori: tla.Constexpr[bool] = False,
     dense_ori: tla.Constexpr[bool] = False,
     cmp_ratio: tla.Constexpr[int] = 1, record_bytes: tla.Constexpr[int] = REC_BYTES,
     win_span: tla.Constexpr[int] = KV_BLOCK,
@@ -6159,7 +6148,7 @@ def sparse_flash_mla_csa_batched_kernel(
             out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard, guard_data,
             guard_written, False, num_seqs, idx_width, ori_page, ori_pages, cmp_page, cmp_pages,
             has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp, batched, cmp_fp4,
-            kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp, dense_ori,
+            kv_prefix_ready, right_free, right_ready, full_ori, dense_ori,
             cmp_ratio, record_bytes, win_span, topk_value_mode=topk_value_mode, skip_first_out=False,
             split_kv=split_kv, ori_win_right=ori_win_right, rem_split=rem_split, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
         )
@@ -6169,7 +6158,7 @@ def sparse_flash_mla_csa_batched_kernel(
                 out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard, guard_data,
                 guard_written, False, num_seqs, idx_width, ori_page, ori_pages, cmp_page, cmp_pages,
                 has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp, batched, cmp_fp4,
-                kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp, dense_ori,
+                kv_prefix_ready, right_free, right_ready, full_ori, dense_ori,
                 cmp_ratio, record_bytes, win_span, topk_value_mode=topk_value_mode, skip_first_out=False,
                 split_kv=rem_split, ori_win_right=ori_win_right, rem_split_phase=True, rem_split=rem_split, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
             )
@@ -6179,7 +6168,7 @@ def sparse_flash_mla_csa_batched_kernel(
             out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard, guard_data,
             guard_written, True, num_seqs, idx_width, ori_page, ori_pages, cmp_page, cmp_pages,
             has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp, batched, cmp_fp4,
-            kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp, dense_ori,
+            kv_prefix_ready, right_free, right_ready, full_ori, dense_ori,
             cmp_ratio, record_bytes, win_span, topk_value_mode=topk_value_mode, skip_first_out=False,
             split_kv=split_kv, ori_win_right=ori_win_right, rem_split=rem_split, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
             guard_stored=guard_stored, emit_guard=not (batched and rem_split > 1),
@@ -6190,7 +6179,7 @@ def sparse_flash_mla_csa_batched_kernel(
                 out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard, guard_data,
                 guard_written, True, num_seqs, idx_width, ori_page, ori_pages, cmp_page, cmp_pages,
                 has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp, batched, cmp_fp4,
-                kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp, dense_ori,
+                kv_prefix_ready, right_free, right_ready, full_ori, dense_ori,
                 cmp_ratio, record_bytes, win_span, topk_value_mode=topk_value_mode, skip_first_out=False,
                 split_kv=rem_split, ori_win_right=ori_win_right, rem_split_phase=True, rem_split=rem_split, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
                 guard_stored=guard_stored, emit_guard=True,
@@ -6205,7 +6194,7 @@ def sparse_flash_mla_csa_batched_kernel(
                 sinks, out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard,
                 guard_data, guard_written, False, num_seqs, idx_width, ori_page, ori_pages,
                 cmp_page, cmp_pages, has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp,
-                batched, cmp_fp4, kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp,
+                batched, cmp_fp4, kv_prefix_ready, right_free, right_ready, full_ori,
                 dense_ori, cmp_ratio, record_bytes, win_span, topk_value_mode=topk_value_mode,
                 skip_first_out=False, split_kv=split_kv, ori_win_right=ori_win_right, rem_split=rem_split, ori_page_stride=ori_page_stride, cmp_page_stride=cmp_page_stride,
             )
@@ -6215,7 +6204,7 @@ def sparse_flash_mla_csa_batched_kernel(
                     sinks, out, lse, stats, scale, task, core_count, split_cores, q_prefix_free, guard,
                     guard_data, guard_written, False, num_seqs, idx_width, ori_page, ori_pages,
                     cmp_page, cmp_pages, has_sinks, enable_lse, q_span, uniform_ori, uniform_cmp,
-                    batched, cmp_fp4, kv_prefix_ready, right_free, right_ready, full_ori, dense_cmp,
+                    batched, cmp_fp4, kv_prefix_ready, right_free, right_ready, full_ori,
                     dense_ori, cmp_ratio, record_bytes, win_span, topk_value_mode=topk_value_mode,
                     skip_first_out=False, split_kv=rem_split, ori_win_right=ori_win_right,
                     rem_split_phase=True, rem_split=rem_split,
@@ -10244,7 +10233,7 @@ def _block_table_impl(bt, kv, device):
     return (b.reshape(-1), block_size, pa_stride, max_blocks, pages)
 
 
-def _vectorize_flag(route, layout_kv, ori_kv, cmp_kv, ori_bt, cmp_bt, ori_w, cmp_w):
+def _vectorize_flag(route, layout_kv, ori_kv, cmp_kv, ori_bt, cmp_bt, cmp_w):
     if route != "csa":
         return 0
     if layout_kv == "PA_BBND":
@@ -10262,14 +10251,14 @@ def _vectorize_flag(route, layout_kv, ori_kv, cmp_kv, ori_bt, cmp_bt, ori_w, cmp
     else:
         blocksize_flag = 1
         pa = 0
-    vec_ub = max(pa + _align128(cmp_w) * 12, pa + _align128(ori_w) * 12)
+    vec_ub = pa + _align128(cmp_w) * 12
     if blocksize_flag == 0 or vec_ub > 184 * 1024:
         return 0
     return 1
 
 
 def _fa_s2_max_num(
-    route, cu_q, cu_kv, cu_cmp, ori_topk, cmp_topk, ori_w, cmp_w, ori_mask_mode, win_l, win_r,
+    route, cu_q, cu_kv, cu_cmp, cmp_topk, cmp_w, ori_mask_mode, win_l, win_r,
     cmp_mask_mode, cmp_ratio, resid, block_num, g_split,
 ):
     nseq = len(cu_q) - 1
@@ -10391,21 +10380,21 @@ def resolve_ori_window(ori_mask_mode, ori_win_left, ori_win_right):
 
 
 def attention_run(
-    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, ori_block_table, cmp_block_table,
+    q, ori_kv, cmp_kv, cmp_sparse_indices, ori_block_table, cmp_block_table,
     cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-    cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, softmax_scale, cmp_ratio,
+    cmp_residual_kv, cmp_topk_length, sinks, softmax_scale, cmp_ratio,
     ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, layout_q, layout_kv,
     return_softmax_lse, *, compile_only=False, return_plan=False, fused_dequant=0,
     rolling_records=False, topk_value_mode=1,
 ):
     stream = None if compile_only else _stream_id(q.device)
     sig = (
-        stream, id(q), id(ori_kv), id(cmp_kv), id(ori_sparse_indices), id(cmp_sparse_indices),
+        stream, id(q), id(ori_kv), id(cmp_kv), id(cmp_sparse_indices),
         _metadata_cache_key(ori_block_table), _metadata_cache_key(cmp_block_table),
         _metadata_cache_key(cu_seqlens_q), _metadata_cache_key(cu_seqlens_ori_kv),
         _metadata_cache_key(cu_seqlens_cmp_kv), _metadata_cache_key(seqused_q),
         _metadata_cache_key(seqused_ori_kv), _metadata_cache_key(seqused_cmp_kv),
-        id(cmp_residual_kv), id(ori_topk_length), id(cmp_topk_length), id(sinks),
+        id(cmp_residual_kv), id(cmp_topk_length), id(sinks),
         None if softmax_scale is None else float(softmax_scale), int(cmp_ratio), int(ori_mask_mode),
         int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), str(layout_q), str(layout_kv),
         bool(return_softmax_lse), bool(compile_only), int(fused_dequant), bool(rolling_records),
@@ -10419,6 +10408,10 @@ def attention_run(
         plan[0]()
         plan[1]()
         return (plan[2], plan[3], plan) if return_plan else (plan[2], plan[3])
+    if cmp_kv is not None and cmp_sparse_indices is None:
+        raise ValueError("cmp_kv requires cmp_sparse_indices (HCA route removed)")
+    if cmp_kv is None and cmp_sparse_indices is not None:
+        raise ValueError("compressed sparse indices require compressed KV")
     dtype = q.dtype
     if dtype not in (torch.float16, torch.bfloat16):
         raise ValueError("q must be float16 or bfloat16")
@@ -10477,7 +10470,6 @@ def attention_run(
     scale_value = float(softmax_scale)
     want_lse = bool(return_softmax_lse)
     has_cmp = cmp_kv is not None
-    has_ori_idx = ori_sparse_indices is not None
     has_cmp_idx = cmp_sparse_indices is not None
     paged = layout_kv == "PA_BBND"
     if layout_q == "TND":
@@ -10499,6 +10491,7 @@ def attention_run(
         # SWA 专用 fused kernel 复用已验证的 CSA record 流水线；压缩侧全零且不参与计算。
         (
             cmp_kv, cmp_block_table, cmp_sparse_indices, cmp_topk_length, seqused_cmp_kv,
+            cu_seqlens_cmp_kv,
         ) = _swa_cmp_zeros(total_rows, batch, q.device)
         cmp_mask_mode = 0
         swa_fused = True
@@ -10517,8 +10510,7 @@ def attention_run(
             "cmp_kv", cmp_kv, cmp_block_table, cu_seqlens_cmp_kv, seqused_cmp_kv, layout_kv,
         )
     for name, value in (
-        ("ori_sparse_indices", ori_sparse_indices), ("cmp_sparse_indices", cmp_sparse_indices),
-        ("ori_topk_length", ori_topk_length), ("cmp_topk_length", cmp_topk_length),
+        ("cmp_sparse_indices", cmp_sparse_indices), ("cmp_topk_length", cmp_topk_length),
         ("seqused_q", seqused_q), ("seqused_ori_kv", seqused_ori_kv),
         ("seqused_cmp_kv", seqused_cmp_kv), ("cmp_residual_kv", cmp_residual_kv),
     ):
@@ -10529,26 +10521,13 @@ def attention_run(
             raise ValueError("sinks must be contiguous float32")
         if int(sinks.numel()) != heads:
             raise ValueError("sinks must have N1 elements")
-    ori_w = int(ori_sparse_indices.shape[-1]) if has_ori_idx else 0
     cmp_w = int(cmp_sparse_indices.shape[-1]) if has_cmp_idx else 0
-    if has_ori_idx:
-        if int(ori_sparse_indices.numel()) != total_rows * ori_w:
-            raise ValueError("ori_sparse_indices shape does not match the query rows")
     if has_cmp_idx:
         if int(cmp_sparse_indices.numel()) != total_rows * cmp_w:
             raise ValueError("cmp_sparse_indices shape does not match the query rows")
-    if has_ori_idx or ori_topk_length is not None:
-        raise ValueError("ori_sparse_indices/ori_topk_length are not supported (OS/OCS routes removed)")
-    if has_cmp and not has_cmp_idx:
-        raise ValueError("cmp_kv requires cmp_sparse_indices (HCA route removed)")
-    if has_cmp_idx:
-        route = "csa"
-    else:
-        route = "swa"
+    route = "csa" if has_cmp_idx else "swa"
     if cmp_records and route != "csa":
         raise ValueError("fused compressed dequant only supports the CSA route")
-    if ori_records and route not in ("csa", "swa"):
-        raise ValueError("fused original dequant only supports the SWA and CSA routes")
     if route == "csa" and cmp_topk_length is None:
         raise ValueError("CSA route requires cmp_topk_length")
     device = q.device
@@ -10655,7 +10634,6 @@ def attention_run(
     # The reference operator's cmp_mask_mode=3 is numerically identical to the
     # sparse top-k compressed path (mask_mode=0), so keep the compressed side
     # sparse and only expand the original-KV window to full causal.
-    dense_cmp = False
     bounded_q_span = cu_q[1]
     if not all(value == i * bounded_q_span for i, value in enumerate(cu_q)):
         bounded_q_span = 0
@@ -10722,7 +10700,7 @@ def attention_run(
     kv_layout = _LAYOUT_CONST[layout_kv]
     is_vec = _vectorize_flag(
         route, layout_kv, ori_kv, cmp_kv if has_cmp else ori_kv, ori_block_table,
-        cmp_block_table if has_cmp else None, ori_w, cmp_w,
+        cmp_block_table if has_cmp else None, cmp_w,
     )
     tiling = _scratch(device, 4, i32, zero=True)
     if not (split_records or batched_records):
@@ -10750,18 +10728,16 @@ def attention_run(
             resid_cap = 0
             tiling[1] = _fa_s2_max_num(
                 route, q_cap, [0, cap_ori + 2 * KV_BLOCK], [0, cap_cmp + 2 * KV_BLOCK],
-                None, cmp_topk_cap,
-                ori_w, cmp_w, ori_mask_mode, int(ori_win_left), int(ori_win_right),
+                cmp_topk_cap,
+                cmp_w, ori_mask_mode, int(ori_win_left), int(ori_win_right),
                 cmp_mask_mode, cmp_ratio, [resid_cap], block_num, g_split,
             )
         else:
-            ori_topk = (_cached_int_list(ori_topk_length)
-                        if ori_topk_length is not None else None)
             cmp_topk = (_cached_int_list(cmp_topk_length)
                         if cmp_topk_length is not None else None)
             resid_list = _cached_int_list(resid)
             tiling[1] = _fa_s2_max_num(
-                route, cu_q, cu_kv, cu_cmp, ori_topk, cmp_topk, ori_w, cmp_w, ori_mask_mode,
+                route, cu_q, cu_kv, cu_cmp, cmp_topk, cmp_w, ori_mask_mode,
                 int(ori_win_left), int(ori_win_right), cmp_mask_mode, cmp_ratio, resid_list,
                 block_num, g_split,
             )
@@ -11090,7 +11066,7 @@ def attention_run(
             tensor_shapes = tensor_shapes[:10] + tensor_shapes[11:14] + tensor_shapes[15:]
             const_args = (
                 num_seqs, cmp_w, pa_o_bs, pa_o_max, pa_c_bs, pa_c_max, has_sinks, want_lse, q_span,
-                uniform_ori, uniform_cmp, batched_records, cmp_fp4, full_ori, dense_cmp, dense_ori,
+                uniform_ori, uniform_cmp, batched_records, cmp_fp4, full_ori, dense_ori,
                 cmp_ratio, ori_record_bytes, win_span, int(topk_value_mode),
                 swa_split_kv if batched_records else 1,
                 int(ori_win_right) if ori_mask_mode == 4 and batched_records else 0,
@@ -11259,11 +11235,11 @@ def _records_to_paged(records, layout_kv, cu, used, batch, table):
 
 
 def _ori_records_fused_ok(
-    ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_kv, ori_mask_mode,
+    ori_kv, cmp_kv, cmp_sparse_indices, layout_kv, ori_mask_mode,
     ori_win_left, ori_win_right, topk_value_mode,
 ):
     """SWA 自有关联路径：528B 原始记录直接进 L1 内联反量化。"""
-    if cmp_kv is not None or cmp_sparse_indices is not None or ori_sparse_indices is not None:
+    if cmp_kv is not None or cmp_sparse_indices is not None:
         return False
     if ori_kv is None or layout_kv not in ("TND", "BSND", "PA_BBND"):
         return False
@@ -11280,8 +11256,8 @@ def _ori_records_fused_ok(
 
 
 def _fused_dequant_ok(
-    q, ori_kv, cmp_kv, layout_kv, ori_sparse_indices, cmp_sparse_indices, ori_mask_mode,
-    ori_win_left, topk_value_mode, *, ori_win_right=-1, batched_decode=False,
+    q, ori_kv, cmp_kv, layout_kv, cmp_sparse_indices, ori_mask_mode,
+    ori_win_left, topk_value_mode, *, ori_win_right=-1,
 ):
     if not _FUSED_DEQUANT or ori_kv is None:
         return 0
@@ -11292,10 +11268,10 @@ def _fused_dequant_ok(
     if cmp_kv is None:
         # SWA 复用 CSA 的 fused record 流水线时合成 0 长度压缩侧，需两路记录解码。
         return 3 if _ori_records_fused_ok(
-            ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_kv, ori_mask_mode,
+            ori_kv, cmp_kv, cmp_sparse_indices, layout_kv, ori_mask_mode,
             ori_win_left, ori_win_right, topk_value_mode,
         ) else 0
-    if cmp_sparse_indices is None or ori_sparse_indices is not None:
+    if cmp_sparse_indices is None:
         return 0
     if layout_kv not in ("TND", "BSND", "PA_BBND"):
         return 0
@@ -11547,26 +11523,18 @@ def _topk_length(indices, given, dtype=torch.int32):
 
 
 def run(
-    q, quant_mode, ori_kv=None, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=None,
+    q, ori_kv=None, cmp_kv=None, cmp_sparse_indices=None,
     ori_block_table=None, cmp_block_table=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None,
     cu_seqlens_cmp_kv=None, seqused_q=None, seqused_ori_kv=None, seqused_cmp_kv=None,
-    cmp_residual_kv=None, ori_topk_length=None, cmp_topk_length=None, sinks=None, metadata=None,
-    rope_head_dim=None, softmax_scale=None, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
+    cmp_residual_kv=None, cmp_topk_length=None, sinks=None,
+    softmax_scale=None, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
     ori_win_left=-1, ori_win_right=-1, layout_q="BSND", layout_kv="BSND", topk_value_mode=1,
     return_softmax_lse=False, return_plan=False,
 ):
-    """Run mixed-quantized MLA on the current NPU stream."""
-    # 528B 直供（swa kernel 窗口内联反量化）路径已移除：纯 SWA 记录由
-    # run_records 稠密物化或 _swa_via_csa_args 的 CSA 批量路径承接。
+    """Run mixed-quantized MLA (SWA/CSA) on the current NPU stream."""
     rolling_records = False
-    if int(quant_mode) != SUPPORTED_QUANT_MODE:
-        raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
-    if ori_sparse_indices is not None or ori_topk_length is not None:
-        raise ValueError("ori_sparse_indices/ori_topk_length are not supported (OS/OCS routes removed)")
     if cmp_kv is not None and cmp_sparse_indices is None:
         raise ValueError("cmp_kv requires cmp_sparse_indices (HCA route removed)")
-    if rope_head_dim is not None and int(rope_head_dim) != ROPE_DIM:
-        raise NotImplementedError("only rope_head_dim=64 is implemented")
     topk_value_mode = int(topk_value_mode)
     if topk_value_mode not in (1, 2):
         raise ValueError("topk_value_mode must be 1 or 2")
@@ -11574,8 +11542,7 @@ def run(
         # 物理行号直读：索引直接寻址 KV 池的物理 slot，稀疏读取不再查块表。
         # 仅支持 TND + PA_BBND 且带稀疏索引；其余组合仍由记录入口拒绝。
         _normalize_topk_mode(
-            topk_value_mode, layout_q, layout_kv,
-            ori_sparse_indices is not None or cmp_sparse_indices is not None)
+            topk_value_mode, layout_q, layout_kv, cmp_sparse_indices is not None)
     # 全空 KV（原始侧与压缩侧可见长度都为 0，且没有稀疏索引）：按算子语义直接返回
     # O=0、LSE=sink。该形态下 attention kernel 一个 tile 都不会执行，走 need_init 的
     # 跨核栅栏（SyncAll）会在极小核数/空任务时挂死，因此在 host 侧短路。
@@ -11583,7 +11550,7 @@ def run(
     # 稀疏索引路径不可能触发“全空 KV”短路，跳过长度归约（省掉设备 ReduceSum 与 host 同步）。
     _ori_len = None
     _cmp_len = None
-    if ori_sparse_indices is None and cmp_sparse_indices is None:
+    if cmp_sparse_indices is None:
         # 只用它判断“是否全空”，取 max 即可；用 D2H 取值避免每次调用多一个
         # ReduceSum(+Cast) 设备 kernel（小 batch decode 时约占 4µs）。
         _ori_len = (
@@ -11652,20 +11619,20 @@ def run(
                 torch.full((16 - _heads,), float("-inf"), dtype=sinks.dtype, device=sinks.device),
             ))
         _kw = dict(
-            ori_kv=ori_kv, cmp_kv=cmp_kv, ori_sparse_indices=ori_sparse_indices,
+            ori_kv=ori_kv, cmp_kv=cmp_kv,
             cmp_sparse_indices=cmp_sparse_indices, ori_block_table=ori_block_table,
             cmp_block_table=cmp_block_table, cu_seqlens_q=cu_seqlens_q,
             cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
             seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv, seqused_cmp_kv=seqused_cmp_kv,
-            cmp_residual_kv=cmp_residual_kv, ori_topk_length=ori_topk_length,
-            cmp_topk_length=cmp_topk_length, metadata=metadata, rope_head_dim=rope_head_dim,
+            cmp_residual_kv=cmp_residual_kv,
+            cmp_topk_length=cmp_topk_length,
             softmax_scale=softmax_scale, cmp_ratio=cmp_ratio, ori_mask_mode=ori_mask_mode,
             cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left, ori_win_right=ori_win_right,
             layout_q=layout_q, layout_kv=layout_kv, topk_value_mode=topk_value_mode,
         )
 
         def _small_heads_call():
-            return run(_q_pad, quant_mode, sinks=_s_pad, return_softmax_lse=return_softmax_lse,
+            return run(_q_pad, sinks=_s_pad, return_softmax_lse=return_softmax_lse,
                        return_plan=False, **_kw)
 
         _out_e, _lse_e = _small_heads_call()
@@ -11688,17 +11655,11 @@ def run(
         ori_kv,
         cmp_kv,
         layout_kv,
-        ori_sparse_indices,
         cmp_sparse_indices,
         ori_mask_mode,
         ori_win_left,
         topk_value_mode,
         ori_win_right=ori_win_right,
-        batched_decode=_batched_csa_ok(
-            q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
-            cmp_mask_mode, ori_win_left, ori_win_right, cu_seqlens_q, seqused_q, cu_seqlens_ori_kv,
-            seqused_ori_kv,
-        ),
     )
     if rolling_records:
         fused = 2 if cmp_kv is None else 3
@@ -11732,14 +11693,11 @@ def run(
             if seqused_cmp_call is None:
                 seqused_cmp_call = cmp_lengths
         kv_layout_call = "PA_BBND"
-    # fused record 解码器按 q.dtype 输出（bf16/fp16 原生），无需边界 cast。
-    # metadata(plan) 已移除：CATLASS 自带 launch plan，从不读取 CANNBotDSL plan。
-    # 内部 run/run_records 仍接受 metadata 形参以兼容历史调用，但完全忽略。
     scale = 512 ** (-0.5) if softmax_scale is None else float(softmax_scale)
     return attention_run(
-        q, ori_k, cmp_k, ori_sparse_indices, cmp_sparse_indices, ori_bt_use, cmp_bt_use,
+        q, ori_k, cmp_k, cmp_sparse_indices, ori_bt_use, cmp_bt_use,
         cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_call,
-        seqused_cmp_call, cmp_residual_kv, _topk_length(ori_sparse_indices, ori_topk_length),
+        seqused_cmp_call, cmp_residual_kv,
         _topk_length(cmp_sparse_indices, cmp_topk_length), sinks, scale, int(cmp_ratio),
         int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), layout_q,
         kv_layout_call, bool(return_softmax_lse), return_plan=bool(return_plan), fused_dequant=fused,
@@ -11903,10 +11861,10 @@ def _normalize_topk_mode(topk_value_mode, layout_q, layout_kv, has_indices):
 
 
 def _validate_record_entry(
-    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+    q, ori_kv, cmp_kv, cmp_sparse_indices,
     ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
     cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-    cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+    cmp_residual_kv, cmp_topk_length, sinks,
     layout_q, layout_kv, topk_value_mode,
 ):
     """记录入口（run_records / prepare_run_records）的统一约束校验。
@@ -11914,8 +11872,6 @@ def _validate_record_entry(
     返回归一化后的 topk_value_mode。所有布局/形状/组合约束都在分配与反量化前检查，
     避免无效输入落入静默错算路径。
     """
-    if ori_sparse_indices is not None or ori_topk_length is not None:
-        raise ValueError("ori_sparse_indices/ori_topk_length are not supported (OS/OCS routes removed)")
     if cmp_kv is not None and cmp_sparse_indices is None:
         raise ValueError("cmp_kv requires cmp_sparse_indices (HCA route removed)")
     if q.dtype not in (torch.float16, torch.bfloat16):
@@ -12005,10 +11961,8 @@ def _validate_record_entry(
         topk_value_mode, layout_q, layout_kv, cmp_sparse_indices is not None)
 
 
-def select_mode(ori_idx, cmp_idx, has_cmp):
-    """Only the SWA and CSA routes are exposed."""
-    if ori_idx is not None:
-        raise ValueError("ori_sparse_indices are not supported (OS/OCS routes removed)")
+def select_mode(cmp_idx, has_cmp):
+    """Only the SWA and CSA routes are supported."""
     if cmp_idx is not None:
         if not has_cmp:
             raise ValueError("cmp_sparse_indices require cmp KV")
@@ -12027,7 +11981,7 @@ def normalize_mask(ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right):
     return om, cm, wl, wr
 
 
-def plan(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=None,
+def plan(q, ori_kv, cmp_kv=None, cmp_sparse_indices=None,
          ori_mask_mode=0, cmp_mask_mode=0, ori_win_left=-1, ori_win_right=-1,
          layout_q="TND", layout_kv="PA_BBND"):
     """host 侧计划：校验格式并给出 (mode, mask, win)；不分配、不下发。"""
@@ -12038,7 +11992,7 @@ def plan(q, ori_kv, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=Non
     if layout_q not in ("TND", "BSND") or layout_kv not in ("TND", "BSND", "PA_BBND"):
         raise ValueError("unsupported layout")
     validate_records(ori_kv, cmp_kv, layout_kv)
-    mode = select_mode(ori_sparse_indices, cmp_sparse_indices, cmp_kv is not None)
+    mode = select_mode(cmp_sparse_indices, cmp_kv is not None)
     om, cm, wl, wr = normalize_mask(
         ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right)
     return dict(mode=mode, ori_mask=om, cmp_mask=cm, win=(wl, wr))
@@ -12733,7 +12687,7 @@ def _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q):
 
 
 def _swa_via_csa_args(
-    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+    q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
     cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
     cu_seqlens_ori_kv, seqused_ori_kv,
 ):
@@ -12748,8 +12702,6 @@ def _swa_via_csa_args(
     if ori_kv is None or ori_kv.dtype != torch.uint8 or not _is_paged_kv_contiguous(ori_kv, "PA_BBND"):
         return None
     if layout_q not in ("TND", "BSND") or layout_kv != "PA_BBND":
-        return None
-    if ori_sparse_indices is not None:
         return None
     if int(ori_mask_mode) not in (0, 3, 4) or int(cmp_mask_mode) != 0:
         return None
@@ -12776,8 +12728,8 @@ def _swa_via_csa_args(
     ):
         return None
     if not _fused_dequant_ok(
-        q, ori_kv, cmp_kv_z, layout_kv, None, cmp_idx_z, int(ori_mask_mode), int(ori_win_left),
-        int(topk_value_mode), ori_win_right=int(ori_win_right), batched_decode=True,
+        q, ori_kv, cmp_kv_z, layout_kv, cmp_idx_z, int(ori_mask_mode), int(ori_win_left),
+        int(topk_value_mode), ori_win_right=int(ori_win_right),
     ):
         return None
     return (cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z, cmp_cu_z)
@@ -12786,29 +12738,24 @@ def _swa_via_csa_args(
 
 
 def _fused_records_ok(
-    q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
+    q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv, ori_mask_mode,
     cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q, seqused_q,
     cu_seqlens_ori_kv, seqused_ori_kv,
 ):
-    """528B 记录能否直接喂给 kernels.run 的融合路径（不物化 bf16）。
-
-    融合路径在 CSA（压缩稀疏）+ PA_BBND + 每序列 1.._FUSED_MAX_Q_SPAN 行
-    （decode / MTP draft / 短 prefill 块）的形态下支持 528B/288B 记录；
-    其他形态仍走本文件的稠密反量化路径，避免错误复用专用 kernel。
-    """
+    """528B 记录能否直接喂给 kernels.run 的融合路径（不物化 bf16）。"""
     if cmp_kv is None:
         return bool(_ori_records_fused_ok(
-            ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_kv, ori_mask_mode,
+            ori_kv, cmp_kv, cmp_sparse_indices, layout_kv, ori_mask_mode,
             ori_win_left, ori_win_right, topk_value_mode,
         ))
-    if cmp_sparse_indices is None or ori_sparse_indices is not None:
+    if cmp_sparse_indices is None:
         return False
     if layout_kv not in ("TND", "BSND", "PA_BBND"):
         return False
     if int(ori_kv.shape[-1]) != GM_ORI_BYTES or int(cmp_kv.shape[-1]) != GM_CMP_BYTES:
         return False
     return bool(_fused_dequant_ok(
-        q, ori_kv, cmp_kv, layout_kv, ori_sparse_indices, cmp_sparse_indices, ori_mask_mode,
+        q, ori_kv, cmp_kv, layout_kv, cmp_sparse_indices, ori_mask_mode,
         ori_win_left, topk_value_mode, ori_win_right=ori_win_right,
     ))
 
@@ -12816,10 +12763,10 @@ def _fused_records_ok(
 def _record_kwargs(kwargs):
     """融合路径透传所需的 KV/索引/布局参数。"""
     keys = (
-        "ori_sparse_indices", "cmp_sparse_indices", "ori_block_table", "cmp_block_table",
+        "cmp_sparse_indices", "ori_block_table", "cmp_block_table",
         "cu_seqlens_q", "cu_seqlens_ori_kv", "cu_seqlens_cmp_kv", "seqused_q", "seqused_ori_kv",
-        "seqused_cmp_kv", "cmp_residual_kv", "ori_topk_length", "cmp_topk_length", "sinks",
-        "metadata", "rope_head_dim", "softmax_scale", "cmp_ratio", "ori_mask_mode", "cmp_mask_mode",
+        "seqused_cmp_kv", "cmp_residual_kv", "cmp_topk_length", "sinks",
+        "softmax_scale", "cmp_ratio", "ori_mask_mode", "cmp_mask_mode",
         "ori_win_left", "ori_win_right", "layout_q", "layout_kv", "topk_value_mode",
         "return_softmax_lse",
     )
@@ -12827,69 +12774,60 @@ def _record_kwargs(kwargs):
 
 
 def run_records(
-    q, quant_mode, ori_kv=None, cmp_kv=None, ori_sparse_indices=None, cmp_sparse_indices=None,
+    q, ori_kv=None, cmp_kv=None, cmp_sparse_indices=None,
     ori_block_table=None, cmp_block_table=None, cu_seqlens_q=None, cu_seqlens_ori_kv=None,
     cu_seqlens_cmp_kv=None, seqused_q=None, seqused_ori_kv=None, seqused_cmp_kv=None,
-    cmp_residual_kv=None, ori_topk_length=None, cmp_topk_length=None, sinks=None, metadata=None,
-    rope_head_dim=None, softmax_scale=None, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
+    cmp_residual_kv=None, cmp_topk_length=None, sinks=None,
+    softmax_scale=None, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
     ori_win_left=-1, ori_win_right=-1, layout_q="BSND", layout_kv="BSND", topk_value_mode=1,
     return_softmax_lse=False, return_plan=False,
 ):
-    """528B/288B 记录的 mixed-quant sparse MLA（cmp 可缺省）。"""
-    if int(quant_mode) != SUPPORTED_QUANT_MODE:
-        raise NotImplementedError("mixed_quant_sparse_flash_mla implements quant_mode=1")
+    """528B/288B 记录的 mixed-quant sparse MLA（cmp 可缺省，仅 SWA/CSA）。"""
     if ori_kv is None:
         raise ValueError("ori_kv is required")
     topk_value_mode = _validate_record_entry(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+        q, ori_kv, cmp_kv, cmp_sparse_indices,
         ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks, metadata,
+        cmp_residual_kv, cmp_topk_length, sinks,
         layout_q, layout_kv, topk_value_mode)
-    # topk_value_mode=2：索引即物理 KV 行号，稀疏读取由设备侧 constexpr 分支
-    # 直接寻址（phys = idx // page_size），无需查块表、无需反查与重映射。
-    # 窗口/密集 KV 仍按原块表寻址，两者互不干扰。
     physical_indices = topk_value_mode == 2
-    # 融合路径：528B/288B 记录直供 attention kernel 的 L1（组内反量化），
-    # 省掉整段 bf16 物化。CSA + PA_BBND 下，每序列 1.._FUSED_MAX_Q_SPAN 行
-    # （decode / MTP draft / 短 prefill 块）都可用；
-    # 其余形态（非 PA_BBND、无压缩侧、超长 q 等）仍走下面的稠密反量化路径。
     swa_csa = _swa_via_csa_args(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+        q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv,
         ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q,
         seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
     )
     if swa_csa is not None:
         _cmp_kv, _cmp_bt, _cmp_idx, _cmp_topk, _cmp_used, _cmp_cu = swa_csa
         return run(
-            q, quant_mode, ori_kv=ori_kv, cmp_kv=_cmp_kv, ori_sparse_indices=ori_sparse_indices,
+            q, ori_kv=ori_kv, cmp_kv=_cmp_kv,
             cmp_sparse_indices=_cmp_idx, ori_block_table=ori_block_table,
             cmp_block_table=_cmp_bt, cu_seqlens_q=cu_seqlens_q,
             cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=_cmp_cu,
             seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv, seqused_cmp_kv=_cmp_used,
-            cmp_residual_kv=None, ori_topk_length=ori_topk_length,
-            cmp_topk_length=_cmp_topk, sinks=sinks, metadata=metadata,
-            rope_head_dim=rope_head_dim, softmax_scale=softmax_scale, cmp_ratio=1,
+            cmp_residual_kv=None,
+            cmp_topk_length=_cmp_topk, sinks=sinks,
+            softmax_scale=softmax_scale, cmp_ratio=1,
             ori_mask_mode=ori_mask_mode, cmp_mask_mode=0, ori_win_left=ori_win_left,
             ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
             topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
             return_plan=return_plan,
         )
     if _fused_records_ok(
-        q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices, layout_q, layout_kv,
+        q, ori_kv, cmp_kv, cmp_sparse_indices, layout_q, layout_kv,
         ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, topk_value_mode, cu_seqlens_q,
         seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
     ):
         try:
             return run(
-                q, quant_mode, ori_kv=ori_kv, cmp_kv=cmp_kv, ori_sparse_indices=ori_sparse_indices,
+                q, ori_kv=ori_kv, cmp_kv=cmp_kv,
                 cmp_sparse_indices=cmp_sparse_indices, ori_block_table=ori_block_table,
                 cmp_block_table=cmp_block_table, cu_seqlens_q=cu_seqlens_q,
                 cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
                 seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv, seqused_cmp_kv=seqused_cmp_kv,
-                cmp_residual_kv=cmp_residual_kv, ori_topk_length=ori_topk_length,
-                cmp_topk_length=cmp_topk_length, sinks=sinks, metadata=metadata,
-                rope_head_dim=rope_head_dim, softmax_scale=softmax_scale, cmp_ratio=cmp_ratio,
+                cmp_residual_kv=cmp_residual_kv,
+                cmp_topk_length=cmp_topk_length, sinks=sinks,
+                softmax_scale=softmax_scale, cmp_ratio=cmp_ratio,
                 ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
                 ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv,
                 topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
@@ -12902,11 +12840,7 @@ def run_records(
                 raise
     # act_q 只用于 mask4 窗口的窄页选择；mask0/3 与稀疏索引路径无需 host 同步。
     act_q = 0
-    if (
-        ori_sparse_indices is None
-        and int(ori_mask_mode) == 4
-        and int(ori_win_left) >= 0
-    ):
+    if int(ori_mask_mode) == 4 and int(ori_win_left) >= 0:
         act_q = _act_q_max(q, layout_q, cu_seqlens_q, seqused_q)
     batch_ids = None
     ori_bt_use = ori_block_table
@@ -12949,13 +12883,13 @@ def run_records(
         if cmp_dense is not None and cmp_dense.dtype != q.dtype:
             cmp_dense = cmp_dense.to(q.dtype)
     return run(
-        q, quant_mode, ori_kv=ori_dense, cmp_kv=cmp_dense, ori_sparse_indices=ori_sparse_indices,
+        q, ori_kv=ori_dense, cmp_kv=cmp_dense,
         cmp_sparse_indices=cmp_sparse_indices, ori_block_table=ori_bt_use,
         cmp_block_table=cmp_bt_use, cu_seqlens_q=cu_seqlens_q, cu_seqlens_ori_kv=cu_seqlens_ori_kv,
         cu_seqlens_cmp_kv=cu_seqlens_cmp_kv, seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv,
         seqused_cmp_kv=seqused_cmp_kv, cmp_residual_kv=cmp_residual_kv,
-        ori_topk_length=ori_topk_length, cmp_topk_length=cmp_topk_length, sinks=sinks,
-        metadata=metadata, rope_head_dim=rope_head_dim, softmax_scale=softmax_scale,
+        cmp_topk_length=cmp_topk_length, sinks=sinks,
+        softmax_scale=softmax_scale,
         cmp_ratio=cmp_ratio, ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode,
         ori_win_left=ori_win_left, ori_win_right=ori_win_right, layout_q=layout_q,
         layout_kv=layout_kv, topk_value_mode=topk_value_mode, return_softmax_lse=return_softmax_lse,
@@ -13013,7 +12947,7 @@ class _PreparedMixedQuantSparseFlashMlaRecords:
         return self._inner.run()
 
 
-def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
+def prepare_run_records(q, ori_kv=None, cmp_kv=None, **kwargs):
     """编译并绑定 528B 路径的反量化 + 主计算，供 graph capture 复用。"""
     if kwargs.pop("return_plan", False):
         raise ValueError("prepare_run owns the launch plan")
@@ -13021,25 +12955,20 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         raise ValueError("ori_kv is required")
     layout_q = kwargs.get("layout_q", "BSND")
     layout_kv = kwargs.get("layout_kv", "BSND")
-    ori_idx = kwargs.get("ori_sparse_indices")
     cmp_idx = kwargs.get("cmp_sparse_indices")
     topk_mode = _validate_record_entry(
-        q, ori_kv, cmp_kv, ori_idx, cmp_idx,
+        q, ori_kv, cmp_kv, cmp_idx,
         kwargs.get("ori_block_table"), kwargs.get("cmp_block_table"),
         kwargs.get("cu_seqlens_q"), kwargs.get("cu_seqlens_ori_kv"),
         kwargs.get("cu_seqlens_cmp_kv"), kwargs.get("seqused_q"),
         kwargs.get("seqused_ori_kv"), kwargs.get("seqused_cmp_kv"),
-        kwargs.get("cmp_residual_kv"), kwargs.get("ori_topk_length"),
+        kwargs.get("cmp_residual_kv"),
         kwargs.get("cmp_topk_length"),
-        kwargs.get("sinks"), kwargs.get("metadata"),
+        kwargs.get("sinks"),
         layout_q, layout_kv, kwargs.get("topk_value_mode", 1))
-    # topk_value_mode=2：索引本身是物理行号，设备侧 constexpr 分支直接寻址。
-    # 不再需要"物理->逻辑"反查、固定索引缓冲与 replay 期的 remap 小算子；
-    # 稠密物化计划仍保持全量页（见 _build 的 no_ori_pages），避免页紧凑改变
-    # KV 第一维语义。
     mask = int(kwargs.get("ori_mask_mode", 0))
     swa_csa = _swa_via_csa_args(
-        q, ori_kv, cmp_kv, ori_idx, cmp_idx, layout_q, layout_kv, mask,
+        q, ori_kv, cmp_kv, cmp_idx, layout_q, layout_kv, mask,
         int(kwargs.get("cmp_mask_mode", 0)), int(kwargs.get("ori_win_left", -1)),
         int(kwargs.get("ori_win_right", -1)), topk_mode,
         kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"),
@@ -13059,22 +12988,22 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         swa_kw["topk_value_mode"] = topk_mode
         try:
             inner = prepare_run(
-                q, quant_mode, ori_kv=ori_kv, cmp_kv=_cmp_kv, **swa_kw,
+                q, ori_kv=ori_kv, cmp_kv=_cmp_kv, **swa_kw,
             )
             return _PreparedMixedQuantSparseFlashMlaRecords([], inner)
         except ValueError as exc:
             if "bulk prefetch schedule" not in str(exc):
                 raise
     if _fused_records_ok(
-        q, ori_kv, cmp_kv, kwargs.get("ori_sparse_indices"), kwargs.get("cmp_sparse_indices"),
+        q, ori_kv, cmp_kv, cmp_idx,
         layout_q, layout_kv, mask, int(kwargs.get("cmp_mask_mode", 0)),
         int(kwargs.get("ori_win_left", -1)), int(kwargs.get("ori_win_right", -1)),
-        int(kwargs.get("topk_value_mode", 1)), kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"),
+        topk_mode, kwargs.get("cu_seqlens_q"), kwargs.get("seqused_q"),
         kwargs.get("cu_seqlens_ori_kv"), kwargs.get("seqused_ori_kv"),
     ):
         try:
             inner = prepare_run(
-                q, quant_mode, ori_kv=ori_kv, cmp_kv=cmp_kv, **_record_kwargs(kwargs))
+                q, ori_kv=ori_kv, cmp_kv=cmp_kv, **_record_kwargs(kwargs))
         except ValueError as exc:
             if "bulk prefetch schedule" not in str(exc):
                 raise
@@ -13136,7 +13065,7 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
                 launches.append(lambda _s=_src, _d=cmp_fp: _d.copy_(_s))
                 cmp_dense = cmp_fp
         inner = prepare_run(
-            q, quant_mode, ori_kv=ori_dense, cmp_kv=cmp_dense, **kw)
+            q, ori_kv=ori_dense, cmp_kv=cmp_dense, **kw)
         return launches, inner, compact
 
     launches, inner, compact = _build(False)

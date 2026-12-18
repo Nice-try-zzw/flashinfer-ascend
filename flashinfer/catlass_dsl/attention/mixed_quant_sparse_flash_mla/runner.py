@@ -4,11 +4,11 @@ from threading import Lock
 
 
 class CatlassMixedQuantSparseFlashMlaRunner:
-    """Forward the public Tensor ABI to the CATLASS kernel.
+    """Forward the SWA/CSA Tensor ABI to the CATLASS kernel.
 
     The kernel owns its JIT cache and submits every launch on the current
     TorchNPU stream, so the runner only enforces the shared JIT policy and
-    rebuilds the keyword arguments from the declared public order.
+    rebuilds the keyword arguments from the declared order.
     """
 
     def __init__(self, _descriptor):
@@ -21,7 +21,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         q,
         ori_kv,
         cmp_kv,
-        ori_sparse_indices,
         cmp_sparse_indices,
         ori_block_table,
         cmp_block_table,
@@ -32,7 +31,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         seqused_ori_kv,
         seqused_cmp_kv,
         cmp_residual_kv,
-        ori_topk_length,
         cmp_topk_length,
         sinks,
     ):
@@ -40,7 +38,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             q,
             ori_kv,
             cmp_kv,
-            ori_sparse_indices,
             cmp_sparse_indices,
             ori_block_table,
             cmp_block_table,
@@ -51,14 +48,12 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             seqused_ori_kv,
             seqused_cmp_kv,
             cmp_residual_kv,
-            ori_topk_length,
             cmp_topk_length,
             sinks,
         )
 
     @staticmethod
     def _options(
-        quant_mode,
         cmp_ratio,
         ori_mask_mode,
         cmp_mask_mode,
@@ -67,12 +62,10 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         layout_q,
         layout_kv,
         softmax_scale,
-        rope_head_dim,
-        topk_value_mode,
+        topk_value_mode=1,
         return_softmax_lse=False,
     ):
         return {
-            "quant_mode": int(quant_mode),
             "cmp_ratio": int(cmp_ratio),
             "ori_mask_mode": int(ori_mask_mode),
             "cmp_mask_mode": int(cmp_mask_mode),
@@ -81,7 +74,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             "layout_q": str(layout_q),
             "layout_kv": str(layout_kv),
             "softmax_scale": None if softmax_scale is None else float(softmax_scale),
-            "rope_head_dim": int(rope_head_dim),
             "topk_value_mode": int(topk_value_mode),
             "return_softmax_lse": bool(return_softmax_lse),
         }
@@ -105,14 +97,12 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             )
         from .kernels import prepare_run_records
         run_options = dict(options)
-        quant_mode = run_options.pop("quant_mode")
         # lse 开关由调用方经 options 传入（纳入 signature 以区分 plan 缓存）。
         want_lse = bool(run_options.pop("return_softmax_lse", False))
-        self._prepared = prepare_run_records(q, quant_mode, **dict(zip(
+        self._prepared = prepare_run_records(q, **dict(zip(
             (
                 "ori_kv",
                 "cmp_kv",
-                "ori_sparse_indices",
                 "cmp_sparse_indices",
                 "ori_block_table",
                 "cmp_block_table",
@@ -123,7 +113,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
                 "seqused_ori_kv",
                 "seqused_cmp_kv",
                 "cmp_residual_kv",
-                "ori_topk_length",
                 "cmp_topk_length",
                 "sinks",
             ),
@@ -137,7 +126,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         q,
         ori_kv,
         cmp_kv,
-        ori_sparse_indices,
         cmp_sparse_indices,
         ori_block_table,
         cmp_block_table,
@@ -148,12 +136,9 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         seqused_ori_kv,
         seqused_cmp_kv,
         cmp_residual_kv,
-        ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata=None,  # 兼容旧 18 参位置调用；忽略，不进 inputs/signature
         *,
-        quant_mode,
         cmp_ratio,
         ori_mask_mode,
         cmp_mask_mode,
@@ -162,8 +147,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         layout_q,
         layout_kv,
         softmax_scale,
-        rope_head_dim,
-        topk_value_mode,
+        topk_value_mode=1,
         return_softmax_lse=False,
     ):
         """Compile and bind one fixed argument set outside graph capture."""
@@ -173,15 +157,15 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         if torch_npu.npu.is_current_stream_capturing():
             raise RuntimeError("prepare mixed-quant sparse MLA outside graph capture")
         inputs = self._inputs(
-            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+            q, ori_kv, cmp_kv, cmp_sparse_indices,
             ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
             cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-            cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
+            cmp_residual_kv, cmp_topk_length, sinks,
         )
         options = self._options(
-            quant_mode, cmp_ratio, ori_mask_mode, cmp_mask_mode,
+            cmp_ratio, ori_mask_mode, cmp_mask_mode,
             ori_win_left, ori_win_right, layout_q, layout_kv,
-            softmax_scale, rope_head_dim, topk_value_mode,
+            softmax_scale, topk_value_mode=topk_value_mode,
             return_softmax_lse=return_softmax_lse,
         )
         with torch.npu.device(q.device), self._lock:
@@ -192,7 +176,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         q,
         ori_kv,
         cmp_kv,
-        ori_sparse_indices,
         cmp_sparse_indices,
         ori_block_table,
         cmp_block_table,
@@ -203,12 +186,9 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         seqused_ori_kv,
         seqused_cmp_kv,
         cmp_residual_kv,
-        ori_topk_length,
         cmp_topk_length,
         sinks,
-        metadata=None,  # 兼容旧 18 参位置调用；忽略，不进 inputs/signature
         *,
-        quant_mode,
         cmp_ratio,
         ori_mask_mode,
         cmp_mask_mode,
@@ -217,8 +197,7 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         layout_q,
         layout_kv,
         softmax_scale,
-        rope_head_dim,
-        topk_value_mode,
+        topk_value_mode=1,
         return_softmax_lse=False,
     ):
         import torch
@@ -238,15 +217,15 @@ class CatlassMixedQuantSparseFlashMlaRunner:
             ) from error
 
         inputs = self._inputs(
-            q, ori_kv, cmp_kv, ori_sparse_indices, cmp_sparse_indices,
+            q, ori_kv, cmp_kv, cmp_sparse_indices,
             ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
             cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-            cmp_residual_kv, ori_topk_length, cmp_topk_length, sinks,
+            cmp_residual_kv, cmp_topk_length, sinks,
         )
         options = self._options(
-            quant_mode, cmp_ratio, ori_mask_mode, cmp_mask_mode,
+            cmp_ratio, ori_mask_mode, cmp_mask_mode,
             ori_win_left, ori_win_right, layout_q, layout_kv,
-            softmax_scale, rope_head_dim, topk_value_mode,
+            softmax_scale, topk_value_mode=topk_value_mode,
             return_softmax_lse=return_softmax_lse,
         )
 

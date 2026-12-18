@@ -90,17 +90,17 @@ def build_case(device, dtype, T, page, cmp_ratio, mode, ori_mask_mode, cmp_mask_
     used_ori = torch.tensor([kv_len], dtype=torch.int32, device=device)
     sinks = torch.zeros((heads,), dtype=torch.float32, device=device)
     args = (
-        q, ori_kv, cmp_kv, None, cmp_idx, ori_table, cmp_table,
+        q, ori_kv, cmp_kv, cmp_idx, ori_table, cmp_table,
         cu_q, None, None, used_q, used_ori, used_cmp,
-        None, None, None, sinks, None,
+        None, None, sinks,
     )
     options = dict(
-        quant_mode=1, cmp_ratio=cmp_ratio,
+        cmp_ratio=cmp_ratio,
         ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode,
         ori_win_left=(window - 1 if ori_mask_mode == 4 else -1),
         ori_win_right=(0 if ori_mask_mode == 4 else -1),
         layout_q="TND", layout_kv="PA_BBND",
-        softmax_scale=None, rope_head_dim=64, topk_value_mode=1,
+        softmax_scale=None, topk_value_mode=1,
     )
     ctx = dict(kv_len=kv_len, cmp_len=cmp_len, n_ori_pages=n_ori_pages,
                n_cmp_pages=n_cmp_pages, topk=topk, window=window)

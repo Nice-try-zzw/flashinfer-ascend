@@ -153,7 +153,6 @@ def _perturb(args, options, ctx, variant, device):
 
 def _entry_kwargs(args, options):
     kw = dict(options)
-    kw.pop("quant_mode", None)
     kw.update(
         ori_kv=args[1], cmp_kv=args[2], cmp_sparse_indices=args[4],
         ori_block_table=args[5], cmp_block_table=args[6],
@@ -164,7 +163,7 @@ def _entry_kwargs(args, options):
 
 
 def _records_out(args, options):
-    ret = K.run_records(args[0], 1, **_entry_kwargs(args, options))
+    kw = _entry_kwargs(args, options); kw.pop("rope_head_dim", None); ret = K.run_records(args[0], **kw)
     torch.npu.synchronize()
     return ret[0] if isinstance(ret, tuple) else ret
 
@@ -176,7 +175,7 @@ def _dense_out(args, options, dtype):
     if args[2] is not None:
         cmp_dense = K.decode_cmp_records_torch(args[2])
         kw["cmp_kv"] = cmp_dense.to(dtype) if dtype != torch.bfloat16 else cmp_dense
-    ret = K.run(args[0], 1, **kw)
+    kw.pop("rope_head_dim", None); ret = K.run(args[0], **kw)
     torch.npu.synchronize()
     return ret[0] if isinstance(ret, tuple) else ret
 

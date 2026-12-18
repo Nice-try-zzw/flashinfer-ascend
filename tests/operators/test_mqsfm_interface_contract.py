@@ -140,10 +140,10 @@ def test_os_ocs_hca_routes_rejected_by_host_contract():
     )
     assert "HCA route is not supported" in hca_reason
 
-    assert K.select_mode(None, None, False) == "swa"
-    assert K.select_mode(None, cmp_idx, True) == "csa"
+    assert K.select_mode(None, False) == "swa"
+    assert K.select_mode(cmp_idx, True) == "csa"
     with pytest.raises(ValueError, match="HCA route removed"):
-        K.select_mode(None, None, True)
+        K.select_mode(None, True)
 
     for removed in (
         "sparse_flash_mla_hca_kernel", "sparse_flash_mla_rolling_hca_kernel",

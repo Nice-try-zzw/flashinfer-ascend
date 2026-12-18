@@ -71,7 +71,6 @@ def _case(device, q_value=1.5, mixed=False):
            + torch.arange(ROWS, dtype=torch.int32, device=device).unsqueeze(1) * 17) % 65536
     return dict(
         q=q,
-        quant_mode=1,
         ori_kv=ori,
         cmp_kv=cmp,
         cmp_sparse_indices=idx,

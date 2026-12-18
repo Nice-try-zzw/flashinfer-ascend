@@ -83,17 +83,16 @@ def test_eager_reuse_after_inplace_length_change(monkeypatch):
     used_ori = torch.tensor([128], dtype=torch.int32, device=device)
     sinks = torch.zeros((64,), dtype=torch.float32, device=device)
     args = (
-        q, ori_kv, None, None, None, ori_table, None,
+        q, ori_kv, None, None, ori_table, None,
         cu_q, None, None, used_q, used_ori, None,
-        None, None, None, sinks, None,
+        None, None, sinks,
     )
     options = dict(
-        quant_mode=1, cmp_ratio=1, ori_mask_mode=4, cmp_mask_mode=0,
+        cmp_ratio=1, ori_mask_mode=4, cmp_mask_mode=0,
         ori_win_left=127, ori_win_right=0, layout_q="TND", layout_kv="PA_BBND",
-        softmax_scale=None, rope_head_dim=64, topk_value_mode=1,
+        softmax_scale=None, topk_value_mode=1,
     )
     dense_options = dict(options)
-    dense_options.pop("quant_mode")
 
     def clear_caches():
         K._EXECUTOR_CACHE.clear()
@@ -110,7 +109,7 @@ def test_eager_reuse_after_inplace_length_change(monkeypatch):
         K._INT_LIST_CACHE.clear()
         dense = K.decode_ori_records_torch(ori_kv)
         out, _ = K.run(
-            q, 1, ori_kv=dense, ori_block_table=ori_table,
+            q, ori_kv=dense, ori_block_table=ori_table,
             cu_seqlens_q=cu_q, seqused_q=used_q, seqused_ori_kv=used_ori,
             sinks=sinks, **dense_options,
         )

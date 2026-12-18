@@ -162,12 +162,11 @@ def _device_arguments(device):
     seqused_cmp_kv = torch.full((batch,), 128, dtype=torch.int32, device=device)
     sinks = torch.zeros((64,), dtype=torch.float32, device=device)
     args = (
-        q, ori_kv, cmp_kv, None, cmp_indices, ori_table, cmp_table,
+        q, ori_kv, cmp_kv, cmp_indices, ori_table, cmp_table,
         cu_seqlens_q, None, None, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        None, None, None, sinks, None,
+        None, None, sinks,
     )
     options = dict(
-        quant_mode=1,
         cmp_ratio=2,
         ori_mask_mode=4,
         cmp_mask_mode=0,
@@ -176,7 +175,6 @@ def _device_arguments(device):
         layout_q="TND",
         layout_kv="PA_BBND",
         softmax_scale=None,
-        rope_head_dim=64,
         topk_value_mode=1,
     )
     return args, options
@@ -239,12 +237,11 @@ def _device_arguments_records(device):
     seqused_ori_kv = torch.full((batch,), 131, dtype=torch.int32, device=device)
     sinks = torch.zeros((64,), dtype=torch.float32, device=device)
     args = (
-        q, ori_kv, None, None, None, ori_table, None,
+        q, ori_kv, None, None, ori_table, None,
         cu_seqlens_q, None, None, seqused_q, seqused_ori_kv, None,
-        None, None, None, sinks, None,
+        None, None, sinks,
     )
     options = dict(
-        quant_mode=1,
         cmp_ratio=1,
         ori_mask_mode=4,
         cmp_mask_mode=0,
@@ -253,7 +250,6 @@ def _device_arguments_records(device):
         layout_q="TND",
         layout_kv="PA_BBND",
         softmax_scale=None,
-        rope_head_dim=64,
         topk_value_mode=1,
     )
     return args, options
@@ -281,12 +277,10 @@ def test_records_match_dense_decode(monkeypatch):
     out = runner(*args, **options)
 
     dense_kv = dense.decode_ori_records_torch(args[1])
-    opts = dict(options)
-    opts.pop("quant_mode")
     expect, _ = dense.run(
-        args[0], 1, ori_kv=dense_kv, ori_block_table=args[5],
-        cu_seqlens_q=args[7], seqused_q=args[10], seqused_ori_kv=args[11],
-        sinks=args[16], **opts,
+        args[0], ori_kv=dense_kv, ori_block_table=args[4],
+        cu_seqlens_q=args[6], seqused_q=args[9], seqused_ori_kv=args[10],
+        sinks=args[14], **options,
     )
     torch.npu.synchronize()
     assert torch.equal(out, expect)
@@ -355,12 +349,11 @@ def _device_arguments_csa_records(device):
     seqused_cmp_kv = torch.full((batch,), 128, dtype=torch.int32, device=device)
     sinks = torch.zeros((64,), dtype=torch.float32, device=device)
     args = (
-        q, ori_kv, cmp_kv, None, cmp_indices, ori_table, cmp_table,
+        q, ori_kv, cmp_kv, cmp_indices, ori_table, cmp_table,
         cu_seqlens_q, None, None, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-        None, None, None, sinks, None,
+        None, None, sinks,
     )
     options = dict(
-        quant_mode=1,
         cmp_ratio=2,
         ori_mask_mode=4,
         cmp_mask_mode=0,
@@ -369,22 +362,19 @@ def _device_arguments_csa_records(device):
         layout_q="TND",
         layout_kv="PA_BBND",
         softmax_scale=None,
-        rope_head_dim=64,
         topk_value_mode=1,
     )
     return args, options
 
 
 def _call_csa_records(module, args, options, run_fn=None):
-    opts = dict(options)
-    quant_mode = opts.pop("quant_mode")
     entry = module.run_records if run_fn is None else run_fn
     return entry(
-        args[0], quant_mode, ori_kv=args[1], cmp_kv=args[2],
-        cmp_sparse_indices=args[4], ori_block_table=args[5],
-        cmp_block_table=args[6], cu_seqlens_q=args[7], seqused_q=args[10],
-        seqused_ori_kv=args[11], seqused_cmp_kv=args[12], sinks=args[16],
-        **opts,
+        args[0], ori_kv=args[1], cmp_kv=args[2],
+        cmp_sparse_indices=args[3], ori_block_table=args[4],
+        cmp_block_table=args[5], cu_seqlens_q=args[6], seqused_q=args[9],
+        seqused_ori_kv=args[10], seqused_cmp_kv=args[11], sinks=args[14],
+        **options,
     )
 
 
@@ -490,7 +480,7 @@ def test_csa_fused_dynamic_block_table(monkeypatch):
         assert captured is prepared.output
         baseline = captured.clone()
 
-        args[5].copy_(args[5].flip(0))
+        args[4].copy_(args[4].flip(0))
         graph.replay()
         stream.synchronize()
         replayed = captured.clone()

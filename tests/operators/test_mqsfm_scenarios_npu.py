@@ -102,13 +102,13 @@ def test_lse_equals_sink_when_all_kv_empty(monkeypatch):
     cu_q = torch.tensor([0, T], dtype=torch.int32, device=device)
     used = torch.zeros((1,), dtype=torch.int32, device=device)
     bt = torch.zeros((1, 1), dtype=torch.int32, device=device)
-    args = (q, ori_kv, None, None, None, bt, None,
+    args = (q, ori_kv, None, None, bt, None,
             cu_q, None, None, None, used, None,
-            None, None, None, sinks, None)
+            None, None, sinks)
     options = dict(
-        quant_mode=1, cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
+        cmp_ratio=1, ori_mask_mode=0, cmp_mask_mode=0,
         ori_win_left=-1, ori_win_right=-1, layout_q="TND", layout_kv="PA_BBND",
-        softmax_scale=None, rope_head_dim=64, topk_value_mode=1,
+        softmax_scale=None, topk_value_mode=1,
         return_softmax_lse=True,
     )
     runner = get_global_registry().get(KERNEL_ID).runner
