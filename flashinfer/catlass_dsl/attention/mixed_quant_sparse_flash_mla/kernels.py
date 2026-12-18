@@ -446,7 +446,7 @@ def alloc_buffers(
     rolling=False, kv_pad=0, kv_raw_pad=0, stat_pad=0, keep_q=False, gather32=False,
     records: tla.Constexpr[bool] = False, cache_ori: tla.Constexpr[bool] = False, ub_arena=None,
     decode_scales: tla.Constexpr[bool] = False,
-    reuse_initial_window: tla.Constexpr[bool] = False, one_ub_score: tla.Constexpr[bool] = False,
+    one_ub_score: tla.Constexpr[bool] = False,
     split_decode_k: tla.Constexpr[bool] = False, single_p_l1: tla.Constexpr[bool] = False,
     cached_ori_columns: tla.Constexpr[int] = D_CHUNK, alias_query: tla.Constexpr[bool] = False,
     query_columns: tla.Constexpr[int] = 0, key_columns: tla.Constexpr[int] = HEAD_DIM,
@@ -476,9 +476,6 @@ def alloc_buffers(
     ub_s = _take_ub(ub_arena, half * KV_BLOCK * (1 if one_ub_score else 2), tla.Float32, 256)
     ub_p = _take_ub(ub_arena, half * KV_BLOCK, dtype_in, 256)
     output_elements = half * HEAD_DIM
-    if tla.const_expr(reuse_initial_window):
-        # Retain one Vector subblock's padded half of the initial KV window.
-        output_elements = (KV_BLOCK // 2 + 1) * HEAD_DIM // 2
     # The fixed pass holds raw KV across the whole allocation. Replay uses
     # the front for PV and the tail for one raw-record chunk.
     raw_tail_words = _DECODE_RAW_ROWS * HEAD_DIM // 2 if split_decode_k else 0
@@ -911,7 +908,7 @@ def _swa_load_query_vector(sync, bufs, q, task, slot):
 
 
 @tla.jit
-def load_rolling_q(sync, bufs, q, task, m, q_slot, bypass_cache: tla.Constexpr[bool] = False):
+def load_rolling_q(sync, bufs, q, task, m, q_slot):
     with tla.cube():
         if q_slot == 0:
             tla.wait_flag(sync.q_l0a_free)
@@ -925,10 +922,7 @@ def load_rolling_q(sync, bufs, q, task, m, q_slot, bypass_cache: tla.Constexpr[b
             _q_slot_ptr(bufs, 2 * q_slot),
             tla.make_layout_with_tag((m, HEAD_DIM), q.ptr.dtype, tla.arch.zN),
         )
-        if tla.const_expr(bypass_cache):
-            tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
-        else:
-            tla.copy(dst, src)
+        tla.copy(dst, src)
         if q_slot == 0:
             tla.set_flag(sync.q_l1_ready)
         else:
@@ -7471,8 +7465,7 @@ def _task_vis(
 @tla.jit
 def _swa_load_tile(
     sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx, end_idx, kv_row0,
-    slots, rolling: tla.Constexpr[bool] = False, rolling_records: tla.Constexpr[bool] = False,
-    reuse_initial_window: tla.Constexpr[bool] = False, any_after=0,
+    slots, rolling: tla.Constexpr[bool] = False, any_after=0,
     ori_pa_block_size: tla.Constexpr[int] = 0, ori_pa_stride: tla.Constexpr[int] = 0,
     ori_pa_max_blocks: tla.Constexpr[int] = 0, ori_pa_pages: tla.Constexpr[int] = 0,
 ):
@@ -7482,27 +7475,12 @@ def _swa_load_tile(
     slot_k0 = x - x // slots * slots
     if rolling:
         if slot_k0 == 0:
-            load_rolling_q(sync, bufs, q, task, m, 0, bypass_cache=rolling_records)
+            load_rolling_q(sync, bufs, q, task, m, 0)
         else:
             _swa_load_query_vector(sync, bufs, q, task, slot_k0)
-        if tla.const_expr(rolling_records):
-            gather_decode_kv_to_l1(
-                sync, bufs, kv, ori_bt, 0, ori_bt, seq, ori_pa_max_blocks, ori_pa_block_size,
-                start_idx + i * KV_BLOCK, n_load0, slot_k0, False, chunk_rows=16,
-                record_bytes=REC_BYTES, fp4=False,
-                dtype=dtype_in, page_stride=ori_pa_stride,
-            )
-        else:
-            load_rolling_window(
-                sync, bufs, kv, ori_bt, end_idx, n_load0, slot_k0, x >= slots, ori_pa_block_size,
-                ori_pa_stride,
-            )
-    elif ori_pa_block_size > 0 and tla.const_expr(rolling_records):
-        gather_decode_kv_to_l1(
-            sync, bufs, kv, ori_bt, 0, ori_bt, seq, ori_pa_max_blocks, ori_pa_block_size,
-            start_idx + i * KV_BLOCK, n_load0, slot_k0, False, chunk_rows=16,
-            record_bytes=REC_BYTES, fp4=False,
-            dtype=dtype_in, page_stride=ori_pa_stride,
+        load_rolling_window(
+            sync, bufs, kv, ori_bt, end_idx, n_load0, slot_k0, x >= slots, ori_pa_block_size,
+            ori_pa_stride,
         )
     elif ori_pa_block_size > 0:
         ft = 1
@@ -7577,9 +7555,9 @@ def sparse_flash_mla_swa_kernel(
     ori_pa_block_size: tla.Constexpr[int], ori_pa_stride: tla.Constexpr[int],
     ori_pa_max_blocks: tla.Constexpr[int], ori_pa_pages: tla.Constexpr[int],
     g_split: tla.Constexpr[int], has_sinks: tla.Constexpr[int], enable_lse: tla.Constexpr[int],
-    rolling: tla.Constexpr[bool] = False, rolling_records: tla.Constexpr[bool] = False,
+    rolling: tla.Constexpr[bool] = False,
     balance_task_ranges: tla.Constexpr[bool] = False,
-    reuse_initial_window: tla.Constexpr[bool] = False, preprocessing: _KvPreparation | None = None,
+    preprocessing: _KvPreparation | None = None,
 ) -> None:
     c1 = 1
     c2 = 2
@@ -7588,27 +7566,24 @@ def sparse_flash_mla_swa_kernel(
     rows = m - m // 2
     # Wide-M path: one task owns every head and exactly one KV tile per query,
     # so each PV segment can drain straight to GM without an FP32 accumulator.
-    wide = g_split == 1 and head_num == 128 and not rolling and not rolling_records
+    wide = g_split == 1 and head_num == 128 and not rolling
     # The plain dense SWA path keeps the Q prefix resident in L0A across the
     # tile loop, so the QK pipeline re-reads only the Q suffix from L1 each tile.
-    keep_q_dense = (not rolling) and (not rolling_records) and (not wide)
+    keep_q_dense = (not rolling) and (not wide)
     half_g = head_num // g_split if head_num % g_split == 0 else head_num // g_split + 1
     sync = declare_sync(
         need_lse_war=enable_lse == 1, two_q_slots=rolling, vector_query=rolling,
-        need_fused_dequant=rolling or rolling_records, direct_kv=rolling_records,
+        need_fused_dequant=rolling, direct_kv=False,
     )
     ub_storage = None
     if tla.const_expr(preprocessing is not None):
         ub_storage = tla.allocate(_ATTENTION_UB_BYTES, tla.UInt8, tla.AddressSpace.ub, 256)
         _wait_for_preprocessed_kv()
     bufs = alloc_buffers(
-        dtype_in, rolling=rolling, kv_pad=1 if rolling_records else 0,
-        kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT if rolling_records else 0,
-        stat_pad=VL if rolling_records else 0, ub_arena=_phase_view(ub_storage),
-        reuse_initial_window=reuse_initial_window, row_cap=rows if tla.const_expr(wide) else None,
+        dtype_in, rolling=rolling, ub_arena=_phase_view(ub_storage),
+        row_cap=rows if tla.const_expr(wide) else None,
         q_rows=m if tla.const_expr(wide) else Q_ROWS,
         kv_slots=2 if tla.const_expr(wide) else KV_SLOTS, keep_q=keep_q_dense, seg_out=wide,
-        decode_scales=rolling_records,
     )
     o_free_a = tla.cross_flag("smla_wa_o_free_a", mode=4) if tla.const_expr(wide) else None
     o_free_b = tla.cross_flag("smla_wa_o_free_b", mode=4) if tla.const_expr(wide) else None
@@ -7616,10 +7591,6 @@ def sparse_flash_mla_swa_kernel(
     o_ready_b = tla.cross_flag("smla_wa_o_ready_b", mode=4) if tla.const_expr(wide) else None
     init_sync(sync)
     init_sync_preload(sync)
-    if tla.const_expr(rolling_records):
-        with tla.cube():
-            for _ in tla.range_constexpr(KV_SLOTS):
-                _set_both_aiv(sync.kv_l1_free, tla.pipes.MTE1)
     if tla.const_expr(wide):
         with tla.vector():
             _set_both_aiv(o_free_a, tla.pipes.VECTOR)
@@ -7627,8 +7598,6 @@ def sparse_flash_mla_swa_kernel(
     if rolling:
         with tla.cube():
             _set_both_aiv(sync.q_vector_free, tla.pipes.MTE1)
-    if rolling_records:
-        _swa_cache_sinks(sync, bufs, sinks, rows, has_sinks)
     need_init = compute_need_init(cu_q, cu_kv, num_seqs, ori_mask_mode, 0)
     clean_output(
         sync, bufs, out, lse, need_init, cu_q[num_seqs] * head_num * 512, 0, enable_lse, dtype_in,
@@ -7716,7 +7685,7 @@ def sparse_flash_mla_swa_kernel(
                 if not tla.const_expr(wide):
                     _swa_load_tile(
                         sync, bufs, kv, ori_bt, q, task, m, dtype_in, x, i, vis, seq, start_idx,
-                        end_idx, kv_row0, slots, rolling, rolling_records, reuse_initial_window,
+                        end_idx, kv_row0, slots, rolling,
                         any_after, ori_pa_block_size, ori_pa_stride, ori_pa_max_blocks,
                         ori_pa_pages,
                     )
@@ -7784,7 +7753,7 @@ def sparse_flash_mla_swa_kernel(
                     iterate_bmm1(
                         sync, bufs, slot_k1, m, is_last1, is_first1, dtype_in, slot_s=slot_s1,
                         q_slot_a=q_slot_a1, q_slot_b=q_slot_b1, two_q_slots=rolling,
-                        vector_query=rolling, direct_kv=rolling_records, keep_q=keep_q_dense,
+                        vector_query=rolling, direct_kv=False, keep_q=keep_q_dense,
                     )
                     if not rolling and is_last1:
                         if pft_ok == 1:
@@ -7842,9 +7811,6 @@ def sparse_flash_mla_swa_kernel(
                 else:
                     for seg in (0, 1, 2, 3):
                         iterate_bmm2_seg(sync, bufs, seg, slot_k2, m, dtype_in, slot_p=slot_p2)
-                if rolling_records:
-                    with tla.cube():
-                        _set_both_aiv(sync.kv_l1_free, tla.pipes.MTE1)
                 if tla.const_expr(wide):
                     for seg in (0, 1, 2, 3):
                         process_vec2_seg_wide(
@@ -9395,7 +9361,7 @@ def attention_run(
     cmp_residual_kv, cmp_topk_length, sinks, softmax_scale, cmp_ratio,
     ori_mask_mode, cmp_mask_mode, ori_win_left, ori_win_right, layout_q, layout_kv,
     return_softmax_lse, *, compile_only=False, return_plan=False, fused_dequant=0,
-    rolling_records=False, topk_value_mode=1,
+    topk_value_mode=1,
 ):
     stream = None if compile_only else _stream_id(q.device)
     sig = (
@@ -9407,7 +9373,7 @@ def attention_run(
         id(cmp_residual_kv), id(cmp_topk_length), id(sinks),
         None if softmax_scale is None else float(softmax_scale), int(cmp_ratio), int(ori_mask_mode),
         int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), str(layout_q), str(layout_kv),
-        bool(return_softmax_lse), bool(compile_only), int(fused_dequant), bool(rolling_records),
+        bool(return_softmax_lse), bool(compile_only), int(fused_dequant),
         int(topk_value_mode),
     )
     plan = _LAUNCH_PLAN.get(sig)
@@ -9767,7 +9733,6 @@ def attention_run(
         g_split == 2
         and ((heads + 1) // 2) % 16 != 0
         and out_pack is None
-        and not rolling_records
         and route == "csa"
     ):
         half_g = (heads + 1) // 2
@@ -9787,8 +9752,7 @@ def attention_run(
         pad_lse_e = lse_use
 
     if route == "swa":
-        swa_records = route == "swa" and ori_records and (not rolling_records)
-        t_kv = _tla_tensor(kv2, element_type=tla.UInt8) if swa_records else _tla_tensor(kv2)
+        t_kv = _tla_tensor(kv2)
         m_rows = heads // g_split - heads // g_split // 2
         rows8 = (m_rows + 7) // 8 * 8
         bc_stride = m_rows * HEAD_DIM + rows8 * 2
@@ -9804,7 +9768,6 @@ def attention_run(
                 q2, kv2, bt_o_t, sinks_use, cu_q_t, cu_kv_t, out2, lse_flat, tiling, bc_ws,
             )
         ]
-        balance_task_ranges = rolling_records and 0 < _n_task % block_num <= block_num // 4
         const_args = (
             heads,
             HEAD_DIM,
@@ -9819,8 +9782,7 @@ def attention_run(
             g_split,
             has_sinks,
             1 if want_lse else 0,
-            swa_records
-            or (
+            (
                 paged
                 and num_seqs == 1
                 and (heads == 64)
@@ -9832,8 +9794,6 @@ def attention_run(
                 and (pa_o_bs % KV_BLOCK == 0)
                 and (cu_kv[-1] >= KV_BLOCK)
             ),
-            swa_records,
-            balance_task_ranges and (not swa_records),
             False,
         )
         kernel_fn = sparse_flash_mla_swa_kernel
@@ -10543,7 +10503,6 @@ def run(
     return_softmax_lse=False, return_plan=False,
 ):
     """Run mixed-quantized MLA (SWA/CSA) on the current NPU stream."""
-    rolling_records = False
     if cmp_kv is not None and cmp_sparse_indices is None:
         raise ValueError("cmp_kv requires cmp_sparse_indices (HCA route removed)")
     topk_value_mode = int(topk_value_mode)
@@ -10672,8 +10631,6 @@ def run(
         topk_value_mode,
         ori_win_right=ori_win_right,
     )
-    if rolling_records:
-        fused = 2 if cmp_kv is None else 3
     fused_ori = fused & 2 == 2
     fused_cmp = fused & 1 == 1
     ori_k, cmp_k = ori_kv, cmp_kv
@@ -10712,7 +10669,7 @@ def run(
         _topk_length(cmp_sparse_indices, cmp_topk_length), sinks, scale, int(cmp_ratio),
         int(ori_mask_mode), int(cmp_mask_mode), int(ori_win_left), int(ori_win_right), layout_q,
         kv_layout_call, bool(return_softmax_lse), return_plan=bool(return_plan), fused_dequant=fused,
-        rolling_records=rolling_records, topk_value_mode=topk_value_mode,
+        topk_value_mode=topk_value_mode,
     )
 
 
