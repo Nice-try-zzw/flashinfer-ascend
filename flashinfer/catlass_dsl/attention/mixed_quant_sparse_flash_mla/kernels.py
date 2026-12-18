@@ -5253,7 +5253,7 @@ def _decode_raw_banks(bufs, record_bytes: tla.Constexpr[int] = REC_BYTES):
 
 @tla.jit
 def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count,
-                            page=1, physical_mode=0):
+                            page=1, physical_mode=0, copy_bt=True):
     # Stage a whole task's sparse indices and block table once.  Every later
     # tile then reads them straight from UB, so no per-tile MTE2 drain is
     # needed and the scalar address loop overlaps the previous gather.
@@ -5262,7 +5262,7 @@ def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count,
             view = _vector_layout((count + 7) // 8 * 8, 1)
             tla.copy(tla.make_tensor(bufs.ub_phy_idx, view),
                      tla.make_tensor(idx.ptr + base, view))
-            if not bufs.bt_in_gm:
+            if not bufs.bt_in_gm and copy_bt:
                 bt_view = _vector_layout(table_pages, 1)
                 tla.copy(tla.make_tensor(bufs.ub_phy_bt, bt_view),
                          tla.make_tensor(bt.ptr + seq * table_pages, bt_view))
@@ -5688,6 +5688,7 @@ def _csa_decode_schedule(
         ori_tile_start = tla.as_numeric(0)
         cmp_count = tla.as_numeric(0)
         cmp_skip = tla.as_numeric(0)
+        row = tla.as_numeric(0)
         if step < steps:
             row = task
             q_length = tla.as_numeric(0)
@@ -5799,6 +5800,7 @@ def _csa_decode_schedule(
                                 sync, bufs, idx, cmp_bt, seq, cmp_pages, task * idx_width,
                                 cmp_count, page=cmp_page,
                                 physical_mode=int(topk_value_mode == 2),
+                                copy_bt=(step == 0 or row == 0) if tla.const_expr(q_span > 1) else True,
                             )
                     _pack_prefetched_decode_tile(
                         sync, bufs, raw_banks, current_count, slot, bank, kv_prefix_ready, dtype,
@@ -10494,7 +10496,8 @@ def attention_run(
     if has_cmp:
         if cmp_records:
             cmp_width = int(cmp_kv.shape[-1])
-            cmp_fp4 = cmp_width == GM_CMP_BYTES
+            swa_only = any(v[2] is cmp_kv for v in _SWA_CMP_ZERO.values())
+            cmp_fp4 = (cmp_width == GM_CMP_BYTES) and (not (swa_only and batched_records and ori_mask_mode == 4 and bounded_q_span <= 16))
         else:
             cmp_width = HEAD_DIM
         cmp2 = _bind_record_destination(cmp_kv, cmp_width, cmp_rows_idx)
@@ -10852,8 +10855,8 @@ def attention_run(
 
         kernel_fn = sparse_flash_mla_csa_kernel
         if split_records or batched_records:
-            uniform_ori = all((value == i * cu_kv[1] for i, value in enumerate(cu_kv)))
-            uniform_cmp = all((value == i * cu_cmp[1] for i, value in enumerate(cu_cmp)))
+            uniform_ori = False
+            uniform_cmp = False
             tensor_args = tensor_args[:10] + tensor_args[11:14] + tensor_args[15:]
             tensor_shapes = tensor_shapes[:10] + tensor_shapes[11:14] + tensor_shapes[15:]
             const_args = (
@@ -12443,11 +12446,11 @@ def _swa_cmp_zeros(rows, batch, device):
     if (
         hit is None
         or hit[0] < need_idx
-        or hit[1] < need_bt
+        or hit[1] < need_bt + 1
         or hit[5].numel() < rows
     ):
         cap_idx = max(need_idx, 2048 * KV_BLOCK)
-        cap_bt = max(need_bt, 256)
+        cap_bt = max(need_bt + 1, 256)
         hit = (
             cap_idx, cap_bt,
             torch.zeros((1, KV_BLOCK, 1, GM_CMP_BYTES), dtype=torch.uint8, device=device),
@@ -12461,7 +12464,7 @@ def _swa_cmp_zeros(rows, batch, device):
     _, _, cmp_kv, bt_flat, idx_flat, topk_flat = hit
     return (
         cmp_kv, bt_flat[:batch].view(batch, 1), idx_flat[: need_idx].view(rows, KV_BLOCK),
-        topk_flat[:rows].view(rows, 1), bt_flat[:batch],
+        topk_flat[:rows].view(rows, 1), bt_flat[:batch], bt_flat[: batch + 1],
     )
 
 
@@ -12533,7 +12536,7 @@ def _swa_via_csa_args(
         return None
     if int(ori_mask_mode) in (0, 3) and rows < 1:
         return None
-    cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z = _swa_cmp_zeros(rows, batch, q.device)
+    cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z, cmp_cu_z = _swa_cmp_zeros(rows, batch, q.device)
     if not _batched_csa_ok(
         q, ori_kv, cmp_kv_z, cmp_idx_z, layout_q, layout_kv, int(ori_mask_mode), int(cmp_mask_mode),
         int(ori_win_left), int(ori_win_right), cu_seqlens_q, seqused_q, cu_seqlens_ori_kv,
@@ -12545,7 +12548,7 @@ def _swa_via_csa_args(
         int(topk_value_mode), ori_win_right=int(ori_win_right), batched_decode=True,
     ):
         return None
-    return (cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z)
+    return (cmp_kv_z, cmp_bt_z, cmp_idx_z, cmp_topk_z, cmp_used_z, cmp_cu_z)
 
 
 
@@ -12625,12 +12628,12 @@ def run_records(
         seqused_q, cu_seqlens_ori_kv, seqused_ori_kv,
     )
     if swa_csa is not None:
-        _cmp_kv, _cmp_bt, _cmp_idx, _cmp_topk, _cmp_used = swa_csa
+        _cmp_kv, _cmp_bt, _cmp_idx, _cmp_topk, _cmp_used, _cmp_cu = swa_csa
         return run(
             q, quant_mode, ori_kv=ori_kv, cmp_kv=_cmp_kv, ori_sparse_indices=ori_sparse_indices,
             cmp_sparse_indices=_cmp_idx, ori_block_table=ori_block_table,
             cmp_block_table=_cmp_bt, cu_seqlens_q=cu_seqlens_q,
-            cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=None,
+            cu_seqlens_ori_kv=cu_seqlens_ori_kv, cu_seqlens_cmp_kv=_cmp_cu,
             seqused_q=seqused_q, seqused_ori_kv=seqused_ori_kv, seqused_cmp_kv=_cmp_used,
             cmp_residual_kv=None, ori_topk_length=ori_topk_length,
             cmp_topk_length=_cmp_topk, sinks=sinks, metadata=metadata,
@@ -12811,11 +12814,11 @@ def prepare_run_records(q, quant_mode, ori_kv=None, cmp_kv=None, **kwargs):
         kwargs.get("cu_seqlens_ori_kv"), kwargs.get("seqused_ori_kv"),
     )
     if swa_csa is not None:
-        _cmp_kv, _cmp_bt, _cmp_idx, _cmp_topk, _cmp_used = swa_csa
+        _cmp_kv, _cmp_bt, _cmp_idx, _cmp_topk, _cmp_used, _cmp_cu = swa_csa
         swa_kw = _record_kwargs(kwargs)
         swa_kw["cmp_sparse_indices"] = _cmp_idx
         swa_kw["cmp_block_table"] = _cmp_bt
-        swa_kw["cu_seqlens_cmp_kv"] = None
+        swa_kw["cu_seqlens_cmp_kv"] = _cmp_cu
         swa_kw["seqused_cmp_kv"] = _cmp_used
         swa_kw["cmp_residual_kv"] = None
         swa_kw["cmp_topk_length"] = _cmp_topk
