@@ -5272,14 +5272,14 @@ def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count,
     # tile then reads them straight from UB, so no per-tile MTE2 drain is
     # needed and the scalar address loop overlaps the previous gather.
     with tla.vector():
+        if not bufs.bt_in_gm and copy_bt:
+            bt_view = _vector_layout(table_pages, 1)
+            tla.copy(tla.make_tensor(bufs.ub_phy_bt, bt_view),
+                     tla.make_tensor(bt.ptr + seq * table_pages, bt_view))
         if count > 0:
             view = _vector_layout((count + 7) // 8 * 8, 1)
             tla.copy(tla.make_tensor(bufs.ub_phy_idx, view),
                      tla.make_tensor(idx.ptr + base, view))
-            if not bufs.bt_in_gm and copy_bt:
-                bt_view = _vector_layout(table_pages, 1)
-                tla.copy(tla.make_tensor(bufs.ub_phy_bt, bt_view),
-                         tla.make_tensor(bt.ptr + seq * table_pages, bt_view))
             _signal_pipe(sync.idx_m2s0)
             # 整任务索引已驻 UB：一次性用 Vector 批量算出各 tile 半块的逻辑
             # 行号（Pow2 page + UB 块表），后续 gather 直接读行号，避免每 tile

@@ -133,8 +133,8 @@ def _perturb(args, options, ctx, variant, device):
     pick = (torch.arange(rec.shape[0], device=device) * 13 + 5) % 4
     rec[:, :512] = codes[pick][:, None]
     # 非恒等块表：逻辑块 -> 打乱后的物理页（仍是同一页池的排列）
-    for bt, n_pages in ((args[5], ctx["n_ori_pages"]),
-                        (args[6], ctx["n_cmp_pages"] if args[6] is not None else 0)):
+    for bt, n_pages in ((args[4], ctx["n_ori_pages"]),
+                        (args[5], ctx["n_cmp_pages"] if args[5] is not None else 0)):
         if bt is None:
             continue
         bt.copy_(_perm(n_pages, device, 3).reshape(1, -1).repeat(bt.shape[0], 1))
@@ -143,21 +143,21 @@ def _perturb(args, options, ctx, variant, device):
         c = args[2].reshape(-1, 288)
         fp4 = torch.tensor((0x00, 0x11, 0x22, 0x33), dtype=torch.uint8, device=device)
         c[:, :256] = fp4[(torch.arange(c.shape[0], device=device) * 11 + 2) % 4][:, None]
-        flat = (torch.arange(args[4].numel(), device=device, dtype=torch.int64) * 7919
+        flat = (torch.arange(args[3].numel(), device=device, dtype=torch.int64) * 7919
                 + 104729) % ctx["cmp_len"]
-        args[4].copy_(flat.to(torch.int32).reshape(args[4].shape))
+        args[3].copy_(flat.to(torch.int32).reshape(args[3].shape))
     # sinks 非零（必选张量），显式 softmax_scale
-    args[16].copy_(torch.sin(torch.arange(64, device=device, dtype=torch.float32) * 0.7) * 0.01)
+    args[14].copy_(torch.sin(torch.arange(64, device=device, dtype=torch.float32) * 0.7) * 0.01)
     options["softmax_scale"] = 1.0 / (512 ** 0.5)
 
 
 def _entry_kwargs(args, options):
     kw = dict(options)
     kw.update(
-        ori_kv=args[1], cmp_kv=args[2], cmp_sparse_indices=args[4],
-        ori_block_table=args[5], cmp_block_table=args[6],
-        cu_seqlens_q=args[7], seqused_q=args[10],
-        seqused_ori_kv=args[11], seqused_cmp_kv=args[12], sinks=args[16],
+        ori_kv=args[1], cmp_kv=args[2], cmp_sparse_indices=args[3],
+        ori_block_table=args[4], cmp_block_table=args[5],
+        cu_seqlens_q=args[6], seqused_q=args[9],
+        seqused_ori_kv=args[10], seqused_cmp_kv=args[11], sinks=args[14],
     )
     return kw
 
@@ -203,7 +203,7 @@ def test_precision_matrix(name, dtype, T, page, cmp_ratio, mode, ori_mask,
     assert out.shape == args[0].shape and out.dtype == dtype
     assert bool(torch.isfinite(out).all().item()), "输出含 NaN/Inf"
     assert bool(torch.isfinite(expect).all().item()), "参考输出含 NaN/Inf"
-    assert args[16] is not None and args[16].shape == (64,), "sinks 必选"
+    assert args[14] is not None and args[14].shape == (64,), "sinks 必选"
 
     diff = (out.float() - expect.float()).abs().max().item()
     a, b = out.float().flatten(), expect.float().flatten()
