@@ -10248,9 +10248,7 @@ def _fused_dequant_ok(
         return 0
     if cmp_kv.dtype not in (torch.uint8, torch.int8) or int(cmp_kv.shape[-1]) != GM_CMP_BYTES:
         return 0
-    if int(ori_mask_mode) == 4 and (
-        int(ori_win_left) < 0 or int(ori_win_right) < 0 or int(ori_win_left) > _FUSED_MAX_WIN
-    ):
+    if int(ori_mask_mode) == 4 and (int(ori_win_left) < 0 or int(ori_win_right) < 0):
         return 0
     return 3 if _FUSED_ORI else 1
 
