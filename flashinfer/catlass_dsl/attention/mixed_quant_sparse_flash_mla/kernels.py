@@ -6110,9 +6110,7 @@ def sparse_flash_mla_csa_batched_kernel(
     sync = declare_sync(
         need_idx_ring=True, need_lse_war=enable_lse, need_fused_dequant=True, direct_kv=True,
     )
-    bulk = batched and (
-        cmp_fp4 or num_seqs >= 128 or (num_seqs == 64 and q_span == 4) or ori_win_right > 0
-    )
+    bulk = batched
     bufs = alloc_buffers(
         dtype, phy=idx_width if cmp_fp4 else KV_BLOCK // 2, phy_bt=cmp_pages, bt_gm_ok=True,
         kv_pad=2, sink_cap=VL, kv_raw_pad=_DECODE_RAW_ROWS - KV_UNIT, stat_pad=VL - rows,
