@@ -146,6 +146,8 @@ class Tiles:
     async_barrier: bool = False
     # Replace the AIV rendezvous and local flags with a paired cube/vector sync_all.
     sync_all_pair: bool = False
+    # Maximum number of L0 lanes for the second projection.
+    l0_max_slots2: int = 2
     # Maximum number of L0 double-buffer lanes for the first projection.
     l0_max_slots1: int = 2
     # First-projection head/tail K panels streamed without L2 caching to leave
@@ -156,6 +158,9 @@ class Tiles:
     cache_w2_tail: int = 0
     # Stream the final output write without allocating it in L2.
     bypass_out: bool = False
+    # Wide groupings use the 32-row-unit grouped kernel so arbitrary token
+    # counts only pad to the finer row unit.
+    grouped32: bool = False
     # Padding bytes between packed weight output-tile regions.
     pack_pad: int = 0
     pack_pad2: int = 0
@@ -744,7 +749,7 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
                 packed_a: tla.Constexpr[bool] = False, acc_free=None,
                 packed: tla.Constexpr[bool] = False,
                 cache_tail: tla.Constexpr[int] = 0,
-                panel_a: tla.Constexpr[bool] = False):
+                panel_a: tla.Constexpr[bool] = False, a_panel_rows=0):
     sk = panel // MX
     tla.wait_flag(available)
     if tla.const_expr(not weight_ready):
@@ -816,7 +821,7 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
     elif tla.const_expr(not local_input):
         if tla.const_expr(packed_a):
             if tla.const_expr(panel_a):
-                tla.copy(lwa, _row(a + seq * panel * m, m, panel, panel))
+                tla.copy(lwa, _row(a + seq * panel * a_panel_rows, m, panel, panel))
             else:
                 tla.copy(lwa, _tile(a + seq * panel * m, m, panel, tla.arch.zN))
         else:
@@ -888,7 +893,7 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
              cache_tail: tla.Constexpr[int] = 0,
              seed_retained: tla.Constexpr[bool] = False, acc_free=None,
              acc_free_next=None, acc_slot=0,
-             panel_a: tla.Constexpr[bool] = False):
+             panel_a: tla.Constexpr[bool] = False, a_panel_rows=0):
     l1, a0, b0 = buffers
     a0 = tla.recast_ptr(a0, dtype=FP8)
     b0 = tla.recast_ptr(b0, dtype=FP8)
@@ -955,16 +960,23 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
         tla.set_flag(av0[init_slot])
     # Queue weight panels before the input readiness wait.
     initial_panels = min(l1_slots, preload_limit) if preload_weights else 0
-    if tla.const_expr(seeded > 0 and packed_weights):
-        # The seeded panel stays resident only for the first output tile; later
-        # tiles reload it after the previous tile cycled the slot.
+    if tla.const_expr(seeded > 0):
+        # The seeded panels stay resident only for the first output tile; later
+        # tiles reload them after the previous tile cycled their slots.
         if not first:
-            tla.copy(
-                b_tiles[0],
-                tla.make_tensor(
-                    b,
-                    tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ)),
-                cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
+            for seed_slot in tla.range_constexpr(seeded):
+                if tla.const_expr(packed_weights):
+                    tla.copy(
+                        b_tiles[seed_slot],
+                        tla.make_tensor(
+                            b + seed_slot * panel * n,
+                            tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ)),
+                        cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
+                else:
+                    tla.copy(
+                        b_tiles[seed_slot],
+                        _col(b + seed_slot * panel, panel, n, k),
+                        cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
     for warm_slot in tla.range_constexpr(seeded, initial_panels):
         if tla.const_expr(warm_slot >= retained_panels or fill_retained):
             tile = b_tiles[warm_slot]
@@ -1011,7 +1023,7 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                     resident_scales, resident_a, prefix_k, input_bands,
                     load_slot < max(initial_panels, seeded, 0 if fill_retained else retained_panels), bypass_weights, local_input,
                     wait_for_rows, packed_a, packed=packed_weights, cache_tail=cache_tail,
-                    panel_a=panel_a)
+                    panel_a=panel_a, a_panel_rows=a_panel_rows)
 
     panels = k // panel
     remainder = panels % l1_slots
@@ -1030,7 +1042,9 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                 if remainder == 0 or panel_id < panels:
                     tla.wait_flag(rd1[slot])
                     for i in tla.range_constexpr(panel // inner):
-                        lane = i % l0_slots
+                        # Rotate lanes across L1 slots too, so a one-step panel
+                        # still double buffers its L0 copies across panels.
+                        lane = (slot * (panel // inner) + i) % l0_slots
                         lhs = _tile(a0 + lane * padded_m * inner, m, inner, tla.arch.zN)
                         rhs = _tile(b0 + lane * inner * n, inner, n, tla.arch.nZ)
                         ak = panel_id * panel + i * inner if keep_a else i * inner
@@ -1050,7 +1064,7 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                                             panel_id + l1_slots, m, n, k, pitch, panel, keep_a,
                                             resident_scales, resident_a, prefix_k, input_bands, False, bypass_weights,
                                             local_input, wait_for_rows, packed_a, packed=packed_weights,
-                                            cache_tail=cache_tail, panel_a=panel_a)
+                                            cache_tail=cache_tail, panel_a=panel_a, a_panel_rows=a_panel_rows)
                                 if tla.const_expr(len(next_weights)):
                                     if panel_id + l1_slots == panels - 1:
                                         _preload_second(l1, next_weights)
@@ -1430,7 +1444,7 @@ def _write_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, r, c,
              rows: tla.Constexpr[int], cols: tla.Constexpr[int], stride: tla.Constexpr[int],
              bf16_fixpipe: tla.Constexpr[bool], paired: tla.Constexpr[bool],
              packed_rows: tla.Constexpr[int] = 0, panel_cols: tla.Constexpr[int] = 0,
-             packed_row=0):
+             packed_row=0, panel_rows=0):
     if tla.const_expr(bf16_fixpipe):
         count = rows * cols
         rounded = (count + 127) // 128 * 128
@@ -1446,13 +1460,13 @@ def _write_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, r, c,
     tla.set_flag(dma)
     tla.wait_flag(dma)
     if tla.const_expr(panel_cols):
-        slab = packed_row // packed_rows
-        local = packed_row - slab * packed_rows
-        block = slab * stride * packed_rows
+        # Global row-major panels [kpanel][padded_rows][panel_cols]: any row
+        # range stays contiguous inside every panel, so output tiles can span
+        # several row slabs without copying.
         for col in tla.range(0, cols, panel_cols):
-            dst = (yq.ptr + block
-                   + ((c + col) // panel_cols) * (packed_rows * panel_cols)
-                   + local * panel_cols)
+            dst = (yq.ptr
+                   + ((c + col) // panel_cols) * (panel_rows * panel_cols)
+                   + packed_row * panel_cols)
             tla.copy(_row(dst, rows, panel_cols, panel_cols),
                      _row(f8 + col, rows, panel_cols, cols))
     elif tla.const_expr(packed_rows):
@@ -1477,8 +1491,10 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
                   input_bands: tla.Constexpr[tuple] = (), next_weights=(),
                   cached_scales=False, retain_weights: tla.Constexpr[bool] = False,
                   seed_retained: tla.Constexpr[bool] = False, acc_free=None,
-                  acc_free_next=None, acc_slot=0):
+                  acc_free_next=None, acc_slot=0,
+                  l0k_override: tla.Constexpr[int] = 0):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
+    l0k_val = p.l0k if l0k_override == 0 else l0k_override
     warm_w1 = p.balance_first and 33 <= p.rows <= 128
     tall_tile = p.balanced_large and p.rows >= 305
     warm_first_band = (tall_tile or p.early_w2) and input_bands == p.prefix_bands
@@ -1500,13 +1516,14 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
                      if p.packed_weights1 else n_col * K1)
     _bf16_gemm(result, a, b_ptr,
                bufs, flags, ready, first, m, n, K1, p.groups * K1,
-               p.k1, p.l0k, l0_slots, not bf16_fixpipe,
+               p.k1, l0k_val, l0_slots, not bf16_fixpipe,
                p.l1_slots1, 0, input_bands,
                preload, stream_last_groups or p.bypass_weights1, next_weights,
                preload_limit=preload_limit, retained_panels=retained_panels,
                seed_retained=seed_retained, acc_free=acc_free,
                acc_free_next=acc_free_next, acc_slot=acc_slot,
-               bypass_input=p.bypass_input1, packed_weights=p.packed_weights1,
+               bypass_input=(p.bypass_input1 or (p.panel_y and m <= 128)),
+               packed_weights=p.packed_weights1,
                bypass_head=p.bypass_w1_head, bypass_tail=p.bypass_w1_tail)
     if reuse_ub:
         tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
@@ -1653,6 +1670,10 @@ class AttentionEpilogue:
         max_n = max(n1, n2)
         padded_m = (m + 15) // 16 * 16
         pair_m = (2 * m + 15) // 16 * 16 if (row_pair or row_pair_out) else padded_m
+        acc_elems = max(
+            ((2 * m + 15) // 16 * 16 if row_pair else padded_m) * n1,
+            ((2 * m + 15) // 16 * 16 if row_pair_out else padded_m) * n2,
+        )
         l1_bytes = max(
             _l1_bytes_bf16(m, n1, K1, p.k1, p.resident_scales, p.resident_a_scales1, p.l1_slots1),
             _l1_bytes(m, n2, k2, p.k2, p.resident_scales, p.resident_a_scales2, p.l1_slots2),
@@ -1690,8 +1711,14 @@ class AttentionEpilogue:
             prefetch_limit = 3
         elif tla.const_expr(p.balanced_large or p.early_w2 or p.panel_y or
                             (p.group_prefix_32 and p.rows >= 48)):
-            free_after_w1 = L1_BYTES - _l1_bytes_bf16(m, n1, K1, p.k1, p.resident_scales,
-                                                 p.resident_a_scales1, p.l1_slots1)
+            if tla.const_expr(row_pair):
+                free_after_w1 = L1_BYTES - _l1_bytes_bf16(
+                    2 * m, n1, K1, p.k1, p.resident_scales,
+                    p.resident_a_scales1, p.l1_slots1)
+            else:
+                free_after_w1 = L1_BYTES - _l1_bytes_bf16(
+                    m, n1, K1, p.k1, p.resident_scales,
+                    p.resident_a_scales1, p.l1_slots1)
             prefetch_slack = (free_after_w1,) * len(widths2)
             prefetch_limit = W2_PREFETCH_PANELS
         else:
@@ -1699,7 +1726,8 @@ class AttentionEpilogue:
             prefetch_limit = 0
         l0_slots1 = min(p.l0_max_slots1, L0_AB_BYTES // (2 * padded_m * p.l0k),
                         L0_AB_BYTES // (2 * n1 * p.l0k))
-        l0_slots2 = min(2, L0_AB_BYTES // (padded_m * p.l0k2), L0_AB_BYTES // (n2 * p.l0k2))
+        l0_slots2 = min(p.l0_max_slots2, L0_AB_BYTES // (padded_m * p.l0k2),
+                        L0_AB_BYTES // (n2 * p.l0k2))
         if tla.const_expr(row_pair):
             l0_slots_pair = min(p.l0_max_slots1, L0_AB_BYTES // (2 * pair_m * p.l0k),
                                 L0_AB_BYTES // (2 * n1 * p.l0k))
@@ -1708,8 +1736,9 @@ class AttentionEpilogue:
         if tla.const_expr(row_pair_out):
             # Half the inner step keeps two L0 rings alive at twice the rows.
             l0k2_pair = p.l0k2 // 2 if p.l0k2 >= 128 else p.l0k2
-            l0_slots2_pair = min(2, L0_AB_BYTES // (2 * pair_m * l0k2_pair),
-                                 L0_AB_BYTES // (2 * n2 * l0k2_pair))
+            l0_slots2_pair = min(p.l0_max_slots2,
+                                 L0_AB_BYTES // (pair_m * l0k2_pair),
+                                 L0_AB_BYTES // (n2 * l0k2_pair))
         else:
             # The ring sizes below assume the paired layout (half the inner step,
             # twice the rows), so keep the halving here: the L0 allocation is
@@ -1867,7 +1896,9 @@ class AttentionEpilogue:
                                                          current_ub_free, dma, written,
                                                          vr + sub * m, vc, m, widths[vec_variant],
                                                          k2, bf16_fixpipe, p.paired_quant, 0,
-                                                         p.k2 if p.panel_y else 0)
+                                                         p.k2 if p.panel_y else 0,
+                                                         vr_raw + sub * m,
+                                                         slabs * m if p.panel_y else 0)
                                             else:
                                                 _write_y(current_ub_acc, current_f8, current_e8, yq, ysc,
                                                          current_ub_free, dma, written,
@@ -1875,7 +1906,8 @@ class AttentionEpilogue:
                                                          k2, bf16_fixpipe, p.paired_quant,
                                                          m if packed_y else 0,
                                                          p.k2 if p.panel_y else 0,
-                                                         ((vr_raw // m) * m if packed_y else 0) + sub * half)
+                                                         ((vr_raw // m) * m if packed_y else 0) + sub * half,
+                                                         slabs * m if p.panel_y else 0)
                                         else:
                                             _write_y(current_ub_acc, current_f8, current_e8, yq, ysc,
                                                      current_ub_free, dma, written,
@@ -1883,7 +1915,8 @@ class AttentionEpilogue:
                                                      k2, bf16_fixpipe, p.paired_quant,
                                                      m if packed_y else 0,
                                                      p.k2 if p.panel_y else 0,
-                                                     ((vr_raw // m) * m if packed_y else 0) + sub * half)
+                                                     ((vr_raw // m) * m if packed_y else 0) + sub * half,
+                                                     slabs * m if p.panel_y else 0)
                 if tla.const_expr(part + 1 == y_parts):
                     tla.wait_flag(written)
                 if tla.const_expr(p.sync_all_pair):
@@ -1897,13 +1930,13 @@ class AttentionEpilogue:
         with tla.cube():
             a0 = tla.allocate(max(padded_m * max(2 * l0_slots1 * p.l0k, l0_slots2 * p.l0k2),
                                   pair_m * 2 * l0_slots_pair * p.l0k,
-                                  pair_m * 2 * l0_slots2_pair * l0k2_pair),
+                                  pair_m * l0_slots2_pair * l0k2_pair),
                               tla.UInt8, tla.AddressSpace.l0a, 1024)
             b0 = tla.allocate(max(2 * l0_slots1 * n1 * p.l0k, l0_slots2 * n2 * p.l0k2,
                                   2 * l0_slots_pair * n1 * p.l0k,
-                                  2 * l0_slots2_pair * l0k2_pair * n2),
+                                  l0_slots2_pair * l0k2_pair * n2),
                               tla.UInt8, tla.AddressSpace.l0b, 1024)
-            acc_arena = tla.allocate((2 if p.pipeline_epilogue else 1) * pair_m * max_n,
+            acc_arena = tla.allocate((2 if p.pipeline_epilogue else 1) * acc_elems,
                                      F32, tla.AddressSpace.l0c, 1024)
             bufs = (l1, a0, b0)
             av1 = [tla.flag(f"l1_free_{i}", tla.pipes.MTE1, tla.pipes.MTE2)
@@ -1942,7 +1975,7 @@ class AttentionEpilogue:
                         if paired:
                             bf16_x_pair = x.ptr + _row_base(r, covered, 2 * m) * width + g * K1
                     ep_slot = (slot // cores) % 2 if p.pipeline_epilogue else 0
-                    acc = acc_arena + ep_slot * pair_m * max_n
+                    acc = acc_arena + ep_slot * acc_elems
                     current_ub_acc = ub_acc + ep_slot * ep_elems
                     current_ub_free = ub_free_next if ep_slot != 0 else ub_free
                     current_drained = drained_next if ep_slot != 0 else drained
@@ -2104,7 +2137,12 @@ class AttentionEpilogue:
                             # Read the rows the paired first-projection tile wrote.
                             yr = _row_base(yr0, covered, 2 * m)
                             valid = _valid_rows(covered, yr, 2 * m)
-                    y = yq.ptr + ((yr0 // m) * (k2 * m) if packed_y else yr * k2)
+                    if tla.const_expr(p.panel_y):
+                        y = yq.ptr + yr * p.k2
+                    elif tla.const_expr(packed_y):
+                        y = yq.ptr + (yr0 // m) * (k2 * m)
+                    else:
+                        y = yq.ptr + yr * k2
                     ys = ysc.ptr + yr * k2 // MX
                     reuse_scales = False
                     if tla.const_expr(full_row_output and out_wave > 0):
@@ -2118,7 +2156,8 @@ class AttentionEpilogue:
                                          second_task == first_output, yr, yc, valid, m, widths2[out_variant], k2,
                                          p.k2, p.l0k2, l0_slots2, p.resident_scales, p.resident_a_scales2,
                                          p.l1_slots2, stage_prefix, warm_output, bypass_weights,
-                                         min(prefetch_limit, p.l1_slots2,
+                                         min(prefetch_limit,
+                                             l1_slots2_pair if row_pair_out else p.l1_slots2,
                                              prefetch_slack[out_variant] // (widths2[out_variant] * p.k2)),
                                          cached_scales=reuse_scales,
                                          retain_weights=((full_row_output and out_variant > 0) or (p.row_pipeline_32 and count2 == 32)),
@@ -2131,7 +2170,7 @@ class AttentionEpilogue:
                                          packed_weights=p.packed_weights2,
                                          bypass_scales=p.bypass_scales2,
                                          pack_pad=p.pack_pad2, cache_tail=p.cache_w2_tail, bypass_out=p.bypass_out,
-                                         panel_a=p.panel_y)
+                                         panel_a=p.panel_y, a_panel_rows=slabs * m if p.panel_y else 0)
                     if tla.const_expr(p.pipeline_epilogue):
                         if out_slot != 0:
                             tla.set_flag(acc_free_next)
@@ -2148,7 +2187,7 @@ class AttentionEpilogue:
                                  p.k2, 64, 2, True, True, 2, row_y_prefix, True, True, 0, wait_for_rows=True,
                                  packed_weights=p.packed_weights2, bypass_scales=p.bypass_scales2,
                                  pack_pad=p.pack_pad2, cache_tail=p.cache_w2_tail, bypass_out=p.bypass_out,
-                                 panel_a=p.panel_y)
+                                 panel_a=p.panel_y, a_panel_rows=slabs * m if p.panel_y else 0)
                     tla.set_flag(acc_free_arena)
             if tla.const_expr(p.pipeline_epilogue):
                 tla.wait_flag(acc_free_arena)
@@ -2176,6 +2215,315 @@ class AttentionEpilogue:
                         tla.cross_core_wait_flag(ready_x_prefix[slab_id], tla.pipes.MTE2)
                     elif core >= first_prefix_only_core:
                         tla.cross_core_wait_flag(ready_x[0][slab_id], tla.pipes.MTE2)
+
+
+def _even_pair_slots(rows, n, k, panel, max_slots):
+    s = _w2_pair_slots(rows, n, k, panel, max_slots, True, True)
+    s -= s % 2
+    return s if s >= 2 else 2
+
+
+@tla.jit
+def _stage1_group2(acc, ub_acc, base, w, bufs, flags, ub_free, complete, first, reuse0,
+                   ncol0, ncol1, xoff0, xoff1, rows: tla.Constexpr[int],
+                   n: tla.Constexpr[int], p: tla.Constexpr[Tiles],
+                   l0_slots: tla.Constexpr[int], drained, acc_free):
+    _project_tile(acc, ub_acc, base + xoff0, w, bufs, flags, (), ub_free, complete,
+                  first, reuse0, ncol0, rows, n, p, l0_slots, True, (), (), False, False, False,
+                  acc_free, None, 0)
+    tla.cross_core_set_flag(drained, tla.pipes.FIX)
+    tla.set_flag(acc_free)
+    _project_tile(acc, ub_acc, base + xoff1, w, bufs, flags, (), ub_free, complete,
+                  False, True, ncol1, rows, n, p, l0_slots, True, (), (), False, False, False,
+                  acc_free, None, 0)
+    tla.cross_core_set_flag(drained, tla.pipes.FIX)
+    tla.set_flag(acc_free)
+
+
+@tla.jit
+def _stage1_group1(acc, ub_acc, base, w, bufs, flags, ub_free, complete, first, reuse0,
+                   ncol0, xoff0, rows: tla.Constexpr[int], n: tla.Constexpr[int],
+                   p: tla.Constexpr[Tiles], l0_slots: tla.Constexpr[int],
+                   drained, acc_free):
+    _project_tile(acc, ub_acc, base + xoff0, w, bufs, flags, (), ub_free, complete,
+                  first, reuse0, ncol0, rows, n, p, l0_slots, True, (), (), False, False, False,
+                  acc_free, None, 0)
+    tla.cross_core_set_flag(drained, tla.pipes.FIX)
+    tla.set_flag(acc_free)
+
+
+@tla.jit
+def _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                  rowbase, ncol0, ncol1, rows: tla.Constexpr[int],
+                  cols: tla.Constexpr[int], k2: tla.Constexpr[int],
+                  panel_cols: tla.Constexpr[int], row_count):
+    tla.cross_core_wait_flag(drained, tla.pipes.VECTOR)
+    tla.wait_flag(written)
+    _write_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written,
+             rowbase, ncol0, rows, cols, k2, True, True, 0, panel_cols, rowbase, row_count)
+    tla.cross_core_wait_flag(drained, tla.pipes.VECTOR)
+    tla.wait_flag(written)
+    _write_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written,
+             rowbase, ncol1, rows, cols, k2, True, True, 0, panel_cols, rowbase, row_count)
+
+
+@tla.jit
+def _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                 rowbase, ncol0, rows: tla.Constexpr[int], cols: tla.Constexpr[int],
+                 k2: tla.Constexpr[int], panel_cols: tla.Constexpr[int], row_count):
+    tla.cross_core_wait_flag(drained, tla.pipes.VECTOR)
+    tla.wait_flag(written)
+    _write_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written,
+             rowbase, ncol0, rows, cols, k2, True, True, 0, panel_cols, rowbase, row_count)
+
+
+@tla.jit
+def _stage2_group(acc, out, yq, ysc, w2, s2, bufs, flags, ready, complete, first,
+                  rb, c2, n2: tla.Constexpr[int], k2: tla.Constexpr[int],
+                  panel: tla.Constexpr[int], inner: tla.Constexpr[int],
+                  l1_slots: tla.Constexpr[int], acc_free,
+                  rows: tla.Constexpr[int], row_count, pack_pad2: tla.Constexpr[int]):
+    _project_out_tile(acc, out, yq.ptr + rb * panel, ysc.ptr + rb * (k2 // MX),
+                      w2, s2, bufs, flags, ready, complete, first,
+                      rb, c2, rows, rows, n2, k2, panel, inner, 2,
+                      True, True, l1_slots, 0, True, True, 0,
+                      wait_for_rows=False, cached_scales=False,
+                      retain_weights=False, fill_retained=False,
+                      packed_a=True, acc_free=acc_free, acc_free_next=None,
+                      acc_slot=0, packed_weights=True, bypass_scales=True,
+                      pack_pad=pack_pad2, cache_tail=0,
+                      bypass_out=False, panel_a=True, a_panel_rows=row_count)
+
+
+class GroupedAttentionEpilogue:
+    """Wide-grouping kernel with a 32-row unit and runtime row grouping.
+
+    Rows are always covered in whole 32-row units. Full groups are 8 units
+    (256 rows, first projection with 256-wide tiles and output 256x224), and
+    one trailing group covers the remaining 1..7 units so every token count
+    pads by at most one 32-row unit. A partial trailing group reads a small
+    zero-padded tail copy instead of copying the whole activation.
+    """
+
+    def __init__(self, tiles: Tiles):
+        self.tiles = tiles
+
+    @tla.jit
+    def __call__(self, x, tail, w1, w1t, w2, s2, yq, ysc, out, row_count, token_count):
+        self.kernel(x, tail, w1, w1t, w2, s2, yq, ysc, out, row_count, token_count)
+
+    @tla.kernel(core_ratio=tla.arch.C1V2)
+    def kernel(self, x: tla.Tensor, tail: tla.Tensor, w1: tla.Tensor, w1t: tla.Tensor,
+               w2: tla.Tensor, s2: tla.Tensor, yq: tla.Tensor, ysc: tla.Tensor,
+               out: tla.Tensor, row_count: tla.Int32, token_count: tla.Int32):
+        p = self.tiles
+        n1 = p.n1
+        n2 = p.n2
+        k2 = p.groups * N1
+        width = p.groups * K1
+        slabs = row_count // 32
+        n8 = slabs // 8
+        rem8 = slabs % 8
+        has_rem = tla.as_numeric(0)
+        if rem8 > 0:
+            has_rem = tla.as_numeric(1)
+        total_units = n8 + has_rem
+        partial = token_count < row_count
+        l1_256 = _even_pair_slots(256, n2, k2, p.k2, p.l1_slots2)
+        l1_224 = _even_pair_slots(224, n2, k2, p.k2, p.l1_slots2)
+        l1_192 = _even_pair_slots(192, n2, k2, p.k2, p.l1_slots2)
+        l1_160 = _even_pair_slots(160, n2, k2, p.k2, p.l1_slots2)
+        l1_128 = _even_pair_slots(128, n2, k2, p.k2, p.l1_slots2)
+        l1_96 = _even_pair_slots(96, n2, k2, p.k2, p.l1_slots2)
+        l1_64 = _even_pair_slots(64, n2, k2, p.k2, p.l1_slots2)
+        l1_32 = _even_pair_slots(32, n2, k2, p.k2, p.l1_slots2)
+        core = tla.arch.block_idx()
+        g256_0 = core // 4
+        g256_1 = (core + 32) // 4
+        c256 = (core % 4) * 256
+        ncol_m0 = g256_0 * N1 + c256
+        ncol_m1 = g256_1 * N1 + c256
+        xoff_m0 = g256_0 * K1
+        xoff_m1 = g256_1 * K1
+        g512 = core // 2
+        ncol_tail = g512 * N1 + (core % 2) * n1
+        xoff_tail = g512 * K1
+        c2 = core * n2
+        drained = tla.cross_flag("g_drained")
+        ub_free = tla.cross_flag("g_ub_free")
+        ready_y = tla.cross_flag("g_ready_y")
+        scratch = tla.allocate(99328, tla.UInt8, tla.AddressSpace.ub, 256)
+        l1 = tla.allocate(L1_BYTES, tla.UInt8, tla.AddressSpace.l1, 1024)
+        ub_acc = tla.recast_ptr(scratch, dtype=BF16)
+        with tla.vector():
+            tla.arch.set_ctrl(tla.params.CTRLValue(
+                saturation_strategy=tla.params.OverrideStrategy.USE_API))
+            sub = tla.arch.sub_block_idx()
+            f8 = tla.recast_ptr(scratch + 65536, dtype=FP8)
+            e8 = tla.recast_ptr(scratch + 65536 + 32768, dtype=E8)
+            dma = tla.flag("g_dma", tla.pipes.VECTOR, tla.pipes.MTE3)
+            written = tla.flag("g_written", tla.pipes.MTE3, tla.pipes.VECTOR)
+            tla.set_flag(written)
+            for uv in tla.range(0, total_units):
+                rbv = uv * 256
+                gsv = tla.as_numeric(8)
+                if uv >= n8:
+                    gsv = rem8
+                if gsv == 8:
+                    rowb = rbv + sub * 128
+                    _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                  rowb, ncol_m0, ncol_m1, 128, 256, k2, p.k2, row_count)
+                else:
+                    if gsv == 7:
+                        rowb = rbv + sub * 112
+                        _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                      rowb, ncol_m0, ncol_m1, 112, 256, k2, p.k2, row_count)
+                    else:
+                        if gsv == 6:
+                            rowb = rbv + sub * 96
+                            _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                          rowb, ncol_m0, ncol_m1, 96, 256, k2, p.k2, row_count)
+                        else:
+                            if gsv == 5:
+                                rowb = rbv + sub * 80
+                                _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                              rowb, ncol_m0, ncol_m1, 80, 256, k2, p.k2, row_count)
+                            else:
+                                if gsv == 4:
+                                    rowb = rbv + sub * 64
+                                    _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                 rowb, ncol_tail, 64, 512, k2, p.k2, row_count)
+                                else:
+                                    if gsv == 3:
+                                        rowb = rbv + sub * 48
+                                        _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                     rowb, ncol_tail, 48, 512, k2, p.k2, row_count)
+                                    else:
+                                        if gsv == 2:
+                                            rowb = rbv + sub * 32
+                                            _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                         rowb, ncol_tail, 32, 512, k2, p.k2, row_count)
+                                        else:
+                                            rowb = rbv + sub * 16
+                                            _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                         rowb, ncol_tail, 16, 512, k2, p.k2, row_count)
+            tla.wait_flag(written)
+            _publish(ready_y, False)
+
+        with tla.cube():
+            a0 = tla.allocate(65536, tla.UInt8, tla.AddressSpace.l0a, 1024)
+            b0 = tla.allocate(65536, tla.UInt8, tla.AddressSpace.l0b, 1024)
+            acc_arena = tla.allocate(65536, F32, tla.AddressSpace.l0c, 1024)
+            bufs = (l1, a0, b0)
+            av1 = [tla.flag(f"g_l1_free_{i}", tla.pipes.MTE1, tla.pipes.MTE2)
+                   for i in tla.range_constexpr(8)]
+            rd1 = [tla.flag(f"g_l1_ready_{i}", tla.pipes.MTE2, tla.pipes.MTE1)
+                   for i in tla.range_constexpr(8)]
+            av0 = [tla.flag(f"g_l0_free_{i}", tla.pipes.CUBE, tla.pipes.MTE1)
+                   for i in tla.range_constexpr(4)]
+            rd0 = [tla.flag(f"g_l0_ready_{i}", tla.pipes.MTE1, tla.pipes.CUBE)
+                   for i in tla.range_constexpr(4)]
+            flags = (av1, rd1, av0, rd0)
+            acc_free = tla.flag("g_acc_free", tla.pipes.FIX, tla.pipes.CUBE)
+            first_complete = tla.flag("g_complete", tla.pipes.CUBE, tla.pipes.FIX)
+            tla.set_flag(acc_free)
+            for u1 in tla.range(0, total_units):
+                rb1 = u1 * 256
+                gs1 = tla.as_numeric(8)
+                if u1 >= n8:
+                    gs1 = rem8
+                base1 = x.ptr + rb1 * width
+                islast1 = u1 == total_units - 1
+                if partial:
+                    if islast1:
+                        base1 = tail.ptr
+                first1 = u1 == 0
+                reuse1 = u1 != 0
+                if gs1 == 8:
+                    _stage1_group2(acc_arena, ub_acc, base1, w1, bufs, flags, ub_free,
+                                   first_complete, first1, reuse1, ncol_m0, ncol_m1,
+                                   xoff_m0, xoff_m1, 256, 256, p, 4, drained, acc_free)
+                else:
+                    if gs1 == 7:
+                        _stage1_group2(acc_arena, ub_acc, base1, w1, bufs, flags, ub_free,
+                                       first_complete, first1, reuse1, ncol_m0, ncol_m1,
+                                       xoff_m0, xoff_m1, 224, 256, p, 4, drained, acc_free)
+                    else:
+                        if gs1 == 6:
+                            _stage1_group2(acc_arena, ub_acc, base1, w1, bufs, flags, ub_free,
+                                           first_complete, first1, reuse1, ncol_m0, ncol_m1,
+                                           xoff_m0, xoff_m1, 192, 256, p, 4, drained, acc_free)
+                        else:
+                            if gs1 == 5:
+                                _stage1_group2(acc_arena, ub_acc, base1, w1, bufs, flags, ub_free,
+                                               first_complete, first1, reuse1, ncol_m0, ncol_m1,
+                                               xoff_m0, xoff_m1, 160, 256, p, 4, drained, acc_free)
+                            else:
+                                if gs1 == 4:
+                                    _stage1_group1(acc_arena, ub_acc, base1, w1t, bufs, flags, ub_free,
+                                                   first_complete, first1, reuse1, ncol_tail,
+                                                   xoff_tail, 128, 512, p, 2, drained, acc_free)
+                                else:
+                                    if gs1 == 3:
+                                        _stage1_group1(acc_arena, ub_acc, base1, w1t, bufs, flags, ub_free,
+                                                       first_complete, first1, reuse1, ncol_tail,
+                                                       xoff_tail, 96, 512, p, 2, drained, acc_free)
+                                    else:
+                                        if gs1 == 2:
+                                            _stage1_group1(acc_arena, ub_acc, base1, w1t, bufs, flags, ub_free,
+                                                           first_complete, first1, reuse1, ncol_tail,
+                                                           xoff_tail, 64, 512, p, 2, drained, acc_free)
+                                        else:
+                                            _stage1_group1(acc_arena, ub_acc, base1, w1t, bufs, flags, ub_free,
+                                                           first_complete, first1, reuse1, ncol_tail,
+                                                           xoff_tail, 32, 512, p, 2, drained, acc_free)
+            tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
+            for u2 in tla.range(0, total_units):
+                rb2 = u2 * 256
+                gs2 = tla.as_numeric(8)
+                if u2 >= n8:
+                    gs2 = rem8
+                first2 = u2 == 0
+                if gs2 == 8:
+                    _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                  first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                  l1_256, acc_free, 256, row_count, p.pack_pad2)
+                else:
+                    if gs2 == 7:
+                        _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                      first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                      l1_224, acc_free, 224, row_count, p.pack_pad2)
+                    else:
+                        if gs2 == 6:
+                            _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                          first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                          l1_192, acc_free, 192, row_count, p.pack_pad2)
+                        else:
+                            if gs2 == 5:
+                                _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                              first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                              l1_160, acc_free, 160, row_count, p.pack_pad2)
+                            else:
+                                if gs2 == 4:
+                                    _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                                  first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                                  l1_128, acc_free, 128, row_count, p.pack_pad2)
+                                else:
+                                    if gs2 == 3:
+                                        _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                                      first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                                      l1_96, acc_free, 96, row_count, p.pack_pad2)
+                                    else:
+                                        if gs2 == 2:
+                                            _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                                          first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                                          l1_64, acc_free, 64, row_count, p.pack_pad2)
+                                        else:
+                                            _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
+                                                          first_complete, first2, rb2, c2, n2, k2, p.k2, 128,
+                                                          l1_32, acc_free, 32, row_count, p.pack_pad2)
+                tla.set_flag(acc_free)
+            tla.wait_flag(acc_free)
 
 
 @tla.jit
@@ -2260,7 +2608,7 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                  pack_pad: tla.Constexpr[int] = 0,
                  cache_tail: tla.Constexpr[int] = 0,
                  bypass_out: tla.Constexpr[bool] = False,
-                 panel_a: tla.Constexpr[bool] = False):
+                 panel_a: tla.Constexpr[bool] = False, a_panel_rows=0):
     if tla.const_expr(m_paired):
         if paired:
             _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first,
@@ -2271,7 +2619,7 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                               fill_retained, packed_a, acc_free, acc_free_next, acc_slot,
                               packed_weights=packed_weights, bypass_scales=bypass_scales,
                               pack_pad=pack_pad, cache_tail=cache_tail, bypass_out=bypass_out,
-                              panel_a=panel_a)
+                              panel_a=panel_a, a_panel_rows=a_panel_rows)
         else:
             _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first,
                               r, c, valid, m, n, k, panel, inner, l0_slots,
@@ -2281,7 +2629,7 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                               acc_free, acc_free_next, acc_slot,
                               packed_weights=packed_weights, bypass_scales=bypass_scales,
                               pack_pad=pack_pad, cache_tail=cache_tail, bypass_out=bypass_out,
-                              panel_a=panel_a)
+                              panel_a=panel_a, a_panel_rows=a_panel_rows)
     else:
         _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first,
                           r, c, valid, m, n, k, panel, inner, l0_slots,
@@ -2291,7 +2639,7 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                           acc_free, acc_free_next, acc_slot,
                           packed_weights=packed_weights, bypass_scales=bypass_scales,
                           pack_pad=pack_pad, cache_tail=cache_tail, bypass_out=bypass_out,
-                          panel_a=panel_a)
+                          panel_a=panel_a, a_panel_rows=a_panel_rows)
 
 
 @tla.jit
@@ -2311,7 +2659,7 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
                       pack_pad: tla.Constexpr[int] = 0,
                       cache_tail: tla.Constexpr[int] = 0,
                       bypass_out: tla.Constexpr[bool] = False,
-                      panel_a: tla.Constexpr[bool] = False):
+                      panel_a: tla.Constexpr[bool] = False, a_panel_rows=0):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
     if tla.const_expr(retain_weights):
         used = _l1_bytes(m, n, k, panel, resident_scales, resident_a, l1_slots)
@@ -2330,7 +2678,7 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
               preload_limit=warm_panels, acc_free=acc_free,
               acc_free_next=acc_free_next, acc_slot=acc_slot,
               packed_weights=packed_weights, bypass_scales=bypass_scales,
-              cache_tail=cache_tail, panel_a=panel_a)
+              cache_tail=cache_tail, panel_a=panel_a, a_panel_rows=a_panel_rows)
     if tla.const_expr(m == 1):
         tla.set_flag(complete)
         tla.wait_flag(complete)
@@ -2425,6 +2773,22 @@ def _fixed_tiles(groups, cores, dim):
     wider groupings also use the 96-row slab so the K panel ring fits in L1.
     """
     if groups > 8:
+        if cores == 32 and dim % 224 == 0 and dim // 224 == 32:
+            # Wide groupings on 32 cubes: a fixed 32-row unit plus runtime
+            # 3/4/6-unit row grouping keeps every token count within one unit.
+            n1, n2 = 512, 224
+            k2 = groups * N1
+            return Tiles(32, 32, 1, groups, n1, n2, 128, 128, 32, 8, 2,
+                         x_slabs=4, resident_scales=True, resident_a_scales1=True,
+                         resident_a_scales2=True, l1_slots1=4, l1_slots2=8,
+                         l0k2=64, paired_quant=True, group_major_x=True,
+                         dyn_rows=True, row_minor=False, row_pair=False,
+                         row_pair_out=False, dim=dim, bypass_weights1=False,
+                         bypass_weights2=True, bypass_input1=False, bypass_scales2=True,
+                         packed_weights1=True, packed_weights2=True,
+                         pack_pad=0, pack_pad2=524288,
+                         packed_y=False, panel_y=True, preload_output2=False,
+                         x_gate=False, grouped32=True)
         # Wider groupings stream larger weights: pack them into nZ panels, use
         # the widest first projection tile that fits one L0C, and keep the first
         # weight stream out of L2 so the reused activations stay cached.
@@ -2432,18 +2796,23 @@ def _fixed_tiles(groups, cores, dim):
         n2 = 224 if (cores > 28 and dim % 224 == 0) else 256
         slab = 96
         k2 = groups * N1
-        l1_slots2 = 4
+        # A 128-wide W2 panel keeps a deeper L1 ring on the paired output tile
+        # and, with a 64-deep L0 step, still double buffers L0A/L0B.
+        panel2 = 128
+        l0k2 = 64
+        l1_slots2 = 8
         resident_a_scales2 = True
         while l1_slots2 > 2 and _l1_bytes(
-                slab, n2, k2, 256, True, resident_a_scales2, l1_slots2) > L1_BYTES:
+                slab, n2, k2, panel2, True, resident_a_scales2, l1_slots2) > L1_BYTES:
             l1_slots2 -= 1
-        if _l1_bytes(slab, n2, k2, 256, True, resident_a_scales2, l1_slots2) > L1_BYTES:
+        if _l1_bytes(slab, n2, k2, panel2, True, resident_a_scales2, l1_slots2) > L1_BYTES:
             resident_a_scales2 = False
-        return Tiles(slab, slab, 1, groups, n1, n2, 128, 256, 32, 8, 2,
+        return Tiles(slab, slab, 1, groups, n1, n2, 128, panel2, 32, 8, 2,
                      x_slabs=4, resident_a_scales1=True, resident_a_scales2=resident_a_scales2,
-                     l1_slots1=3, l1_slots2=l1_slots2, paired_quant=True, group_major_x=True,
+                     l1_slots1=3, l1_slots2=l1_slots2, l0k2=l0k2,
+                     paired_quant=True, group_major_x=True,
                      dyn_rows=True, row_minor=False, row_pair=False,
-                     row_pair_out=False, dim=dim, bypass_weights1=False,
+                     row_pair_out=True, dim=dim, bypass_weights1=False,
                      bypass_weights2=True, bypass_input1=True, bypass_scales2=True,
                      packed_weights1=True, packed_weights2=True,
                      pack_pad2=((4 << 20) - (n2 * k2) % (4 << 20)) % (4 << 20),
@@ -2728,6 +3097,21 @@ _ARTIFACT_LOCK = Lock()
 _WORKSPACE_CACHE_MAX = 8
 _WORKSPACES: OrderedDict[tuple[str, int, int, int, bool], tuple] = OrderedDict()
 _PADDED_ACTIVATIONS: OrderedDict[tuple, torch.Tensor] = OrderedDict()
+_TAIL_ACTIVATIONS: OrderedDict[tuple, torch.Tensor] = OrderedDict()
+
+
+def _tail_activation(device, last_rows, valid, width, dtype):
+    """Zero-filled trailing-group activation reused by sub-unit token counts."""
+    key = (str(device), width, dtype, last_rows, valid)
+    cached = _TAIL_ACTIVATIONS.get(key)
+    if cached is not None:
+        _TAIL_ACTIVATIONS.move_to_end(key)
+        return cached
+    cached = torch.zeros((last_rows, width), dtype=dtype, device=device)
+    _TAIL_ACTIVATIONS[key] = cached
+    while len(_TAIL_ACTIVATIONS) > 4:
+        _TAIL_ACTIVATIONS.popitem(last=False)
+    return cached
 
 
 def _bind(tensor, tag=tla.arch.RowMajor, shape=None, dtype=None, rows_dynamic=False):
@@ -2765,8 +3149,9 @@ def _artifact(device, cores, tiles, tensors):
     with _ARTIFACT_LOCK:
         artifact = _ARTIFACTS.get(key)
         if artifact is None:
+            impl = GroupedAttentionEpilogue(tiles) if tiles.grouped32 else AttentionEpilogue(tiles)
             artifact = tla.compile(
-                AttentionEpilogue(tiles), *tensors, options="--npu-arch 3510"
+                impl, *tensors, options="--npu-arch 3510"
             )
             _ARTIFACTS[key] = artifact
             while len(_ARTIFACTS) > _ARTIFACT_CACHE_MAX:
@@ -2791,10 +3176,14 @@ class PreparedAttnEpilogue:
     def run(self):
         """Launch on the current NPU stream; capture records this launch."""
         if self._refresh is not None:
-            # The zero-padded activation must follow the caller's tokens on every
-            # launch, including graph replay.
-            activation, tokens, width = self._refresh
-            activation[:tokens] = self.inputs[0].view(tokens, width)
+            # The zero-padded activation or trailing group must follow the
+            # caller's tokens on every launch, including graph replay.
+            activation, tokens, width, tail, tail_rows, tail_start = self._refresh
+            if activation is not None:
+                activation[:tokens] = self.inputs[0].view(tokens, width)
+            if tail is not None:
+                src = self.inputs[0].view(-1, width)
+                tail[:tail_rows] = src[tail_start:tail_start + tail_rows]
         if self._artifact is not None:
             self._artifact(*self._tensors, block_num=self._cores)
         return self.output
@@ -2884,51 +3273,92 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
         )
     cores = _cores(x.device)
     p = _tiles(t, groups, cores, dim)
-    packed_w1 = _packed_weight(woa, k2, K1, p.n1, p.pack_pad) if p.packed_weights1 else None
+    packed_w1 = (_packed_weight(woa, k2, K1, 256 if p.grouped32 else p.n1, p.pack_pad)
+                 if p.packed_weights1 else None)
+    packed_w1t = (_packed_weight(woa, k2, K1, p.n1, p.pack_pad)
+                  if p.grouped32 else None)
     packed_w2 = _packed_weight(wob, dim, k2, p.n2, p.pack_pad2) if p.packed_weights2 else None
-    anchors = tuple(t for t in (packed_w1, packed_w2) if t is not None)
-    slabs = -(-t // p.m) if p.dyn_rows else p.m_tiles
-    padded = p.m * slabs
+    anchors = tuple(t for t in (packed_w1, packed_w1t, packed_w2) if t is not None)
+    if p.grouped32:
+        slabs = -(-t // 32)
+        padded = 32 * slabs
+    else:
+        slabs = -(-t // p.m) if p.dyn_rows else p.m_tiles
+        padded = p.m * slabs
     # The schedule covers `padded` rows, so the tail slab is written whole and the
     # result is trimmed to the caller's token count.
     out = torch.empty((padded, dim), dtype=torch.bfloat16, device=x.device)
     yq, ysc, yq_tensor, ysc_tensor = _workspace(
         x.device, padded, width, k2, p.dyn_rows)
-    # A slab is always read whole, so a token count below one slab needs its own
-    # zero-padded activation to keep the read in range (the kernel clamps every
-    # other tail with `_row_base`).
     activation = x.view(t, width)
     refresh = None
-    # A paired first-projection tile reads two row slabs at once; when the tokens
-    # do not fill that pair it can only pull its rows back to the start, so the
-    # read needs a zero-padded copy. The tail rows a single slab reads past the
-    # tokens stay inside the caller's buffer unless the overshoot gets large
-    # (eight groups have the widest activation).
-    pad_for_pair = p.row_pair and p.m < t < 2 * p.m
-    if p.dyn_rows and (pad_for_pair or ((p.packed_y or p.panel_y) and padded > t)
-                         or (p.m - t) * width * 2 > PAD_COPY_BYTES):
-        activation = _padded_activation(x.device, padded, width, x.dtype)
-        activation[:t] = x.view(t, width)
-        refresh = (activation, t, width)
+    if p.grouped32:
+        # Only the final group can contain a partially filled 32-row unit; keep
+        # a small zero-padded copy of just that group and read the activation
+        # directly for all previous groups.
+        n8 = slabs // 8
+        rem8 = slabs % 8
+        units = n8 + (1 if rem8 else 0)
+        last_start = (units - 1) * 256
+        last_rows = 256 if rem8 == 0 else rem8 * 32
+        valid = t - last_start
+        if valid < last_rows:
+            tail = _tail_activation(x.device, last_rows, valid, width, x.dtype)
+            tail[:valid] = activation[last_start:last_start + valid]
+            refresh = (None, 0, width, tail, valid, last_start)
+            tail_bound = _bind(tail, shape=(last_rows, width), rows_dynamic=True)
+        else:
+            tbuf = _tail_activation(x.device, 1, 1, width, x.dtype)
+            tail_bound = _bind(tbuf, shape=(1, width), rows_dynamic=True)
+        x_bound = _bind(activation, shape=(t, width), rows_dynamic=True)
+    else:
+        # A paired first-projection tile reads two row slabs at once; when the tokens
+        # do not fill that pair it can only pull its rows back to the start, so the
+        # read needs a zero-padded copy. The tail rows a single slab reads past the
+        # tokens stay inside the caller's buffer unless the overshoot gets large
+        # (eight groups have the widest activation).
+        pad_for_pair = p.row_pair and p.m < t < 2 * p.m
+        if p.dyn_rows and (pad_for_pair or ((p.packed_y or p.panel_y) and padded > t)
+                             or (p.m - t) * width * 2 > PAD_COPY_BYTES):
+            activation = _padded_activation(x.device, padded, width, x.dtype)
+            activation[:t] = x.view(t, width)
+            refresh = (activation, t, width, None, 0, 0)
+        x_bound = _bind(activation, shape=(padded, width), rows_dynamic=p.dyn_rows)
     if packed_w1 is not None:
         w1_bound = _bind(packed_w1, shape=(packed_w1.numel(),))
     else:
         w1_bound = _bind(woa.view(k2, K1), tla.arch.ColumnMajor, (K1, k2))
+    if p.grouped32:
+        w1t_bound = _bind(packed_w1t, shape=(packed_w1t.numel(),))
     if packed_w2 is not None:
         w2_bound = _bind(packed_w2, shape=(packed_w2.numel(),), dtype=FP8)
     else:
         w2_bound = _bind(wob, tla.arch.ColumnMajor, (k2, dim), FP8)
-    tensors = (
-        # The schedule, not the token count, fixes every extent the kernel uses, so
-        # bind X at its covered height to keep one kernel per tile schedule.
-        _bind(activation, shape=(padded, width), rows_dynamic=p.dyn_rows),
-        w1_bound,
-        w2_bound,
-        _bind(descale_wob.view(dim, k2 // MX), dtype=E8),
-        yq_tensor, ysc_tensor,
-        _bind(out, shape=(padded, dim), rows_dynamic=p.dyn_rows),
-        ((padded if (p.packed_y or p.panel_y) else t) if p.dyn_rows else p.rows),
-    )
+    if p.grouped32:
+        tensors = (
+            x_bound,
+            tail_bound,
+            w1_bound,
+            w1t_bound,
+            w2_bound,
+            _bind(descale_wob.view(dim, k2 // MX), dtype=E8),
+            yq_tensor, ysc_tensor,
+            _bind(out, shape=(padded, dim), rows_dynamic=p.dyn_rows),
+            padded,
+            t,
+        )
+    else:
+        tensors = (
+            # The schedule, not the token count, fixes every extent the kernel uses, so
+            # bind X at its covered height to keep one kernel per tile schedule.
+            x_bound,
+            w1_bound,
+            w2_bound,
+            _bind(descale_wob.view(dim, k2 // MX), dtype=E8),
+            yq_tensor, ysc_tensor,
+            _bind(out, shape=(padded, dim), rows_dynamic=p.dyn_rows),
+            ((padded if (p.packed_y or p.panel_y) else t) if p.dyn_rows else p.rows),
+        )
     art = _artifact(x.device, cores, p, tensors)
     return PreparedAttnEpilogue(
         inputs,
