@@ -3094,6 +3094,7 @@ constexpr CastTrait csa_fixed_probs = {RegLayout::ZERO, SatMode::SAT,
 // For |score| <= 32, subtracting 64*ln(2) keeps every live BF16 weight normal
 // and keeps the sum of weights below 1 even at the maximum tile count.
 constexpr float csa_fixed_anchor = 44.36141956f;
+constexpr float csa_fixed_anchor_f16 = 0.0f;
 
 template <bool FullMask = false>
 __simd_callee__ inline void TrackMagnitude(RegTensor<int32_t>& upper,
@@ -3115,12 +3116,13 @@ __simd_callee__ inline void TrackMagnitude(RegTensor<int32_t>& upper,
     TrackMagnitude<false>(upper, value, signless, zero, valid, full);
 }
 
+template <int32_t Limit = 0x42200000>
 __simd_callee__ inline void CommitMagnitude(__ubuf__ int32_t* flag, RegTensor<int32_t>& upper) {
     auto full = CreateMask<int32_t, MaskPattern::ALL>();
     uint32_t lanes = 1;
     auto one = UpdateMask<int32_t>(lanes);
     RegTensor<int32_t> limit, zero, bad, prev;
-    Duplicate(limit, 0x42200000); // 40.0 in FP32
+    Duplicate(limit, Limit);
     Duplicate(zero, 0);
     Duplicate(bad, 1);
     ReduceMax(upper, upper, full);
@@ -3132,19 +3134,22 @@ __simd_callee__ inline void CommitMagnitude(__ubuf__ int32_t* flag, RegTensor<in
     StoreAlign(flag, prev, one);
 }
 
+template <typename T = bfloat16_t>
 __simd_vf__ void CsaFixedInitialSums(__ubuf__ float* sinks, __ubuf__ float* sums,
                                     __ubuf__ float* maxima, int32_t has_sinks, __ubuf__ int32_t* guard) {
     uint32_t rows = 32;
     auto live = UpdateMask<float>(rows);
     auto full = CreateMask<float, MaskPattern::ALL>();
     RegTensor<float> anchor, values, initial;
-    Duplicate(anchor, csa_fixed_anchor);
+    constexpr float anchor_val = std::is_same_v<T, half> ? csa_fixed_anchor_f16 : csa_fixed_anchor;
+    constexpr int32_t limit_val = std::is_same_v<T, half> ? 0x41100000 : 0x42200000;
+    Duplicate(anchor, anchor_val);
     if (has_sinks) {
         LoadAlign(values, sinks);
         RegTensor<int32_t> magnitude;
         Duplicate(magnitude, 0);
         TrackMagnitude(magnitude, values, live, full);
-        CommitMagnitude(guard, magnitude);
+        CommitMagnitude<limit_val>(guard, magnitude);
         ExpSub(initial, values, anchor, live);
         StoreAlign(sums, initial, live);
     } else {
@@ -3157,7 +3162,15 @@ __simd_vf__ void CsaFixedInitialSums(__ubuf__ float* sinks, __ubuf__ float* sums
 
 extern "C" [aicore] __attribute__((always_inline)) void csa_fixed_init(
     uint64_t sinks, uint64_t sums, uint64_t maxima, int32_t has_sinks, uint64_t guard) {
-    CsaFixedInitialSums(reinterpret_cast<__ubuf__ float*>(sinks),
+    CsaFixedInitialSums<bfloat16_t>(reinterpret_cast<__ubuf__ float*>(sinks),
+                        reinterpret_cast<__ubuf__ float*>(sums),
+                        reinterpret_cast<__ubuf__ float*>(maxima), has_sinks,
+                        reinterpret_cast<__ubuf__ int32_t*>(guard));
+}
+
+extern "C" [aicore] __attribute__((always_inline)) void csa_fixed_init_f16(
+    uint64_t sinks, uint64_t sums, uint64_t maxima, int32_t has_sinks, uint64_t guard) {
+    CsaFixedInitialSums<half>(reinterpret_cast<__ubuf__ float*>(sinks),
                         reinterpret_cast<__ubuf__ float*>(sums),
                         reinterpret_cast<__ubuf__ float*>(maxima), has_sinks,
                         reinterpret_cast<__ubuf__ int32_t*>(guard));
@@ -3179,7 +3192,8 @@ __simd_vf__ void CsaFixedExponentRows(
     auto mask0 = UpdateMask<float>(n0);
     auto mask1 = UpdateMask<float>(n1);
     RegTensor<float> anchor;
-    Duplicate(anchor, csa_fixed_anchor);
+    constexpr float anchor_val = std::is_same_v<T, half> ? csa_fixed_anchor_f16 : csa_fixed_anchor;
+    Duplicate(anchor, anchor_val);
     if constexpr (Masked && DescriptorMask) {
         RegTensor<uint32_t> w0, w1, invalid;
         auto* descriptors = reinterpret_cast<__ubuf__ uint32_t*>(weights);
@@ -3249,7 +3263,8 @@ __simd_vf__ void CsaFixedExponentRows(
         auto live = UpdateMask<float>(rows);
         StoreAlign(max_write, anchor, live);
     }
-    CommitMagnitude(guard, magnitude);
+    constexpr int32_t limit_val = std::is_same_v<T, half> ? 0x41100000 : 0x42200000;
+    CommitMagnitude<limit_val>(guard, magnitude);
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 }
 
@@ -3276,7 +3291,8 @@ extern "C" [aicore] __attribute__((always_inline)) void csa_fixed_exp_f16(
     auto* sw = reinterpret_cast<__ubuf__ float*>(sum_write);
     auto* guard = reinterpret_cast<__ubuf__ int32_t*>(status);
     auto* mw = reinterpret_cast<__ubuf__ float*>(max_write);
-    if (count > 64) CsaFixedExponentRows<half, true>(s, p, sr, sw, mw, count, scale, guard);
+    if (count == 128) CsaFixedExponentRows<half, true, false, false, false, true, false, true>(s, p, sr, sw, mw, count, scale, guard);
+    else if (count > 64) CsaFixedExponentRows<half, true>(s, p, sr, sw, mw, count, scale, guard);
     else CsaFixedExponentRows<half, false>(s, p, sr, sw, mw, count, scale, guard);
 }
 """
@@ -3307,6 +3323,15 @@ def _csa_vec1_f16(
     decay: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
     weights: tla.Pointer[tla.Float32, tla.AddressSpace.ub], count: tla.Int32, scale: tla.Float32,
     weighted: tla.Int32,
+) -> None: ...
+
+
+@tla.extern(source=_CSA_FIXED_VEC1_SOURCE, name="csa_fixed_init_f16")
+def _csa_fixed_init_f16(
+    sinks: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
+    sums: tla.Pointer[tla.Float32, tla.AddressSpace.ub],
+    maxima: tla.Pointer[tla.Float32, tla.AddressSpace.ub], has_sinks: tla.Int32,
+    guard: tla.Pointer[tla.Int32, tla.AddressSpace.ub],
 ) -> None: ...
 
 
@@ -5094,14 +5119,20 @@ def _wait_decode_guard(shared, from_vector, to_vector):
 
 
 @tla.jit
-def _csa_init_fixed_decode(sync, bufs, sinks, rows, slot, has_sinks, guard):
+def _csa_init_fixed_decode(sync, bufs, sinks, rows, slot, has_sinks, guard, dtype=tla.BFloat16):
     # 每个 query 只把常量 sinks 复制一次（见 _csa_decode_schedule 开头），
     # 这里仅按当前 slot 重置 max/sum，避免每 token 一次 MTE2 往返 + 排水。
     with tla.vector():
-        _csa_fixed_init(
-            bufs.ub_sink, _sum(bufs, rows, slot).ptr, _max(bufs, rows, slot).ptr,
-            has_sinks.to(tla.Int32), guard,
-        )
+        if dtype == tla.Float16:
+            _csa_fixed_init_f16(
+                bufs.ub_sink, _sum(bufs, rows, slot).ptr, _max(bufs, rows, slot).ptr,
+                has_sinks.to(tla.Int32), guard,
+            )
+        else:
+            _csa_fixed_init(
+                bufs.ub_sink, _sum(bufs, rows, slot).ptr, _max(bufs, rows, slot).ptr,
+                has_sinks.to(tla.Int32), guard,
+            )
 
 
 @tla.jit
@@ -5930,7 +5961,7 @@ def _csa_decode_schedule(
                     split_tail = not batched and odd and qk_task >= core_count
                     if fixed:
                         owns_sink = tla.as_numeric(has_sinks) == 1 and (not split_tail) and (kv_part == 0)
-                        _csa_init_fixed_decode(sync, bufs, sinks, rows, score_slot, owns_sink, guard)
+                        _csa_init_fixed_decode(sync, bufs, sinks, rows, score_slot, owns_sink, guard, dtype)
                     elif split_tail and has_sinks == 1:
                         vec_init_from_sinks(
                             sync, bufs, sinks, qk_task, m, rows, dtype, 0, 0, slot_sum=score_slot,
@@ -6088,7 +6119,7 @@ def sparse_flash_mla_csa_batched_kernel(
     """
     rows = Q_ROWS // 2
     dtype = q.ptr.dtype
-    _FP16_REPLAY = dtype == tla.Float16
+    _FP16_REPLAY = False
     configure_trace(1, False, False, KV_SLOTS, "csa")
     sync = declare_sync(
         need_idx_ring=True, need_lse_war=enable_lse, need_fused_dequant=True, direct_kv=True,
@@ -9472,7 +9503,7 @@ def attention_run(
             cu_seqlens_cmp_kv,
         ) = _swa_cmp_zeros(total_rows, batch, q.device)
         cmp_mask_mode = 0
-        swa_fused = True
+        swa_fused = not (heads == Q_ROWS and ori_mask_mode == 4 and int(ori_win_right) == 0 and layout_kv == "PA_BBND")
         has_cmp = True
         has_cmp_idx = True
     kv_bs = _describe_kv(
@@ -10279,7 +10310,7 @@ def _batched_csa_ok(
         or layout_kv != "PA_BBND"
         or q.ndim not in (3, 4)
         or tuple(q.shape[-2:]) != (Q_ROWS, HEAD_DIM)
-        or q.dtype != torch.bfloat16
+        or q.dtype not in (torch.bfloat16, torch.float16)
         or not (
             (
                 cmp_kv is not None
@@ -11691,7 +11722,7 @@ def _swa_via_csa_args(
     if int(ori_mask_mode) == 4 and (int(ori_win_right) < 0 or not 0 <= int(ori_win_left) < KV_BLOCK):
         return None
     heads = int(q.shape[1]) if layout_q == "TND" else int(q.shape[2])
-    if q.dtype != torch.bfloat16 or heads != 64:
+    if q.dtype not in (torch.bfloat16, torch.float16) or heads != 64:
         return None
     if ori_kv.ndim != 4 or int(ori_kv.shape[-1]) != GM_ORI_BYTES or int(ori_kv.shape[-2]) != 1:
         return None
