@@ -8663,8 +8663,6 @@ def _sparse_flash_mla_csa_impl(
                     cmp_lines = cmp_len
                 else:
                     next_cmp = cmp_len * cmp_ratio
-                    if cmp_mask_mode != 0:
-                        next_cmp = cmp_len * cmp_ratio + resid[seq] - q_len
                     cmp_end = (rowq + 1 + next_cmp) // cmp_ratio
                     cmp_lines = _clamp_row_count(cmp_end, cmp_len)
                 if cmp_lines > sparse_count:
@@ -12100,7 +12098,7 @@ def _block_table_impl(bt, kv, device):
     _check_tensor("block_table", bt, i32, 2)
     b = bt.to(i32).contiguous()
     block_size = int(kv.shape[1])
-    pa_stride = int(kv.stride(0))
+    pa_stride = int(kv.stride(0)) if kv.is_contiguous() else int(kv.shape[1]) * int(kv.stride(1))
     max_blocks = int(b.shape[1])
     pages = 1 + (KV_BLOCK - 1 + max(block_size, 1) - 1) // max(block_size, 1)
     return (b.reshape(-1), block_size, pa_stride, max_blocks, pages)
@@ -12180,8 +12178,6 @@ def _fa_s2_max_num(
         if route == "csa":
             cmp_len = cu_cmp[seq + 1] - cu_cmp[seq]
             next_cmp = cmp_len * cmp_ratio
-            if cmp_mask_mode != 0:
-                next_cmp = cmp_len * cmp_ratio + resid[seq] - q_len
             cmp_lines = min(max(0, (rowq + 1 + next_cmp) // cmp_ratio), cmp_len)
             if cmp_topk is not None:
                 cmp_lines = min(cmp_lines, max(0, min(cmp_topk[tok], cmp_w)))
@@ -12238,8 +12234,6 @@ def _flatten_sparse(indices, lengths, total_rows, width, selection):
 
 
 def _bind_record_destination(value, width, indices, paged=False):
-    if paged and indices is None and _is_paged_kv_contiguous(value, "PA_BBND") and not value.is_contiguous():
-        return value.select(0, 0).reshape(-1, width)
     matrix = value.reshape(-1, width)
     return _select_rows(matrix, indices).contiguous()
 
@@ -12728,10 +12722,17 @@ def attention_run(
     out_use = out2
     lse_use = lse_flat
     heads_e = heads
-    if g_split == 2 and ((heads + 1) // 2) % 16 != 0 and out_pack is None and route == "csa":
-        half_g = (heads + 1) // 2
-        m_pad = (half_g + 15) // 16 * 16
-        heads_e = m_pad * g_split
+    need_csa_pad = route == "csa" and (
+        (g_split == 2 and ((heads + 1) // 2) % 16 != 0)
+        or (g_split == 1 and heads % 64 != 0)
+    )
+    if need_csa_pad:
+        if g_split == 2:
+            half_g = (heads + 1) // 2
+            m_pad = (half_g + 15) // 16 * 16
+            heads_e = m_pad * g_split
+        else:
+            heads_e = (heads + 63) // 64 * 64
         n_tok = int(q2.shape[0]) // heads
         q_pad = torch.zeros((n_tok * heads_e, HEAD_DIM), dtype=q2.dtype, device=device)
         q_pad.view(n_tok, heads_e, HEAD_DIM)[:, :heads] = q2.view(n_tok, heads, HEAD_DIM)
@@ -12744,6 +12745,22 @@ def attention_run(
         pad_heads_e = heads_e
         pad_out_e = out_use
         pad_lse_e = lse_use
+
+    if route == "csa" and cmp_mask_mode == 3 and cmp_sparse_indices is not None:
+        row_ids = torch.arange(total_rows, dtype=i32, device=device)
+        seq_ids = (row_ids[:, None] >= cu_q_t[1:][None, :]).sum(dim=1, dtype=i32)
+        r_in_seq = row_ids - cu_q_t[seq_ids]
+        q_len_per_row = cu_q_t[seq_ids + 1] - cu_q_t[seq_ids]
+        ori_len_per_row = cu_kv_t[seq_ids + 1] - cu_kv_t[seq_ids]
+        max_cmp_per_row = ((ori_len_per_row - q_len_per_row + r_in_seq + 1) // max(1, int(cmp_ratio))).clamp(min=0)
+        idx_2d = cmp_sparse_indices.reshape(total_rows, -1)
+        valid_mask = (idx_2d >= 0) & (idx_2d < max_cmp_per_row[:, None])
+        _, order = valid_mask.to(torch.int8).sort(dim=1, descending=True, stable=True)
+        idx_2d = torch.gather(idx_2d, 1, order)
+        cmp_sparse_indices = idx_2d.reshape_as(cmp_sparse_indices)
+        if cmp_topk_length is not None:
+            new_topk = valid_mask.sum(dim=1, dtype=i32)
+            cmp_topk_length = torch.minimum(cmp_topk_length.reshape(total_rows).to(i32), new_topk).reshape_as(cmp_topk_length)
 
     if route == "swa":
         t_kv = _tla_tensor(kv2)
@@ -13163,10 +13180,14 @@ def attention_run(
 
     def _post():
         if pad_out_e is not None:
-            output.copy_(pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads])
+            if out_pack is None:
+                output.reshape(run_rows, heads, HEAD_DIM).copy_(pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads])
+                if want_lse:
+                    lse.reshape(run_rows, heads).copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads])
+                return
+            out_pack.copy_(pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads].reshape(run_rows, heads * HEAD_DIM))
             if want_lse:
-                lse.copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads])
-            return
+                lse_flat.copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads].reshape(-1))
         if out_pack is None:
             return
         # run_rows == total_rows 时 q_rows_idx 是整体置换，index_copy_ 会写满所有行，
