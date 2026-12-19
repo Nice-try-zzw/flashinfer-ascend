@@ -208,7 +208,8 @@ def test_mode2_graph_replay_dynamic_physical_indices(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         _clear(K)
-        prepared = runner.prepare(*args, **opt)
+        runner(*args, **opt)
+        prepared = runner._prepared
         # 物理模式不应再挂 remap_launch（旧实现的十余个反查小算子）
         launches = getattr(prepared, "_launches", None)
         assert launches is None or all(

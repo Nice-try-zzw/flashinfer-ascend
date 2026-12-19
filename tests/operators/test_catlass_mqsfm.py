@@ -196,14 +196,13 @@ def test_graph_capture_replay_matches_eager(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         args, options = _device_arguments(device)
-        prepared = runner.prepare(*args, **options)
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(
             graph, stream=stream, auto_dispatch_capture=False
         ):
             captured = runner(*args, **options)
         stream.synchronize()
-        assert captured is prepared.output
+        assert captured is runner._prepared.output
         baseline = captured.clone()
 
         args[0].fill_(1)
@@ -302,12 +301,11 @@ def test_records_graph_capture_replay(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         args, options = _device_arguments_records(device)
-        prepared = runner.prepare(*args, **options)
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(graph, stream=stream, auto_dispatch_capture=False):
             captured = runner(*args, **options)
         stream.synchronize()
-        assert captured is prepared.output
+        assert captured is runner._prepared.output
         baseline = captured.clone()
 
         args[0].fill_(1)
@@ -432,12 +430,11 @@ def test_csa_fused_graph_replay(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         args, options = _device_arguments_csa_records(device)
-        prepared = runner.prepare(*args, **options)
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(graph, stream=stream, auto_dispatch_capture=False):
             captured = runner(*args, **options)
         stream.synchronize()
-        assert captured is prepared.output
+        assert captured is runner._prepared.output
         baseline = captured.clone()
 
         args[0].fill_(1)
@@ -472,12 +469,11 @@ def test_csa_fused_dynamic_block_table(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         args, options = _device_arguments_csa_records(device)
-        prepared = runner.prepare(*args, **options)
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(graph, stream=stream, auto_dispatch_capture=False):
             captured = runner(*args, **options)
         stream.synchronize()
-        assert captured is prepared.output
+        assert captured is runner._prepared.output
         baseline = captured.clone()
 
         args[4].copy_(args[4].flip(0))

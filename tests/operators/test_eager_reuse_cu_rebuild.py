@@ -26,7 +26,7 @@ def test_eager_cu_buffer_is_live_and_recomputed():
     K._CU_CACHE.clear()
 
     used = torch.tensor([128, 64], dtype=torch.int32, device=device)
-    t, acc = K._build_cu(None, used, 2, None, device)
+    t, acc = K._build_cu(None, used, 2, None, device, host=True)
     assert t.device.type == "npu", "派生 cu 必须是设备侧缓冲"
     assert acc == [0, 128, 192], "host 侧前缀和用于 tiling，保持可用"
 
@@ -120,8 +120,8 @@ def test_eager_reuse_after_inplace_length_change(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         clear_caches()
-        prepared = runner.prepare(*args, **options)
-        out128 = prepared.run().clone()
+        out128 = runner(*args, **options).clone()
+        prepared = runner._prepared
         stream.synchronize()
 
         calls = [0]

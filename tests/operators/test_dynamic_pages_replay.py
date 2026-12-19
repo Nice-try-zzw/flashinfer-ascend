@@ -82,7 +82,8 @@ def test_dynamic_page_set_replay_reads_new_pages(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         clear_caches()
-        prepared = runner.prepare(*args, **options)
+        runner(*args, **options)
+        prepared = runner._prepared
         # 融合 record 路径不物化稠密 KV，也没有 prepare 期页快照 / 反量化 launch。
         assert not getattr(prepared, "_launches", None), "SWA 仍走稠密反量化计划"
         assert getattr(prepared, "_full", None) is None, "SWA 不应保留稠密全量页计划"

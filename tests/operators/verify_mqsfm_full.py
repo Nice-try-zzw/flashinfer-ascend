@@ -324,7 +324,6 @@ def graph_capture_matrix():
         s = torch.npu.Stream(device=DEV)
         s.wait_stream(torch.npu.current_stream())
         with torch.npu.stream(s):
-            prepared = runner.prepare(*args, **opts)
             graph = torch.npu.NPUGraph()
             with torch.npu.graph(graph, stream=s, auto_dispatch_capture=False):
                 captured = runner(*args, **opts)

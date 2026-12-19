@@ -30,7 +30,8 @@ def test_seqused_inplace_increment_replay_rebuilds_cu(monkeypatch):
     stream = torch.npu.Stream(device=device)
     with torch.npu.stream(stream):
         args, options = _device_arguments_records(device)
-        prepared = runner.prepare(*args, **options)
+        runner(*args, **options)
+        prepared = runner._prepared
         inner = getattr(prepared, "_inner", prepared)
         plan = inner._plan
         assert len(plan) == 5 and plan[4], "cu_replay 未挂到 launch plan"
@@ -56,7 +57,7 @@ def test_seqused_inplace_increment_replay_rebuilds_cu(monkeypatch):
 
         # 无图 eager 复用：原地递增同一 seqused 对象后，launch 必须读到新长度，
         # 且不得静默（版本变化要告警）。
-        args[11].add_(1)
+        used.add_(1)
         with pytest.warns(RuntimeWarning):
             prepared.run()
         stream.synchronize()
@@ -67,7 +68,7 @@ def test_seqused_inplace_increment_replay_rebuilds_cu(monkeypatch):
             expect_eager.append(expect_eager[-1] + value)
         assert dst.tolist() == expect_eager, "eager 复用读到陈旧 cu"
         assert dst.tolist() != cu_before
-        args[11].add_(-1)
+        used.add_(-1)
         plan[0]()
         stream.synchronize()
 
@@ -90,7 +91,7 @@ def test_seqused_inplace_increment_replay_rebuilds_cu(monkeypatch):
         assert captured is prepared.output
 
         # 原地递增 seqused_ori_kv：tensor 对象不变（runner._matching 仍为真）
-        args[11].add_(1)
+        used.add_(1)
         graph.replay()
         stream.synchronize()
 

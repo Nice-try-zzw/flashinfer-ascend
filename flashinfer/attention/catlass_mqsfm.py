@@ -79,7 +79,7 @@ def mixed_quant_sparse_flash_mla(
     need to clone. Unsupported metadata fails at dispatch before allocation.
     The registered runner is ``CAPTURE_SAFE``:
     prepare it with fixed argument addresses via
-    ``get_global_registry().get(kernel_id).runner.prepare(...)`` before a
+    ``get_global_registry().get(kernel_id).runner(...)`` before a
     caller-owned ``torch.npu.graph`` capture, then invoke the same call inside
     capture. Replay reuses the prepared workspace and query-shaped output.
     """

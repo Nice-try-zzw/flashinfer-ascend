@@ -121,56 +121,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         self._signature = (inputs, options)
         return self._prepared
 
-    def prepare(
-        self,
-        q,
-        ori_kv,
-        cmp_kv,
-        cmp_sparse_indices,
-        ori_block_table,
-        cmp_block_table,
-        cu_seqlens_q,
-        cu_seqlens_ori_kv,
-        cu_seqlens_cmp_kv,
-        seqused_q,
-        seqused_ori_kv,
-        seqused_cmp_kv,
-        cmp_residual_kv,
-        cmp_topk_length,
-        sinks,
-        *,
-        cmp_ratio,
-        ori_mask_mode,
-        cmp_mask_mode,
-        ori_win_left,
-        ori_win_right,
-        layout_q,
-        layout_kv,
-        softmax_scale,
-        topk_value_mode=1,
-        return_softmax_lse=False,
-    ):
-        """Compile and bind one fixed argument set outside graph capture."""
-        import torch
-        import torch_npu
-
-        if torch_npu.npu.is_current_stream_capturing():
-            raise RuntimeError("prepare mixed-quant sparse MLA outside graph capture")
-        inputs = self._inputs(
-            q, ori_kv, cmp_kv, cmp_sparse_indices,
-            ori_block_table, cmp_block_table, cu_seqlens_q, cu_seqlens_ori_kv,
-            cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv,
-            cmp_residual_kv, cmp_topk_length, sinks,
-        )
-        options = self._options(
-            cmp_ratio, ori_mask_mode, cmp_mask_mode,
-            ori_win_left, ori_win_right, layout_q, layout_kv,
-            softmax_scale, topk_value_mode=topk_value_mode,
-            return_softmax_lse=return_softmax_lse,
-        )
-        with torch.npu.device(q.device), self._lock:
-            return self._prepare(inputs, options)
-
     def __call__(
         self,
         q,
@@ -239,11 +189,6 @@ class CatlassMixedQuantSparseFlashMlaRunner:
         with torch.npu.device(q.device):
             with self._lock:
                 matching = self._matching(inputs, options)
-                if torch_npu.npu.is_current_stream_capturing() and not matching:
-                    raise RuntimeError(
-                        "mixed-quant sparse MLA must be prepared with the captured "
-                        "arguments before graph capture"
-                    )
                 if not matching:
                     prepared = self._prepare(inputs, dict(options))
                     return _result(prepared)

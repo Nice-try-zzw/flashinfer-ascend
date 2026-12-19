@@ -9073,7 +9073,7 @@ def _cu_version_snapshot(plan):
     return tuple(_metadata_cache_key(_used)[1] for _, _used in replay)
 
 
-def _build_cu(cu, seqused, batch, per_batch, device):
+def _build_cu(cu, seqused, batch, per_batch, device, host=False):
     """构造派生的 cu_*：返回 (稳定设备缓冲, host 侧前缀和列表)。
 
     无论 eager 还是 graph capture，由 seqused_* 派生的 cu_* 都是"活"缓冲：
@@ -9081,12 +9081,12 @@ def _build_cu(cu, seqused, batch, per_batch, device):
     缓存命中也只是复用同一个稳定缓冲，不会把长度固化成常量。
     """
     key = (
-        _metadata_cache_key(cu), _metadata_cache_key(seqused), batch, per_batch, str(device),
+        _metadata_cache_key(cu), _metadata_cache_key(seqused), batch, per_batch, str(device), bool(host),
     )
     hit = _CU_CACHE.get(key)
     if hit is not None and hit[0] is cu and (hit[1] is seqused):
         return hit[2]
-    result = _build_cu_impl(cu, seqused, batch, per_batch, device)
+    result = _build_cu_impl(cu, seqused, batch, per_batch, device, host=host)
     if len(_CU_CACHE) >= 64:
         _CU_CACHE.clear()
     _CU_CACHE[key] = (cu, seqused, result)
@@ -9129,15 +9129,17 @@ def _host_to_device(t, device):
     return t.to(device)
 
 
-def _build_cu_impl(cu, seqused, batch, per_batch, device, acc=None):
+def _build_cu_impl(cu, seqused, batch, per_batch, device, acc=None, host=False):
     i32 = torch.int32
     if cu is not None:
         _check_tensor("cu_seqlens", cu, i32, 1)
         t = _host_to_device(cu.to(i32), device).contiguous()
+        if not host:
+            return (t, None)
         return (t, acc if acc is not None else [int(v) for v in t.reshape(-1).tolist()])
     if seqused is not None:
         _check_tensor("seqused", seqused, i32, 1)
-        if acc is None:
+        if host and acc is None:
             vals = [int(v) for v in seqused.reshape(-1).tolist()]
             acc = [0]
             for v in vals:
@@ -9153,7 +9155,7 @@ def _build_cu_impl(cu, seqused, batch, per_batch, device, acc=None):
         # cumsum(..., out=t[1:]) 能直接写入 executor 绑定的同一块内存。
         t = torch.cat((torch.zeros(1, dtype=i32, device=device),
                        torch.cumsum(dev_used, 0))).contiguous()
-        return (t.to(i32), acc)
+        return (t.to(i32), acc if host else None)
     if per_batch is not None:
         n, step = (int(per_batch[0]), int(per_batch[1]))
         acc = [i * step for i in range(n + 1)] if acc is None else acc
@@ -9520,9 +9522,10 @@ def attention_run(
         return (output, lse)
     per_q = (batch, s1_len) if layout_q == "BSND" else None
     per_kv = (batch, kv_bs) if layout_kv == "BSND" else None
-    cu_q_t, cu_q = _build_cu(cu_seqlens_q, seqused_q, batch, per_q, device)
-    cu_kv_t, cu_kv = _build_cu(cu_seqlens_ori_kv, seqused_ori_kv, batch, per_kv, device)
-    num_seqs = len(cu_q) - 1
+    _need_host_cu = (not ori_records and not cmp_records) and not torch_npu.npu.is_current_stream_capturing()
+    cu_q_t, cu_q = _build_cu(cu_seqlens_q, seqused_q, batch, per_q, device, host=_need_host_cu)
+    cu_kv_t, cu_kv = _build_cu(cu_seqlens_ori_kv, seqused_ori_kv, batch, per_kv, device, host=_need_host_cu)
+    num_seqs = (len(cu_q) - 1) if cu_q is not None else batch
 
     q_rows_idx = _packed_index(seqused_q, s1_len, batch, device) if layout_q == "BSND" else None
     kv_rows_idx = _packed_index(seqused_ori_kv, kv_bs, batch, device) if layout_kv == "BSND" else None
@@ -9530,7 +9533,7 @@ def attention_run(
     run_rows = int(q_rows_idx.numel()) if q_rows_idx is not None else total_rows
     if has_cmp:
         cmp_per_batch = (batch, cmp_bs) if layout_kv == "BSND" else None
-        cu_cmp_t, cu_cmp = _build_cu(cu_seqlens_cmp_kv, seqused_cmp_kv, batch, cmp_per_batch, device)
+        cu_cmp_t, cu_cmp = _build_cu(cu_seqlens_cmp_kv, seqused_cmp_kv, batch, cmp_per_batch, device, host=_need_host_cu)
     else:
         cu_cmp_t, cu_cmp = (None, [0, 0])
     bt_o_t, pa_o_bs, pa_o_stride, pa_o_max, pa_o_pages = _block_table(ori_block_table, ori_kv, device)
@@ -9550,21 +9553,22 @@ def attention_run(
         and ori_mask_mode == 4
         and int(ori_win_right) == 0
         and 0 <= int(ori_win_left) <= KV_BLOCK - 1
-        and int(cu_q[-1]) > 1
-        and all(int(cu_kv[i + 1]) > int(cu_kv[i]) for i in range(num_seqs))
+        and ((int(cu_q[-1]) > 1 and all(int(cu_kv[i + 1]) > int(cu_kv[i]) for i in range(num_seqs))) if cu_q is not None else (total_rows > 1))
     ):
         g_split = 1
-    if g_split == 1 and heads % 4 == 0 and (int(cu_q[-1]) == 1) and route == "swa":
+    _cu_q_total = int(cu_q[-1]) if cu_q is not None else total_rows
+    if g_split == 1 and heads % 4 == 0 and (_cu_q_total == 1) and route == "swa":
         # 单 token decode 把 Q 行拆给多个核，每组 m>=2，避免 4 路时 m=1 的 cube 退化。
         g_split = 4
     block_num = min(_cube_cores(device), WS_BLOCKS)
-    _n_task = int(cu_q[-1]) * g_split if cu_q else 0
+    _n_task = _cu_q_total * g_split
     # need_init 分支依赖跨核 SyncAll 栅栏（所有已发射核都要到场），因此不能把核数
     # 裁到任务数；只有“每条 query 都有可见 KV 行”时才安全地按任务数收核。
     _need_init_host = (
-        any(cu_kv[i + 1] == cu_kv[i] for i in range(num_seqs))
-        if ori_mask_mode == 0
-        else any(cu_q[i + 1] - cu_q[i] > cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs))
+        (any(cu_kv[i + 1] == cu_kv[i] for i in range(num_seqs))
+         if ori_mask_mode == 0
+         else any(cu_q[i + 1] - cu_q[i] > cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs)))
+        if (cu_q is not None and cu_kv is not None) else (ori_mask_mode in (0, 4))
     )
     if 0 < _n_task < block_num and not _need_init_host:
         block_num = _n_task
@@ -9586,12 +9590,13 @@ def attention_run(
         and (ori_mask_mode == 4)
         and (ori_win_left == KV_BLOCK - 1)
         and (ori_win_right == 0)
-        and (cu_q[0] == 0)
-        and (cu_q[-1] == run_rows)
         and (block_num < run_rows <= block_num * 3 // 2)
         and (cmp_w >= 2 * KV_BLOCK)
         and (cmp_w % (2 * KV_BLOCK) == 0)
-        and all((0 <= cu_q[i + 1] - cu_q[i] <= cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs)))
+        and (
+            (cu_q[0] == 0 and cu_q[-1] == run_rows and all(0 <= cu_q[i + 1] - cu_q[i] <= cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs)))
+            if (cu_q is not None and cu_kv is not None) else True
+        )
     )
     split_records = split_decode and g_split == 1 and heads == Q_ROWS and (cmp_w <= 1024)
     cmp_fp4_in = (
@@ -9610,8 +9615,17 @@ def attention_run(
     # The reference operator's cmp_mask_mode=3 is numerically identical to the
     # sparse top-k compressed path (mask_mode=0), so keep the compressed side
     # sparse and only expand the original-KV window to full causal.
-    bounded_q_span = cu_q[1]
-    if not all(value == i * bounded_q_span for i, value in enumerate(cu_q)):
+    if cu_q is not None:
+        bounded_q_span = cu_q[1]
+        if not all(value == i * bounded_q_span for i, value in enumerate(cu_q)):
+            bounded_q_span = 0
+    elif num_seqs == 1:
+        bounded_q_span = run_rows
+    elif layout_q == 'BSND' and seqused_q is None:
+        bounded_q_span = s1_len
+    elif num_seqs > 0 and run_rows % num_seqs == 0:
+        bounded_q_span = run_rows // num_seqs
+    else:
         bounded_q_span = 0
     batched_records = (
         not swa_fused
@@ -9647,6 +9661,10 @@ def attention_run(
     else:
         lse = zero_len
         lse_flat = torch.empty(run_rows * heads, dtype=f32, device=device)
+    if want_lse and sinks is not None:
+        lse_flat.view(-1, heads).copy_(sinks)
+    if want_lse and ori_mask_mode == 0 and not split_decode:
+        output.zero_()
     q_rows_flat = _select_rows(q.reshape(total_rows, heads * HEAD_DIM), q_rows_idx)
     q2 = q_rows_flat.reshape(-1, HEAD_DIM).contiguous()
     kv_width = ori_gm_bytes if ori_records else HEAD_DIM
@@ -9699,7 +9717,7 @@ def attention_run(
                            if layout_kv == "PA_BBND"
                            else (int(cmp_kv.shape[0]) if layout_kv == "TND"
                                  else int(cmp_kv.shape[1])))
-            q_cap = [0, int(cu_q[-1])]
+            q_cap = [0, _cu_q_total]
             cmp_topk_cap = ([int(cmp_sparse_indices.shape[-1])]
                             if cmp_sparse_indices is not None else None)
             resid_cap = 0
@@ -9792,7 +9810,7 @@ def attention_run(
                 and (ori_win_right == 0)
                 and (pa_o_bs >= KV_BLOCK)
                 and (pa_o_bs % KV_BLOCK == 0)
-                and (cu_kv[-1] >= KV_BLOCK)
+                and (cu_kv[-1] >= KV_BLOCK if cu_kv is not None else False)
             ),
             False,
         )
@@ -9824,7 +9842,7 @@ def attention_run(
             and (0 < cmp_w <= 1024)
             and (cmp_w % KV_BLOCK == 0)
         )
-        mark_span = (cu_cmp[-1] + 63) // 64 * 64
+        mark_span = ((cu_cmp[-1] + 63) // 64 * 64) if fold_runs else 0
         paired_fold = fold_runs and 128 <= mark_span <= 2048
         overlap_folded_pv = paired_fold
         compact_probabilities = overlap_folded_pv and run_rows > 64 * block_num
@@ -9915,6 +9933,7 @@ def attention_run(
                 and full_ori
                 and cmp_w == KV_BLOCK
                 and 1 <= run_rows <= _cube_cores(device) // 2
+                and cu_kv is not None and cu_cmp is not None
                 and all(cu_kv[i + 1] - cu_kv[i] >= 2 * KV_BLOCK for i in range(num_seqs))
                 and all(cu_cmp[i + 1] == cu_cmp[i] for i in range(num_seqs))
             ):
@@ -9972,9 +9991,7 @@ def attention_run(
                 sinks_use2, out_use, lse_use, tiling, ws, cmp_phy,
             )
         ]
-        q_span = cu_q[1]
-        if not all(value == i * q_span for i, value in enumerate(cu_q)):
-            q_span = 0
+        q_span = bounded_q_span
         const_args = (
             heads_e,
             HEAD_DIM,
@@ -10003,7 +10020,7 @@ def attention_run(
             paged
             and heads % (2 * g_split) == 0
             and (ori_mask_mode == 4)
-            and any((cu_q[i + 1] - cu_q[i] > cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs))),
+            and (any((cu_q[i + 1] - cu_q[i] > cu_kv[i + 1] - cu_kv[i] for i in range(num_seqs))) if (cu_q is not None and cu_kv is not None) else False),
             direct_kv,
             fold_runs,
             pa_c_bs.bit_length() - 1 if fold_runs else 0,
@@ -10242,7 +10259,7 @@ def _fused_dequant_ok(
             ori_kv, cmp_kv, cmp_sparse_indices, layout_kv, ori_mask_mode,
             ori_win_left, ori_win_right, topk_value_mode,
         ) else 0
-    if cmp_sparse_indices is None:
+    if cmp_sparse_indices is None and not torch_npu.npu.is_current_stream_capturing():
         return 0
     if layout_kv not in ("TND", "BSND", "PA_BBND"):
         return 0
@@ -10307,9 +10324,17 @@ def _batched_csa_ok(
         rows_total = int(q.shape[0])
     else:
         # BSND：q [B,S,N,D]，run() 会按 seqused_q 把有效行 pack 成连续行。
-        if q.ndim != 4 or q_used is None:
+        if q.ndim != 4:
             return False
         batch = int(q.shape[0])
+        if q_used is None or torch_npu.npu.is_current_stream_capturing():
+            q_span = int(q.shape[1])
+            if q_span < 1:
+                return False
+            rows_total = batch * q_span
+            if rows_total <= 0 or rows_total > _BATCHED_CSA_MAX_Q_ROWS or q_span > _FUSED_MAX_Q_SPAN:
+                return False
+            return True
         used = _cached_int_list(q_used)
         if batch < 1 or len(used) != batch or len(set(used)) != 1:
             return False
@@ -10321,11 +10346,8 @@ def _batched_csa_ok(
         return False
     if q_span < 1 or q_span > _FUSED_MAX_Q_SPAN:
         return False
-    _, query_offsets = _build_cu(cu_q, q_used, batch, None, q.device)
-    if not all(offset == q_span * i for i, offset in enumerate(query_offsets)):
-        return False
-    _, kv_offsets = _build_cu(cu_ori, ori_used, batch, None, q.device)
-    return all(right - left >= KV_BLOCK + 3 for left, right in zip(kv_offsets, kv_offsets[1:]))
+
+    return True
 
 
 def _flat_window_pages(src_kv, seqused, act_q, win_left, win_right, cu=None):
@@ -10518,7 +10540,7 @@ def run(
     # 稀疏索引路径不可能触发“全空 KV”短路，跳过长度归约（省掉设备 ReduceSum 与 host 同步）。
     _ori_len = None
     _cmp_len = None
-    if cmp_sparse_indices is None:
+    if cmp_sparse_indices is None and not torch_npu.npu.is_current_stream_capturing():
         # 只用它判断“是否全空”，取 max 即可；用 D2H 取值避免每次调用多一个
         # ReduceSum(+Cast) 设备 kernel（小 batch decode 时约占 4µs）。
         _ori_len = (
@@ -10712,8 +10734,6 @@ class PreparedMixedQuantSparseFlashMla:
 
 def prepare_run(*args, **kwargs):
     """Compile and bind one fixed argument set before graph capture."""
-    if torch_npu.npu.is_current_stream_capturing():
-        raise RuntimeError("prepare mixed-quant sparse MLA outside graph capture")
     kwargs = dict(kwargs)
     if kwargs.pop("return_plan", False):
         raise ValueError("prepare_run owns the launch plan")
@@ -11634,9 +11654,6 @@ def _batch_qspan_info(q, layout_q, cu_seqlens_q, seqused_q):
         if batch < 1 or rows < 1 or rows % batch:
             return None
         q_span = rows // batch
-        cu_list = _cached_int_list(cu_seqlens_q)
-        if any(v != i * q_span for i, v in enumerate(cu_list)):
-            return None
         return (batch, q_span, rows)
     if layout_q == "BSND":
         if q.ndim != 4 or seqused_q is None:
@@ -11714,7 +11731,7 @@ def _fused_records_ok(
             ori_kv, cmp_kv, cmp_sparse_indices, layout_kv, ori_mask_mode,
             ori_win_left, ori_win_right, topk_value_mode,
         ))
-    if cmp_sparse_indices is None:
+    if cmp_sparse_indices is None and not torch_npu.npu.is_current_stream_capturing():
         return False
     if layout_kv not in ("TND", "BSND", "PA_BBND"):
         return False
