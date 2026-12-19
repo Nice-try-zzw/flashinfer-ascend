@@ -1,3 +1,4 @@
+# pylint: disable=consider-using-min-builtin,consider-using-max-builtin
 # ---------------------------------------------------------------------------
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under
@@ -1323,7 +1324,10 @@ def iterate_bmm1(
                     alias = _k_slot_ptr(bufs, alias_query_slot)
                     offset = (c if c < 3 else 2) * Q_ROWS * D_CHUNK
                     panel = bufs.l1_q if c == 2 else alias + offset
-                    q_chunk = tla.make_tensor(panel, tla.make_layout_with_tag((m, D_CHUNK), dtype, tla.arch.zN))
+                    q_chunk = tla.make_tensor(
+                        panel,
+                        tla.make_layout_with_tag((m, D_CHUNK), dtype, tla.arch.zN),
+                    )
                 else:
                     half = c // 2
                     l1q = l1_q_tensor(_q_slot_ptr(bufs, q_slot_a if half == 0 else q_slot_b), dtype, m)
@@ -5751,12 +5755,19 @@ def _merge_split_kv(
                 mx = tla.max(m0, m1, mask=active)
                 e0 = tla.exp(tla.sub(m0, mx, mask=active), mask=active)
                 e1 = tla.exp(tla.sub(m1, mx, mask=active), mask=active)
-                den = tla.add(tla.mul(z0, e0, mask=active), tla.mul(z1, e1, mask=active), mask=active)
+                den = tla.add(
+                    tla.mul(z0, e0, mask=active),
+                    tla.mul(z1, e1, mask=active),
+                    mask=active,
+                )
                 if is_last:
                     remote_m.store(tla.div(e0, den, mask=active), mask=active)
                     remote_z.store(tla.div(e1, den, mask=active), mask=active)
                     if has_lse:
-                        log_z.store(tla.add(tla.log(den, mask=active), mx, mask=active), mask=active)
+                        log_z.store(
+                            tla.add(tla.log(den, mask=active), mx, mask=active),
+                            mask=active,
+                        )
                 else:
                     local_m.store(mx, mask=active)
                     local_z.store(den, mask=active)
@@ -5774,7 +5785,11 @@ def _merge_split_kv(
                             where = tla.make_coord(r, v)
                             a = tla.tile_view(local_o, tla.make_shape(1, VL), where).load()
                             b = tla.tile_view(remote_o, tla.make_shape(1, VL), where).load()
-                            value = tla.add(tla.mul(a, w0, mask=mask), tla.mul(b, w1, mask=mask), mask=mask)
+                            value = tla.add(
+                                tla.mul(a, w0, mask=mask),
+                                tla.mul(b, w1, mask=mask),
+                                mask=mask,
+                            )
                             tla.tile_view(answer, tla.make_shape(1, VL), where).store(
                                 value.to(dtype, cast, mask=mask), pack, mask=mask_out
                             )
@@ -5786,7 +5801,11 @@ def _merge_split_kv(
                             where = tla.make_coord(r, v)
                             a = tla.tile_view(local_o, tla.make_shape(1, VL), where).load()
                             b = tla.tile_view(remote_o, tla.make_shape(1, VL), where).load()
-                            value = tla.add(tla.mul(a, w0, mask=mask), tla.mul(b, w1, mask=mask), mask=mask)
+                            value = tla.add(
+                                tla.mul(a, w0, mask=mask),
+                                tla.mul(b, w1, mask=mask),
+                                mask=mask,
+                            )
                             tla.tile_view(local_o, tla.make_shape(1, VL), where).store(value, mask=mask)
         _signal_pipe(sync.lse_v_mte3)
         row = (q_task if out_task is None else out_task) * 2 * rows + sub * rows
@@ -6447,17 +6466,35 @@ def _decode_raw_banks(bufs, record_bytes: tla.Constexpr[int] = REC_BYTES):
 
 
 @tla.jit
-def _preload_decode_indices(sync, bufs, idx, bt, seq, table_pages, base, count, page=1, physical_mode=0, copy_bt=True):
+def _preload_decode_indices(
+    sync,
+    bufs,
+    idx,
+    bt,
+    seq,
+    table_pages,
+    base,
+    count,
+    page=1,
+    physical_mode=0,
+    copy_bt=True,
+):
     # Stage a whole task's sparse indices and block table once.  Every later
     # tile then reads them straight from UB, so no per-tile MTE2 drain is
     # needed and the scalar address loop overlaps the previous gather.
     with tla.vector():
         if not bufs.bt_in_gm and copy_bt:
             bt_view = _vector_layout(table_pages, 1)
-            tla.copy(tla.make_tensor(bufs.ub_phy_bt, bt_view), tla.make_tensor(bt.ptr + seq * table_pages, bt_view))
+            tla.copy(
+                tla.make_tensor(bufs.ub_phy_bt, bt_view),
+                tla.make_tensor(bt.ptr + seq * table_pages, bt_view),
+            )
         if count > 0:
             view = _vector_layout((count + 7) // 8 * 8, 1)
-            tla.copy(tla.make_tensor(bufs.ub_phy_idx, view), tla.make_tensor(idx.ptr + base, view))
+            tla.copy(
+                tla.make_tensor(bufs.ub_phy_idx, view),
+                tla.make_tensor(idx.ptr + base, view),
+            )
             _signal_pipe(sync.idx_m2s0)
             # 整任务索引已驻 UB：一次性用 Vector 批量算出各 tile 半块的逻辑
             # 行号（Pow2 page + UB 块表），后续 gather 直接读行号，避免每 tile
@@ -6530,7 +6567,10 @@ def _prefetch_decode_half(
                 tla.copy(tla.make_tensor(bufs.ub_phy_idx, view), src)
                 if tla.const_expr(fp4) and not bufs.bt_in_gm:
                     bt_view = _vector_layout(table_pages, 1)
-                    tla.copy(tla.make_tensor(bufs.ub_phy_bt, bt_view), tla.make_tensor(table, bt_view))
+                    tla.copy(
+                        tla.make_tensor(bufs.ub_phy_bt, bt_view),
+                        tla.make_tensor(table, bt_view),
+                    )
                 _signal_pipe(sync.idx_m2s0)
         else:
             index_ptr = bufs.ub_phy_idx + idx_ub + first
@@ -6618,7 +6658,13 @@ def _prefetch_decode_half(
             _single_query_load_ori_records(left, source, table, leaf + first, rows0, page, tla.Int64(page_stride))
             if count > 32:
                 _single_query_load_ori_records(
-                    right, source, table, leaf + first + 32, count - 32, page, tla.Int64(page_stride)
+                    right,
+                    source,
+                    table,
+                    leaf + first + 32,
+                    count - 32,
+                    page,
+                    tla.Int64(page_stride),
                 )
     slot_lock.unlock(pipe=tla.pipes.MTE2)
 
@@ -6765,11 +6811,17 @@ def _insert_prefetched_decode_tile(
                         _pack_fp4_k_suffix_f16(dst, record + offset * FP4_RAW_PITCH, live, FP4_RAW_PITCH)
                     else:
                         _pack_ori_decode_k_suffix_f16(
-                            dst, record + offset * record_bytes, bufs.ub_ori_scale + offset * 16, live
+                            dst,
+                            record + offset * record_bytes,
+                            bufs.ub_ori_scale + offset * 16,
+                            live,
                         )
                 else:
                     _pack_ori_decode_k_suffix_f16(
-                        dst, record + offset * record_bytes, bufs.ub_ori_scale + offset * 16, live
+                        dst,
+                        record + offset * record_bytes,
+                        bufs.ub_ori_scale + offset * 16,
+                        live,
                     )
             else:
                 if tla.const_expr(fp4):
@@ -6777,11 +6829,17 @@ def _insert_prefetched_decode_tile(
                         _pack_fp4_k_suffix(dst, record + offset * FP4_RAW_PITCH, live, FP4_RAW_PITCH)
                     else:
                         _pack_ori_decode_k_suffix(
-                            dst, record + offset * record_bytes, bufs.ub_ori_scale + offset * 16, live
+                            dst,
+                            record + offset * record_bytes,
+                            bufs.ub_ori_scale + offset * 16,
+                            live,
                         )
                 else:
                     _pack_ori_decode_k_suffix(
-                        dst, record + offset * record_bytes, bufs.ub_ori_scale + offset * 16, live
+                        dst,
+                        record + offset * record_bytes,
+                        bufs.ub_ori_scale + offset * 16,
+                        live,
                     )
             lock.unlock(pipe=tla.pipes.VECTOR)
             lock.lock(pipe=tla.pipes.MTE3)
@@ -6812,11 +6870,31 @@ def _pack_prefetched_decode_tile(
     with tla.vector():
         if bank == 0:
             _insert_prefetched_decode_tile(
-                sync, bufs, valid, slot, banks[0], sync.m_dq_rec0, ready, dtype, fp4, is_cmp, record_bytes
+                sync,
+                bufs,
+                valid,
+                slot,
+                banks[0],
+                sync.m_dq_rec0,
+                ready,
+                dtype,
+                fp4,
+                is_cmp,
+                record_bytes,
             )
         else:
             _insert_prefetched_decode_tile(
-                sync, bufs, valid, slot, banks[2], sync.m_dq_rec1, ready, dtype, fp4, is_cmp, record_bytes
+                sync,
+                bufs,
+                valid,
+                slot,
+                banks[2],
+                sync.m_dq_rec1,
+                ready,
+                dtype,
+                fp4,
+                is_cmp,
+                record_bytes,
             )
 
 
@@ -7595,7 +7673,17 @@ def _csa_decode_schedule(
                             clear_o=0,
                         )
                 if fixed:
-                    _csa_decode_fixed_vec1(sync, bufs, scale, qk_count, score_slot, sum_slot, guard, dtype, bulk)
+                    _csa_decode_fixed_vec1(
+                        sync,
+                        bufs,
+                        scale,
+                        qk_count,
+                        score_slot,
+                        sum_slot,
+                        guard,
+                        dtype,
+                        bulk,
+                    )
                 else:
                     process_vec1_csa(
                         sync,
@@ -7917,7 +8005,7 @@ def sparse_flash_mla_csa_batched_kernel(
         with tla.vector():
             _set_both_aiv(right_free, tla.pipes.VECTOR)
     guard_written = tla.cross_flag("decode_range_written", mode=4)
-    guard_visible = tla.cross_flag("decode_range_visible", mode=4)
+    tla.cross_flag("decode_range_visible", mode=4)
     guard_stored = tla.flag("decode_guard_stored", tla.pipes.VECTOR, tla.pipes.MTE3, id=7)
     with tla.vector():
         guard_view = _vector_tensor(guard, 64, 1)
@@ -12361,7 +12449,9 @@ def attention_run(
                 raise ValueError(f"{_name} records must be uint8/int8")
             if not _is_paged_kv_contiguous(_kv, layout_kv):
                 if layout_kv == "PA_BBND":
-                    raise ValueError(f"{_name} PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes")
+                    raise ValueError(
+                        f"{_name} PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes"
+                    )
                 raise ValueError(f"{_name} records must be contiguous")
             _widths = (GM_ORI_BYTES, GM_CMP_BYTES) if _name == "cmp_kv" else (GM_ORI_BYTES,)
             if int(_kv.shape[-1]) not in _widths:
@@ -12489,7 +12579,12 @@ def attention_run(
     if has_cmp:
         cmp_per_batch = (batch, cmp_bs) if layout_kv == "BSND" else None
         cu_cmp_t, cu_cmp = _build_cu(
-            cu_seqlens_cmp_kv, seqused_cmp_kv, batch, cmp_per_batch, device, host=_need_host_cu
+            cu_seqlens_cmp_kv,
+            seqused_cmp_kv,
+            batch,
+            cmp_per_batch,
+            device,
+            host=_need_host_cu,
         )
     else:
         cu_cmp_t, cu_cmp = (None, [0, 0])
@@ -12590,7 +12685,7 @@ def attention_run(
             bounded_q_span = 0
     elif num_seqs == 1:
         bounded_q_span = run_rows
-    elif layout_q == 'BSND' and seqused_q is None:
+    elif layout_q == "BSND" and seqused_q is None:
         bounded_q_span = s1_len
     elif num_seqs > 0 and run_rows % num_seqs == 0:
         bounded_q_span = run_rows // num_seqs
@@ -12723,8 +12818,7 @@ def attention_run(
     lse_use = lse_flat
     heads_e = heads
     need_csa_pad = route == "csa" and (
-        (g_split == 2 and ((heads + 1) // 2) % 16 != 0)
-        or (g_split == 1 and heads % 64 != 0)
+        (g_split == 2 and ((heads + 1) // 2) % 16 != 0) or (g_split == 1 and heads % 64 != 0)
     )
     if need_csa_pad:
         if g_split == 2:
@@ -12760,7 +12854,9 @@ def attention_run(
         cmp_sparse_indices = idx_2d.reshape_as(cmp_sparse_indices)
         if cmp_topk_length is not None:
             new_topk = valid_mask.sum(dim=1, dtype=i32)
-            cmp_topk_length = torch.minimum(cmp_topk_length.reshape(total_rows).to(i32), new_topk).reshape_as(cmp_topk_length)
+            cmp_topk_length = torch.minimum(cmp_topk_length.reshape(total_rows).to(i32), new_topk).reshape_as(
+                cmp_topk_length
+            )
 
     if route == "swa":
         t_kv = _tla_tensor(kv2)
@@ -12959,8 +13055,16 @@ def attention_run(
                 if swa_split_kv > 1:
                     block_num = run_rows * swa_split_kv
                     splits_kv = run_rows * (swa_split_kv - 1)
-                    ws = torch.empty(splits_kv * Q_ROWS * HEAD_DIM, dtype=torch.float32, device=device)
-                    cmp_phy = torch.empty(splits_kv * 2 * Q_ROWS + block_num * 16, dtype=torch.float32, device=device)
+                    ws = torch.empty(
+                        splits_kv * Q_ROWS * HEAD_DIM,
+                        dtype=torch.float32,
+                        device=device,
+                    )
+                    cmp_phy = torch.empty(
+                        splits_kv * 2 * Q_ROWS + block_num * 16,
+                        dtype=torch.float32,
+                        device=device,
+                    )
                 else:
                     cmp_phy = torch.empty(block_num * 16, dtype=torch.float32, device=device)
             else:
@@ -13181,11 +13285,15 @@ def attention_run(
     def _post():
         if pad_out_e is not None:
             if out_pack is None:
-                output.reshape(run_rows, heads, HEAD_DIM).copy_(pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads])
+                output.reshape(run_rows, heads, HEAD_DIM).copy_(
+                    pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads]
+                )
                 if want_lse:
                     lse.reshape(run_rows, heads).copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads])
                 return
-            out_pack.copy_(pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads].reshape(run_rows, heads * HEAD_DIM))
+            out_pack.copy_(
+                pad_out_e.view(run_rows, pad_heads_e, HEAD_DIM)[:, :heads].reshape(run_rows, heads * HEAD_DIM)
+            )
             if want_lse:
                 lse_flat.copy_(pad_lse_e.view(run_rows, pad_heads_e)[:, :heads].reshape(-1))
         if out_pack is None:
@@ -13255,7 +13363,11 @@ def _records_to_paged(records, layout_kv, cu, used, batch, table):
         pages = (int(length) + KV_BLOCK - 1) // KV_BLOCK
         spans.append((int(offset), int(length), pages))
     total_pages = sum(pages for _, _, pages in spans)
-    padded = torch.zeros((total_pages, KV_BLOCK, 1, rec_bytes), dtype=records.dtype, device=records.device)
+    padded = torch.zeros(
+        (total_pages, KV_BLOCK, 1, rec_bytes),
+        dtype=records.dtype,
+        device=records.device,
+    )
     table_rows = []
     page_cursor = 0
     for offset, length, pages in spans:
@@ -13696,7 +13808,11 @@ def run(
         else:
             _empty_lse = _zero_len(q.device)
         if return_plan:
-            return (_empty_out, _empty_lse, (lambda: None, lambda: None, _empty_out, _empty_lse, ()))
+            return (
+                _empty_out,
+                _empty_lse,
+                (lambda: None, lambda: None, _empty_out, _empty_lse, ()),
+            )
         return (_empty_out, _empty_lse)
     # heads<4（例如 n1=1）时 m=head_num//g_split<4，PV/score 的 M 无法落进 cube 的
     # 16 行分形与 SPLIT_M 半区（实测 heads=1 触发 CUBE 指令非法）。这里在 host 侧
@@ -13726,7 +13842,12 @@ def run(
             _s_pad = torch.cat(
                 (
                     sinks,
-                    torch.full((16 - _heads,), float("-inf"), dtype=sinks.dtype, device=sinks.device),
+                    torch.full(
+                        (16 - _heads,),
+                        float("-inf"),
+                        dtype=sinks.dtype,
+                        device=sinks.device,
+                    ),
                 )
             )
         _kw = dict(
@@ -13755,7 +13876,13 @@ def run(
         )
 
         def _small_heads_call():
-            return run(_q_pad, sinks=_s_pad, return_softmax_lse=return_softmax_lse, return_plan=False, **_kw)
+            return run(
+                _q_pad,
+                sinks=_s_pad,
+                return_softmax_lse=return_softmax_lse,
+                return_plan=False,
+                **_kw,
+            )
 
         _out_e, _lse_e = _small_heads_call()
         _out = q.new_empty(q.shape)
@@ -14000,7 +14127,9 @@ def validate_records(ori_kv, cmp_kv, layout_kv=None):
             raise ValueError("cmp_kv must be uint8 " + (shape_hint % GM_CMP_BYTES) + " records")
         if not _is_paged_kv_contiguous(cmp_kv, layout_kv):
             if layout_kv == "PA_BBND":
-                raise ValueError("cmp_kv PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes")
+                raise ValueError(
+                    "cmp_kv PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes"
+                )
             raise ValueError("cmp_kv must be contiguous")
 
 
@@ -14402,23 +14531,36 @@ def dequant_records_kernel(
                 # 整块拷贝必须取 ub_in 的 gm_bytes 宽子 tile，否则形状不一致。
                 tla.copy(
                     tla.get_tile(ub_in, tla.make_coord(0, 0), tla.make_shape(tile_rows, gm_bytes)),
-                    tla.get_tile(gm_rec, tla.make_coord(base, 0), tla.make_shape(tile_rows, gm_bytes)),
+                    tla.get_tile(
+                        gm_rec,
+                        tla.make_coord(base, 0),
+                        tla.make_shape(tile_rows, gm_bytes),
+                    ),
                 )
             else:
                 for ri in tla.range(live):
                     tla.copy(
                         tla.get_tile(ub_in, tla.make_coord(ri, 0), tla.make_shape(1, gm_bytes)),
-                        tla.get_tile(gm_rec, tla.make_coord(base + ri, 0), tla.make_shape(1, gm_bytes)),
+                        tla.get_tile(
+                            gm_rec,
+                            tla.make_coord(base + ri, 0),
+                            tla.make_shape(1, gm_bytes),
+                        ),
                     )
             m_in.unlock(pipe=tla.pipes.MTE2)
             m_in.lock(pipe=tla.pipes.VECTOR)
             m_out.lock(pipe=tla.pipes.VECTOR)
             if fp4:
                 _convert_cmp_scales_batch(
-                    tla.recast_ptr(ub_rec, dtype=tla.UInt8), tla.recast_ptr(ub_scale, dtype=tla.UInt16), live
+                    tla.recast_ptr(ub_rec, dtype=tla.UInt8),
+                    tla.recast_ptr(ub_scale, dtype=tla.UInt16),
+                    live,
                 )
                 _dequant_cmp_rows_nd(
-                    tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, tla.recast_ptr(ub_scale, dtype=tla.UInt16), live
+                    tla.recast_ptr(ub_rec, dtype=tla.UInt8),
+                    ub_out,
+                    tla.recast_ptr(ub_scale, dtype=tla.UInt16),
+                    live,
                 )
             elif f16:
                 _dequant_ori_rows_nd_f16(tla.recast_ptr(ub_rec, dtype=tla.UInt8), ub_out, live)
@@ -14451,8 +14593,6 @@ def _device_prop(device):
     key = str(device)
     prop = _DEVICE_PROP.get(key)
     if prop is None:
-        import torch_npu
-
         prop = torch_npu.npu.get_device_properties(device)
         _DEVICE_PROP[key] = prop
     return prop
@@ -14518,7 +14658,12 @@ def _query_batch_ids(q, layout_q, cu_seqlens_q, seqused_q):
             cu = cu_seqlens_q.reshape(-1).to(torch.int64)
         else:
             used = seqused_q.reshape(-1).to(torch.int64)
-            cu = torch.cat((torch.zeros(1, dtype=torch.int64, device=device), torch.cumsum(used, 0)))
+            cu = torch.cat(
+                (
+                    torch.zeros(1, dtype=torch.int64, device=device),
+                    torch.cumsum(used, 0),
+                )
+            )
         tok = torch.arange(int(q.shape[0]), dtype=torch.int64, device=device)
         return torch.searchsorted(cu, tok, right=True) - 1
     if cu_seqlens_q is not None:
@@ -15169,7 +15314,12 @@ def run_records(
             cmp_dense = _decode_indexed(cmp_kv, None, fp4=True)
         else:
             cmp_pages = _sparse_used_pages(
-                cmp_sparse_indices, batch_ids, layout_kv, cmp_kv, cmp_block_table, int(cmp_kv.shape[1])
+                cmp_sparse_indices,
+                batch_ids,
+                layout_kv,
+                cmp_kv,
+                cmp_block_table,
+                int(cmp_kv.shape[1]),
             )
             if cmp_pages is not None:
                 cmp_dense, cmp_compact = _compact_records(cmp_kv, cmp_pages, fp4=True)
@@ -15178,7 +15328,13 @@ def run_records(
             else:
                 cu_cmp = _kv_offsets(cu_seqlens_cmp_kv, seqused_cmp_kv, layout_kv, q.device)
                 cmp_rows = _indexed_rows(
-                    cmp_sparse_indices, batch_ids, cmp_kv, cmp_block_table, layout_kv, int(cmp_kv.shape[1]), cu_cmp
+                    cmp_sparse_indices,
+                    batch_ids,
+                    cmp_kv,
+                    cmp_block_table,
+                    layout_kv,
+                    int(cmp_kv.shape[1]),
+                    cu_cmp,
                 )
                 cmp_dense = _decode_indexed(cmp_kv, cmp_rows, fp4=True)
     # ori 直接输出 q.dtype（fp16 省掉 cast）；cmp(FP4) 仍为 bf16，只在 fp16 时转换。
