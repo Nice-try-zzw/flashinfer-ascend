@@ -12366,6 +12366,8 @@ def attention_run(
             if _kv.dtype not in (torch.uint8, torch.int8):
                 raise ValueError(f"{_name} records must be uint8/int8")
             if not _is_paged_kv_contiguous(_kv, layout_kv):
+                if layout_kv == "PA_BBND":
+                    raise ValueError(f"{_name} PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes")
                 raise ValueError(f"{_name} records must be contiguous")
             _widths = (GM_ORI_BYTES, GM_CMP_BYTES) if _name == "cmp_kv" else (GM_ORI_BYTES,)
             if int(_kv.shape[-1]) not in _widths:
@@ -13963,6 +13965,8 @@ def validate_records(ori_kv, cmp_kv, layout_kv=None):
     ):
         raise ValueError("ori_kv must be uint8 " + (shape_hint % GM_ORI_BYTES) + " records")
     if not _is_paged_kv_contiguous(ori_kv, layout_kv):
+        if layout_kv == "PA_BBND":
+            raise ValueError("ori_kv PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes")
         raise ValueError("ori_kv must be contiguous")
     if cmp_kv is not None:
         if (
@@ -13974,6 +13978,8 @@ def validate_records(ori_kv, cmp_kv, layout_kv=None):
         ):
             raise ValueError("cmp_kv must be uint8 " + (shape_hint % GM_CMP_BYTES) + " records")
         if not _is_paged_kv_contiguous(cmp_kv, layout_kv):
+            if layout_kv == "PA_BBND":
+                raise ValueError("cmp_kv PA_BBND records must be contiguous on dims 1..3 with stride(0) >= page * bytes")
             raise ValueError("cmp_kv must be contiguous")
 
 
