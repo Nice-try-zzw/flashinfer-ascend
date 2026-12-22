@@ -161,6 +161,7 @@ class Tiles:
     # Wide groupings use the 32-row-unit grouped kernel so arbitrary token
     # counts only pad to the finer row unit.
     grouped32: bool = False
+    wave_y: bool = False
     # Padding bytes between packed weight output-tile regions.
     pack_pad: int = 0
     pack_pad2: int = 0
@@ -399,6 +400,26 @@ def _b_scales(ptr, k, n, pitch):
                              layoutTag=tla.arch.ColMajorMxScaleB,
                              origin_shape=tla.make_shape(k, n))
     )
+
+
+@tla.jit
+def _wave_scale_copy(sa, l1, start_block: tla.Constexpr[int], count: tla.Constexpr[int],
+                     m: tla.Constexpr[int], row_base, a_panel_rows):
+    src = tla.make_tensor(
+        sa + (start_block * a_panel_rows + row_base) * 4,
+        tla.make_layout(
+            tla.make_shape(count, (1, m), (2, 2)),
+            tla.make_stride(a_panel_rows * 4, (1, 4), (1, 2)),
+            origin_shape=tla.make_shape(count, m, 4),
+            layoutTag=tla.arch.RowMajorMxScaleA))
+    dst = tla.make_tensor(
+        l1 + start_block * 64,
+        tla.make_layout(
+            tla.make_shape(count, (16, m // 16), (2, 2)),
+            tla.make_stride(64, (2, 8192), (1, 32)),
+            origin_shape=tla.make_shape(count, m, 4),
+            layoutTag=tla.arch.zZMxScale))
+    tla.copy(dst, src)
 
 
 @tla.jit
@@ -798,8 +819,13 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
                 y_zn: tla.Constexpr[bool] = False,
                 a_scales: tla.Constexpr[bool] = True,
                 cache_head: tla.Constexpr[int] = 0,
-                skip_av: tla.Constexpr[bool] = False):
+                skip_av: tla.Constexpr[bool] = False,
+                wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
+                pair_rows=False, wave_glob=(), row_base=0, addr_seq=0):
     sk = panel // MX
+    useq = seq
+    if tla.const_expr(wave_mode):
+        useq = addr_seq
     if tla.const_expr(not skip_av):
         tla.wait_flag(available)
     if tla.const_expr(not weight_ready):
@@ -807,62 +833,72 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
             if seq < cache_head:
                 if tla.const_expr(packed):
                     panel_tile = tla.make_tensor(
-                        b + seq * panel * n,
+                        b + useq * panel * n,
                         tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ))
                     tla.copy(lwb, panel_tile)
                 else:
-                    tla.copy(lwb, _col(b + seq * panel, panel, n, k))
+                    tla.copy(lwb, _col(b + useq * panel, panel, n, k))
             else:
                 if tla.const_expr(packed):
                     panel_tile = tla.make_tensor(
-                        b + seq * panel * n,
+                        b + useq * panel * n,
                         tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ))
                     tla.copy(lwb, panel_tile,
                              cache_policy=tla.params.CachePolicy.DISABLE)
                 else:
-                    tla.copy(lwb, _col(b + seq * panel, panel, n, k),
+                    tla.copy(lwb, _col(b + useq * panel, panel, n, k),
                              cache_policy=tla.params.CachePolicy.DISABLE)
         elif tla.const_expr(bypass_weights and cache_tail > 0):
             if seq >= k // panel - cache_tail:
                 if tla.const_expr(packed):
                     panel_tile = tla.make_tensor(
-                        b + seq * panel * n,
+                        b + useq * panel * n,
                         tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ))
                     tla.copy(lwb, panel_tile)
                 else:
-                    tla.copy(lwb, _col(b + seq * panel, panel, n, k))
+                    tla.copy(lwb, _col(b + useq * panel, panel, n, k))
             else:
                 if tla.const_expr(packed):
                     panel_tile = tla.make_tensor(
-                        b + seq * panel * n,
+                        b + useq * panel * n,
                         tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ))
                     tla.copy(lwb, panel_tile,
                              cache_policy=tla.params.CachePolicy.DISABLE)
                 else:
-                    tla.copy(lwb, _col(b + seq * panel, panel, n, k),
+                    tla.copy(lwb, _col(b + useq * panel, panel, n, k),
                              cache_policy=tla.params.CachePolicy.DISABLE)
         elif tla.const_expr(packed):
             panel_tile = tla.make_tensor(
-                b + seq * panel * n,
+                b + useq * panel * n,
                 tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ))
             tla.copy(lwb, panel_tile,
                      cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
         else:
-            tla.copy(lwb, _col(b + seq * panel, panel, n, k),
+            tla.copy(lwb, _col(b + useq * panel, panel, n, k),
                      cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
         if tla.const_expr(not resident_scales):
-            tla.copy(lwbs, _b_scales(sb + seq * sk, sk, n, k // MX))
+            tla.copy(lwbs, _b_scales(sb + useq * sk, sk, n, k // MX))
     gates = (2 if prefix_k else 1) if wait_for_rows else (len(ready_flags) or 1)
     first_part = prefix_k if prefix_k > 0 else k // gates
     if first:
-        for gate in tla.range_constexpr(len(ready_flags)):
-            if tla.const_expr(wait_for_rows):
-                # Each row slab contributes one flag per K part.
-                gate_k = (gate % gates) * first_part
-            else:
-                gate_k = HEAD_DIM * sum(input_bands[:gate]) if input_bands else gate * first_part
-            if seq == gate_k // panel:
-                tla.cross_core_wait_flag(ready_flags[gate], tla.pipes.MTE2)
+        if tla.const_expr(not wave_mode):
+            for gate in tla.range_constexpr(len(ready_flags)):
+                if tla.const_expr(wait_for_rows):
+                    # Each row slab contributes one flag per K part.
+                    gate_k = (gate % gates) * first_part
+                else:
+                    gate_k = HEAD_DIM * sum(input_bands[:gate]) if input_bands else gate * first_part
+                if seq == gate_k // panel:
+                    tla.cross_core_wait_flag(ready_flags[gate], tla.pipes.MTE2)
+        else:
+            if seq == 0:
+                tla.cross_core_wait_flag(wave_flags[0], tla.pipes.SCALAR)
+                tla.cross_core_set_flag(wave_glob[0], tla.pipes.FIX)
+                tla.cross_core_wait_flag(wave_glob[0], tla.pipes.SCALAR)
+            if seq == 32:
+                tla.cross_core_wait_flag(wave_flags[3], tla.pipes.SCALAR)
+                tla.cross_core_set_flag(wave_glob[1], tla.pipes.FIX)
+                tla.cross_core_wait_flag(wave_glob[1], tla.pipes.SCALAR)
     if tla.const_expr(keep_a and not local_input):
         if tla.const_expr(input_bands):
             for band in tla.range_constexpr(len(input_bands)):
@@ -912,7 +948,13 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
             tla.copy(lwa, _row(a + seq * panel, m, panel, pitch))
         if tla.const_expr(resident_a):
             # The resident scales can be loaded as each part becomes ready.
-            if tla.const_expr(input_bands):
+            if tla.const_expr(wave_mode):
+                # Scales are stored per (wave, core) as contiguous [rows][4] blocks.
+                if seq == 0:
+                    _wave_scale_copy(sa, lwas.ptr, 0, 32, m, row_base, a_panel_rows)
+                if seq == 32:
+                    _wave_scale_copy(sa, lwas.ptr, 32, 96, m, row_base, a_panel_rows)
+            elif tla.const_expr(input_bands):
                 for band in tla.range_constexpr(len(input_bands)):
                     start = HEAD_DIM * sum(input_bands[:band])
                     size = HEAD_DIM * input_bands[band]
@@ -933,6 +975,28 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
         else:
             tla.copy(lwas, _a_scales(sa + seq * sk, m, sk, pitch // MX))
     tla.set_flag(loaded)
+
+
+@tla.jit
+def _phys_panel(k, wave_p: tla.Constexpr[bool], pair_rows):
+    out = k
+    if tla.const_expr(wave_p):
+        out = tla.as_numeric(k)
+        if pair_rows:
+            out = (k // 64) * 64 + 2 * (k % 32) + ((k // 32) % 2)
+        else:
+            out = 4 * (k % 32) + k // 32
+    return out
+
+
+@tla.jit
+def _b_store_panel(phys, k, wave_p: tla.Constexpr[bool], pair_rows):
+    out = k
+    if tla.const_expr(wave_p):
+        out = tla.as_numeric(k)
+        if pair_rows:
+            out = (phys % 4) * 32 + phys // 4
+    return out
 
 
 @tla.jit
@@ -982,7 +1046,9 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
              panel_limit: tla.Constexpr[int] = 0,
              a_scales: tla.Constexpr[bool] = True,
              cache_head: tla.Constexpr[int] = 0,
-             skip_av: tla.Constexpr[bool] = False):
+             skip_av: tla.Constexpr[bool] = False,
+             wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
+             pair_rows=False, wave_glob=(), row_base=0):
     l1, a0, b0 = buffers
     a0 = tla.recast_ptr(a0, dtype=FP8)
     b0 = tla.recast_ptr(b0, dtype=FP8)
@@ -1067,6 +1133,8 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                         _col(b + seed_slot * panel, panel, n, k),
                         cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
     for warm_slot in tla.range_constexpr(seeded, initial_panels):
+        warm_p = _phys_panel(warm_slot, wave_mode, pair_rows)
+        warm_store = _b_store_panel(warm_p, warm_slot, wave_mode, pair_rows)
         if tla.const_expr(warm_slot >= retained_panels or fill_retained):
             tile = b_tiles[warm_slot]
             if tla.const_expr(warm_slot < retained_panels):
@@ -1076,43 +1144,43 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                     tla.copy(
                         tile,
                         tla.make_tensor(
-                            b + warm_slot * panel * n,
+                            b + warm_store * panel * n,
                             tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ)))
                 else:
-                    tla.copy(tile, _col(b + warm_slot * panel, panel, n, k))
+                    tla.copy(tile, _col(b + warm_store * panel, panel, n, k))
             elif tla.const_expr(bypass_weights and cache_tail > 0):
                 if tla.const_expr(warm_slot >= k // panel - cache_tail):
                     if tla.const_expr(packed_weights):
                         tla.copy(
                             tile,
                             tla.make_tensor(
-                                b + warm_slot * panel * n,
+                                b + warm_store * panel * n,
                                 tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ)))
                     else:
-                        tla.copy(tile, _col(b + warm_slot * panel, panel, n, k))
+                        tla.copy(tile, _col(b + warm_store * panel, panel, n, k))
                 else:
                     if tla.const_expr(packed_weights):
                         tla.copy(
                             tile,
                             tla.make_tensor(
-                                b + warm_slot * panel * n,
+                                b + warm_store * panel * n,
                                 tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ)),
                             cache_policy=tla.params.CachePolicy.DISABLE)
                     else:
-                        tla.copy(tile, _col(b + warm_slot * panel, panel, n, k),
+                        tla.copy(tile, _col(b + warm_store * panel, panel, n, k),
                                  cache_policy=tla.params.CachePolicy.DISABLE)
             elif tla.const_expr(packed_weights):
                 tla.copy(
                     tile,
                     tla.make_tensor(
-                        b + warm_slot * panel * n,
+                        b + warm_store * panel * n,
                         tla.make_layout_with_tag((panel, n), FP8, tla.arch.nZ)),
                     cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
             else:
-                tla.copy(tile, _col(b + warm_slot * panel, panel, n, k),
+                tla.copy(tile, _col(b + warm_store * panel, panel, n, k),
                          cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
         if tla.const_expr(not resident_scales):
-            tla.copy(sb_tiles[warm_slot], _b_scales(sb + warm_slot * sk, sk, n, k // MX))
+            tla.copy(sb_tiles[warm_slot], _b_scales(sb + warm_p * sk, sk, n, k // MX))
     for load_slot in tla.range_constexpr(l1_slots):
         tla.set_flag(av1[load_slot])
         _load_panel(a, sa, b, sb, a_tiles[load_slot], sa_tiles[load_slot],
@@ -1122,7 +1190,11 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                     load_slot < max(initial_panels, seeded, 0 if fill_retained else retained_panels), bypass_weights, local_input,
                     wait_for_rows, packed_a, packed=packed_weights, cache_tail=cache_tail,
                     panel_a=panel_a, a_panel_rows=a_panel_rows, y_zn=y_zn,
-                    a_scales=a_scales, cache_head=cache_head, skip_av=skip_av)
+                    a_scales=a_scales, cache_head=cache_head, skip_av=skip_av,
+                    wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
+                    pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base,
+                    addr_seq=_b_store_panel(_phys_panel(load_slot, wave_mode, pair_rows),
+                                            load_slot, wave_mode, pair_rows))
 
     panels = k // panel
     if tla.const_expr(panel_limit > 0):
@@ -1142,6 +1214,8 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                     current_b = head_b[slot]
                 if remainder == 0 or panel_id < panels:
                     tla.wait_flag(rd1[slot])
+                    sa_off = panel_id * sk
+                    phys_panel = _phys_panel(panel_id, wave_mode, pair_rows)
                     for i in tla.range_constexpr(panel // inner):
                         # Rotate lanes across L1 slots too, so a one-step panel
                         # still double buffers its L0 copies across panels.
@@ -1149,8 +1223,8 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                         lhs = _tile(a0 + lane * padded_m * inner, m, inner, tla.arch.zN)
                         rhs = _tile(b0 + lane * inner * n, inner, n, tla.arch.nZ)
                         ak = panel_id * panel + i * inner if keep_a else i * inner
-                        ask = panel_id * sk + i * step if keep_a or resident_a else i * step
-                        bsk = panel_id * sk + i * step if resident_scales else i * step
+                        ask = sa_off + i * step if keep_a or resident_a else i * step
+                        bsk = phys_panel * sk + i * step if resident_scales else i * step
                         tla.wait_flag(av0[lane])
                         tla.copy(lhs, _sub(a_tiles[slot], 0, ak, m, inner),
                                  scale=_sub(sa_tiles[slot], 0, ask, m, step))
@@ -1167,7 +1241,12 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                                             local_input, wait_for_rows, packed_a, packed=packed_weights,
                                             cache_tail=cache_tail, panel_a=panel_a, a_panel_rows=a_panel_rows,
                                             y_zn=y_zn, a_scales=a_scales,
-                                            cache_head=cache_head, skip_av=skip_av)
+                                            cache_head=cache_head, skip_av=skip_av,
+                                            wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
+                                            pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base,
+                                            addr_seq=_b_store_panel(
+                                                _phys_panel(panel_id + l1_slots, wave_mode, pair_rows),
+                                                panel_id + l1_slots, wave_mode, pair_rows))
                                 if tla.const_expr(len(next_weights)):
                                     if panel_id + l1_slots == panels - 1:
                                         _preload_second(l1, next_weights)
@@ -1656,7 +1735,8 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
                   cached_scales=False, retain_weights: tla.Constexpr[bool] = False,
                   seed_retained: tla.Constexpr[bool] = False, acc_free=None,
                   acc_free_next=None, acc_slot=0,
-                  l0k_override: tla.Constexpr[int] = 0, fix_flags=()):
+                  l0k_override: tla.Constexpr[int] = 0, fix_flags=(),
+                  wave_base: tla.Constexpr[int] = 0, unit_first=False):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
     l0k_val = p.l0k if l0k_override == 0 else l0k_override
     warm_w1 = p.balance_first and 33 <= p.rows <= 128
@@ -1690,8 +1770,9 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
                bypass_head=p.bypass_w1_head, bypass_tail=p.bypass_w1_tail,
                skew=p.l1_skew, slot_pad=p.b1_slot_pad, skip_mmad=p.skip_mmad,
                skip_mte1=p.skip_mte1)
-    if reuse_ub:
-        tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
+    if tla.const_expr(not p.wave_y):
+        if reuse_ub:
+            tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
     if tla.const_expr(m == 1):
         tla.set_flag(complete)
         tla.wait_flag(complete)
@@ -1699,7 +1780,25 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
     elif tla.const_expr(bf16_fixpipe):
         half = m // 2
         dst = _row(ub_acc, half, n, n)
-        if tla.const_expr(p.probe_stage != 4):
+        if tla.const_expr(p.wave_y):
+            if tla.const_expr(p.probe_stage != 4):
+                tla.set_flag(complete)
+                tla.wait_flag(complete)
+                waves = n // 128
+                for w in tla.range_constexpr(waves):
+                    wi = wave_base + w
+                    if not unit_first:
+                        tla.cross_core_wait_flag(fix_flags[4 + wi], tla.pipes.FIX)
+                    cdst = _row(ub_acc + wi * 16384, half, 128, 128)
+                    wave_src = _tile(acc + w * (m * 128), m, 128, tla.arch.L0Clayout)
+                    tla.copy(cdst, _sub(wave_src, 0, 0, half, 128),
+                             tla.params.CopyL0C2DstParams(
+                                 l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0))
+                    tla.copy(cdst, _sub(wave_src, half, 0, half, 128),
+                             tla.params.CopyL0C2DstParams(
+                                 l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1))
+                    tla.cross_core_set_flag(fix_flags[wi], tla.pipes.FIX)
+        elif tla.const_expr(p.probe_stage != 4):
             tla.set_flag(complete)
             tla.wait_flag(complete)
             if tla.const_expr(len(fix_flags)):
@@ -1719,7 +1818,7 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
                 tla.copy(dst, _sub(result, 0, 0, half, n), tla.params.CopyL0C2DstParams(
                     l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0
                 ))
-                tla.copy(dst, _sub(result, half, 0, half, n), tla.params.L0C2DstParams(
+                tla.copy(dst, _sub(result, half, 0, half, n), tla.params.CopyL0C2DstParams(
                     l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1
                 ))
     else:
@@ -2407,11 +2506,11 @@ def _stage1_group2(acc, ub_acc, base, w, bufs, flags, ub_free, complete, first, 
                    l0_slots: tla.Constexpr[int], drained, acc_free, fix_flags=()):
     _project_tile(acc, ub_acc, base + xoff0, w, bufs, flags, (), ub_free, complete,
                   first, reuse0, ncol0, rows, n, p, l0_slots, True, (), (), False, False, False,
-                  acc_free, None, 0, fix_flags=fix_flags)
+                  acc_free, None, 0, fix_flags=fix_flags, unit_first=first)
     tla.set_flag(acc_free)
     _project_tile(acc, ub_acc, base + xoff1, w, bufs, flags, (), ub_free, complete,
                   False, True, ncol1, rows, n, p, l0_slots, True, (), (), False, False, False,
-                  acc_free, None, 0, fix_flags=fix_flags)
+                  acc_free, None, 0, fix_flags=fix_flags, wave_base=2, unit_first=first)
     tla.set_flag(acc_free)
 
 
@@ -2422,7 +2521,7 @@ def _stage1_group1(acc, ub_acc, base, w, bufs, flags, ub_free, complete, first, 
                    drained, acc_free, fix_flags=()):
     _project_tile(acc, ub_acc, base + xoff0, w, bufs, flags, (), ub_free, complete,
                   first, reuse0, ncol0, rows, n, p, l0_slots, True, (), (), False, False, False,
-                  acc_free, None, 0, fix_flags=fix_flags)
+                  acc_free, None, 0, fix_flags=fix_flags, unit_first=first)
     tla.set_flag(acc_free)
 
 
@@ -2460,6 +2559,43 @@ def _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
 
 
 @tla.jit
+def _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                     fix_wave, free_acc, wave_ready, core,
+                     r, c, rows: tla.Constexpr[int], cols: tla.Constexpr[int],
+                     stride: tla.Constexpr[int], panel_cols: tla.Constexpr[int],
+                     panel_rows, wave_base: tla.Constexpr[int], is_last):
+    waves = cols // panel_cols
+    count = rows * panel_cols
+    for w in tla.range_constexpr(waves):
+        wi = wave_base + w
+        bytes_slot = wi % 2
+        tla.cross_core_wait_flag(fix_wave[wi], tla.pipes.VECTOR)
+        tla.wait_flag(f8_free[bytes_slot])
+        acc_s = ub_acc + wi * 16384
+        q_s = f8 + bytes_slot * 16384
+        e8_s = e8 + bytes_slot * 512
+        _quantize_activations(acc_s, q_s, e8_s, count, True)
+        if not is_last:
+            tla.cross_core_set_flag(free_acc[wi], tla.pipes.VECTOR)
+        tla.set_flag(dma_flags[wi])
+        tla.wait_flag(dma_flags[wi])
+        panel = wi * 32 + core
+        panel_base = yq.ptr + panel * (panel_rows * panel_cols)
+        for kb in tla.range_constexpr(panel_cols // FP8_C0):
+            dst = panel_base + kb * (panel_rows * FP8_C0) + r * FP8_C0
+            tla.copy(_row(dst, rows, FP8_C0, FP8_C0),
+                     _row(q_s + kb * FP8_C0, rows, FP8_C0, panel_cols))
+        scale_dst = ysc.ptr + (((wi * 32 + core) * panel_rows + r) * 4)
+        tla.copy(_row(tla.recast_ptr(scale_dst, dtype=tla.UInt8), 1, rows * 4, rows * 4),
+                 _row(tla.recast_ptr(e8_s, dtype=tla.UInt8), 1, rows * 4, rows * 4))
+        tla.set_flag(f8_free[bytes_slot])
+        if is_last:
+            if tla.const_expr(wi == 0 or wi == 3):
+                tla.pipe_barrier(tla.pipes.MTE3)
+                tla.cross_core_set_flag(wave_ready[wi], tla.pipes.MTE3)
+
+
+@tla.jit
 def _stage2_group(acc, out, yq, ysc, w2, s2, bufs, flags, ready, complete, first,
                   rb, c2, n2: tla.Constexpr[int], k2: tla.Constexpr[int],
                   panel: tla.Constexpr[int], inner: tla.Constexpr[int],
@@ -2472,15 +2608,20 @@ def _stage2_group(acc, out, yq, ysc, w2, s2, bufs, flags, ready, complete, first
                   a_scales: tla.Constexpr[bool] = True,
                   cache_head: tla.Constexpr[int] = 0,
                   skip_av: tla.Constexpr[bool] = False,
-                  out_split: tla.Constexpr[int] = 1):
+                  out_split: tla.Constexpr[int] = 1,
+                  wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
+                  resident_a: tla.Constexpr[bool] = True, pair_rows=False, wave_glob=()):
     y_base = yq.ptr + rb * panel
     if tla.const_expr(y_zn):
         y_base = yq.ptr + rb * FP8_C0
+    sa_y = ysc.ptr + rb * (k2 // MX)
+    if tla.const_expr(wave_mode):
+        sa_y = ysc.ptr
     l0_slots = 256 // inner
-    _project_out_tile(acc, out, y_base, ysc.ptr + rb * (k2 // MX),
+    _project_out_tile(acc, out, y_base, sa_y,
                       w2, s2, bufs, flags, ready, complete, first,
                       rb, c2, rows, rows, n2, k2, panel, inner, l0_slots,
-                      True, True, l1_slots, 0, True, True, 0,
+                      True, resident_a, l1_slots, 0, True, True, 0,
                       wait_for_rows=False, cached_scales=False,
                       retain_weights=False, fill_retained=False,
                       packed_a=True, acc_free=acc_free, acc_free_next=None,
@@ -2489,7 +2630,9 @@ def _stage2_group(acc, out, yq, ysc, w2, s2, bufs, flags, ready, complete, first
                       bypass_out=False, panel_a=True, a_panel_rows=row_count,
                       preload_limit=preload_limit, y_zn=y_zn, panel_limit=panel_limit,
                       skip_out=skip_out, a_scales=a_scales, cache_head=cache_head,
-                      skip_av=skip_av, out_split=out_split)
+                      skip_av=skip_av, out_split=out_split,
+                      wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
+                      pair_rows=pair_rows, wave_glob=wave_glob, row_base=rb)
 
 
 class GroupedAttentionEpilogue:
@@ -2552,65 +2695,132 @@ class GroupedAttentionEpilogue:
         drained3 = tla.cross_flag("g_drained3")
         drained4 = tla.cross_flag("g_drained4")
         drained5 = tla.cross_flag("g_drained5")
-        drained6 = tla.cross_flag("g_drained6")
-        drained7 = tla.cross_flag("g_drained7")
+        if tla.const_expr(p.wave_y):
+            drained6 = tla.cross_flag("g_drained6")
+            drained7 = tla.cross_flag("g_drained7")
+            ub_free = drained5
+            ready_y = drained5
+            wave_r0 = tla.cross_flag("g_wave0")
+            wave_r1 = tla.cross_flag("g_wave1")
+            wave_r2 = tla.cross_flag("g_wave2")
+            wave_r3 = tla.cross_flag("g_wave3")
+            wb0 = tla.cross_flag("g_wbar0", mode=0)
+            wb1 = tla.cross_flag("g_wbar1", mode=0)
+            wave_global = (wb0, wb1)
+            wave_ready = (wave_r0, wave_r1, wave_r2, wave_r3)
+        else:
+            drained6 = tla.cross_flag("g_drained6")
+            drained7 = tla.cross_flag("g_drained7")
+            ub_free = tla.cross_flag("g_ub_free")
+            ready_y = tla.cross_flag("g_ready_y")
+            wave_global = ready_y
+            wave_ready = (ready_y, ready_y, ready_y, ready_y)
         chunk_flags = (drained, drained1, drained2, drained3,
                        drained4, drained5, drained6, drained7)
-        ub_free = tla.cross_flag("g_ub_free")
-        ready_y = tla.cross_flag("g_ready_y")
-        scratch = tla.allocate(99328, tla.UInt8, tla.AddressSpace.ub, 256)
+        wave_fix = (drained, drained1, drained2, drained3)
+        wave_free = (drained4, drained5, drained6, drained7)
+        scratch = tla.allocate(164864, tla.UInt8, tla.AddressSpace.ub, 256)
         l1 = tla.allocate(L1_BYTES, tla.UInt8, tla.AddressSpace.l1, 1024)
         ub_acc = tla.recast_ptr(scratch, dtype=BF16)
         with tla.vector():
             tla.arch.set_ctrl(tla.params.CTRLValue(
                 saturation_strategy=tla.params.OverrideStrategy.USE_API))
             sub = tla.arch.sub_block_idx()
-            f8 = tla.recast_ptr(scratch + 65536, dtype=FP8)
-            e8 = tla.recast_ptr(scratch + 65536 + 32768, dtype=E8)
+            f8 = tla.recast_ptr(scratch + 131072, dtype=FP8)
+            e8 = tla.recast_ptr(scratch + 131072 + 32768, dtype=E8)
             dma = tla.flag("g_dma", tla.pipes.VECTOR, tla.pipes.MTE3)
             dma1 = tla.flag("g_dma1", tla.pipes.VECTOR, tla.pipes.MTE3)
             dma2 = tla.flag("g_dma2", tla.pipes.VECTOR, tla.pipes.MTE3)
             dma3 = tla.flag("g_dma3", tla.pipes.VECTOR, tla.pipes.MTE3)
             dma_flags = (dma, dma1, dma2, dma3)
             written = tla.flag("g_written", tla.pipes.MTE3, tla.pipes.VECTOR)
-            tla.set_flag(written)
+            if tla.const_expr(not p.wave_y):
+                tla.set_flag(written)
+            f8_free0 = tla.flag("g_f8_free0", tla.pipes.MTE3, tla.pipes.VECTOR)
+            f8_free1 = tla.flag("g_f8_free1", tla.pipes.MTE3, tla.pipes.VECTOR)
+            f8_free = (f8_free0, f8_free1)
+            if tla.const_expr(p.wave_y):
+                tla.set_flag(f8_free0)
+                tla.set_flag(f8_free1)
             vec_units = total_units
             if tla.const_expr(p.probe_stage == 2 or p.probe_stage == 4 or p.probe_stage == 5
                               or p.probe_stage == 7):
                 vec_units = tla.as_numeric(0)
             for uv in tla.range(0, vec_units):
                 rbv = uv * 256
+                last_v = uv == total_units - 1
                 gsv = tla.as_numeric(8)
                 if uv >= n8:
                     gsv = rem8
                 if gsv == 8:
                     rowb = rbv + sub * 128
-                    _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                  rowb, ncol_m0, ncol_m1, 128, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+                    if tla.const_expr(p.wave_y):
+                        _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                         wave_fix, wave_free, wave_ready, core,
+                                         rowb, ncol_m0, 128, 256, k2, p.k2, row_count, 0, last_v)
+                        _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                         wave_fix, wave_free, wave_ready, core,
+                                         rowb, ncol_m1, 128, 256, k2, p.k2, row_count, 2, last_v)
+                    else:
+                        _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                      rowb, ncol_m0, ncol_m1, 128, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
                 else:
                     if gsv == 7:
                         rowb = rbv + sub * 112
-                        _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                      rowb, ncol_m0, ncol_m1, 112, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+                        if tla.const_expr(p.wave_y):
+                            _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                             wave_fix, wave_free, wave_ready, core,
+                                             rowb, ncol_m0, 112, 256, k2, p.k2, row_count, 0, last_v)
+                            _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                             wave_fix, wave_free, wave_ready, core,
+                                             rowb, ncol_m1, 112, 256, k2, p.k2, row_count, 2, last_v)
+                        else:
+                            _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                          rowb, ncol_m0, ncol_m1, 112, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
                     else:
                         if gsv == 6:
                             rowb = rbv + sub * 96
-                            _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                          rowb, ncol_m0, ncol_m1, 96, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+                            if tla.const_expr(p.wave_y):
+                                _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                 wave_fix, wave_free, wave_ready, core,
+                                                 rowb, ncol_m0, 96, 256, k2, p.k2, row_count, 0, last_v)
+                                _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                 wave_fix, wave_free, wave_ready, core,
+                                                 rowb, ncol_m1, 96, 256, k2, p.k2, row_count, 2, last_v)
+                            else:
+                                _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                              rowb, ncol_m0, ncol_m1, 96, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
                         else:
                             if gsv == 5:
                                 rowb = rbv + sub * 80
-                                _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                              rowb, ncol_m0, ncol_m1, 80, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+                                if tla.const_expr(p.wave_y):
+                                    _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                     wave_fix, wave_free, wave_ready, core,
+                                                     rowb, ncol_m0, 80, 256, k2, p.k2, row_count, 0, last_v)
+                                    _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                     wave_fix, wave_free, wave_ready, core,
+                                                     rowb, ncol_m1, 80, 256, k2, p.k2, row_count, 2, last_v)
+                                else:
+                                    _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                  rowb, ncol_m0, ncol_m1, 80, 256, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
                             else:
                                 if gsv == 4:
                                     rowb = rbv + sub * 64
-                                    _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                                 rowb, ncol_tail, 64, 512, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+                                    if tla.const_expr(p.wave_y):
+                                        _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                         wave_fix, wave_free, wave_ready, core,
+                                                         rowb, ncol_tail, 64, 512, k2, p.k2, row_count, 0, last_v)
+                                    else:
+                                        _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                     rowb, ncol_tail, 64, 512, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
                                 else:
                                     if gsv == 3:
                                         rowb = rbv + sub * 48
-                                        if tla.const_expr(p.split_n1):
+                                        if tla.const_expr(p.wave_y):
+                                            _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                             wave_fix, wave_free, wave_ready, core,
+                                                             rowb, ncol_tail, 48, 512, k2, p.k2, row_count, 0, last_v)
+                                        elif tla.const_expr(p.split_n1):
                                             _write_pair_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
                                                           rowb, ncol_tail, ncol_tail + 256, 48, 256,
                                                           k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
@@ -2620,16 +2830,30 @@ class GroupedAttentionEpilogue:
                                     else:
                                         if gsv == 2:
                                             rowb = rbv + sub * 32
-                                            _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                                         rowb, ncol_tail, 32, 512, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+                                            if tla.const_expr(p.wave_y):
+                                                _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                                 wave_fix, wave_free, wave_ready, core,
+                                                                 rowb, ncol_tail, 32, 512, k2, p.k2, row_count, 0, last_v)
+                                            else:
+                                                _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                             rowb, ncol_tail, 32, 512, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
                                         else:
                                             rowb = rbv + sub * 16
-                                            _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
-                                                         rowb, ncol_tail, 16, 512, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
-            if tla.const_expr(p.probe_stage != 2 and p.probe_stage != 3
-                              and p.probe_stage != 4 and p.probe_stage != 5):
-                tla.wait_flag(written)
-                _publish(ready_y, False)
+                                            if tla.const_expr(p.wave_y):
+                                                _write_wave_tile(ub_acc, f8, e8, yq, ysc, dma_flags, f8_free,
+                                                                 wave_fix, wave_free, wave_ready, core,
+                                                                 rowb, ncol_tail, 16, 512, k2, p.k2, row_count, 0, last_v)
+                                            else:
+                                                _write_one_y(ub_acc, f8, e8, yq, ysc, ub_free, dma, written, drained,
+                                                             rowb, ncol_tail, 16, 512, k2, p.k2, row_count, chunk_flags, p.y_zn, dma_flags)
+            if tla.const_expr(p.wave_y):
+                tla.wait_flag(f8_free0)
+                tla.wait_flag(f8_free1)
+            if tla.const_expr(not p.wave_y):
+                if tla.const_expr(p.probe_stage != 2 and p.probe_stage != 3
+                                  and p.probe_stage != 4 and p.probe_stage != 5):
+                    tla.wait_flag(written)
+                    _publish(ready_y, False)
             if tla.const_expr(p.trace):
                 tla.pipe_barrier(tla.pipes.ALL)
                 tla.print("TV {}", tla.Int32(tla.arch.get_system_cycle()))
@@ -2739,6 +2963,10 @@ class GroupedAttentionEpilogue:
             if tla.const_expr(p.trace):
                 tla.pipe_barrier(tla.pipes.ALL)
                 tla.print("T2 {}", tla.Int32(tla.arch.get_system_cycle()))
+            last_gs1 = tla.as_numeric(8)
+            if rem8 > 0:
+                last_gs1 = rem8
+            last_pair = last_gs1 >= 5
             out_units = total_units if (p.probe_stage == 0 or p.probe_stage == 7) else 0
             for u2 in tla.range(0, out_units):
                 rb2 = u2 * 256
@@ -2746,44 +2974,45 @@ class GroupedAttentionEpilogue:
                 if u2 >= n8:
                     gs2 = rem8
                 first2 = u2 == 0
+                pair_rows2 = gs2 >= 5
                 if gs2 == 8:
                     _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                   first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                  l1_256, acc_free, 256, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                  l1_256, acc_free, 256, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                 else:
                     if gs2 == 7:
                         _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                       first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                      l1_224, acc_free, 224, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                      l1_224, acc_free, 224, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                     else:
                         if gs2 == 6:
                             _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                           first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                          l1_192, acc_free, 192, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                          l1_192, acc_free, 192, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                         else:
                             if gs2 == 5:
                                 _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                               first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                              l1_160, acc_free, 160, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                              l1_160, acc_free, 160, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                             else:
                                 if gs2 == 4:
                                     _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                   first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                  l1_128, acc_free, 128, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                                  l1_128, acc_free, 128, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                                 else:
                                     if gs2 == 3:
                                         _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                       first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                      l1_96, acc_free, 96, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                                      l1_96, acc_free, 96, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                                     else:
                                         if gs2 == 2:
                                             _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                           first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                          l1_64, acc_free, 64, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                                          l1_64, acc_free, 64, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                                         else:
                                             _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                           first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                          l1_32, acc_free, 32, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split)
+                                                          l1_32, acc_free, 32, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global)
                 tla.set_flag(acc_free)
             if tla.const_expr(p.htrace):
                 tla.set_flag(tr_m2)
@@ -2951,7 +3180,9 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
                       a_scales: tla.Constexpr[bool] = True,
                       cache_head: tla.Constexpr[int] = 0,
                       skip_av: tla.Constexpr[bool] = False,
-                      out_split: tla.Constexpr[int] = 1):
+                      out_split: tla.Constexpr[int] = 1,
+                      wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
+                      pair_rows=False, wave_glob=(), row_base=0):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
     if tla.const_expr(retain_weights):
         used = _l1_bytes(m, n, k, panel, resident_scales, resident_a, l1_slots)
@@ -2974,7 +3205,9 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
               packed_weights=packed_weights, bypass_scales=bypass_scales,
               cache_tail=cache_tail, panel_a=panel_a, a_panel_rows=a_panel_rows,
               y_zn=y_zn, panel_limit=panel_limit, a_scales=a_scales,
-              cache_head=cache_head, skip_av=skip_av)
+              cache_head=cache_head, skip_av=skip_av,
+              wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
+              pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base)
     if tla.const_expr(m == 1):
         tla.set_flag(complete)
         tla.wait_flag(complete)
@@ -3094,7 +3327,8 @@ def _fixed_tiles(groups, cores, dim):
                          packed_weights1=True, packed_weights2=True,
                          pack_pad=0, pack_pad2=524288,
                          packed_y=False, panel_y=True, preload_output2=False,
-                         x_gate=False, grouped32=True, y_zn=True, bypass_out=True)
+                         x_gate=False, grouped32=True, y_zn=True, bypass_out=True,
+                         wave_y=True)
         # Wider groupings stream larger weights: pack them into nZ panels, use
         # the widest first projection tile that fits one L0C, and keep the first
         # weight stream out of L2 so the reused activations stay cached.
@@ -3508,6 +3742,7 @@ def _padded_activation(device, padded, width, dtype):
 
 
 _PACKED_WEIGHTS: OrderedDict[tuple, tuple] = OrderedDict()
+_PERMUTED_WOBS: OrderedDict[tuple, tuple] = OrderedDict()
 _PACK_LOCK = Lock()
 _PACKED_CACHE_MAX = 8
 
@@ -3539,6 +3774,23 @@ def _packed_weight(weight, rows, cols, panels, pad):
         _PACKED_WEIGHTS[key] = (weakref.ref(weight), packed)
         while len(_PACKED_WEIGHTS) > _PACKED_CACHE_MAX:
             _PACKED_WEIGHTS.popitem(last=False)
+        return packed
+
+
+def _packed_w2_wave(wob, dim, k2, n2, pad):
+    """Pack WoB with k2 panels in wave-major order (32 panels per wave)."""
+    key = (str(wob.device), id(wob), wob._version, dim, k2, n2, pad)
+    with _PACK_LOCK:
+        entry = _PERMUTED_WOBS.get(key)
+        if entry is not None and entry[0]() is wob:
+            _PERMUTED_WOBS.move_to_end(key)
+            return entry[1]
+        raw = wob.view(torch.uint8).view(dim, 32, 4, 128).permute(0, 2, 1, 3).contiguous().reshape(dim, k2)
+        permuted = raw if wob.dtype == torch.uint8 else raw.view(wob.dtype)
+        packed = _pack_nz_weight(permuted, dim, k2, n2, pad)
+        _PERMUTED_WOBS[key] = (weakref.ref(wob), packed)
+        while len(_PERMUTED_WOBS) > _PACKED_CACHE_MAX:
+            _PERMUTED_WOBS.popitem(last=False)
         return packed
 
 
@@ -3583,7 +3835,12 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
                  if p.packed_weights1 else None)
     packed_w1t = (_packed_weight(woa, k2, K1, p.n1, p.pack_pad)
                   if p.grouped32 else None)
-    packed_w2 = _packed_weight(wob, dim, k2, p.n2, p.pack_pad2) if p.packed_weights2 else None
+    if not p.packed_weights2:
+        packed_w2 = None
+    elif p.grouped32 and p.wave_y and k2 == 16384:
+        packed_w2 = _packed_w2_wave(wob, dim, k2, p.n2, p.pack_pad2)
+    else:
+        packed_w2 = _packed_weight(wob, dim, k2, p.n2, p.pack_pad2)
     anchors = tuple(t for t in (packed_w1, packed_w1t, packed_w2) if t is not None)
     if p.grouped32:
         slabs = -(-t // 32)
