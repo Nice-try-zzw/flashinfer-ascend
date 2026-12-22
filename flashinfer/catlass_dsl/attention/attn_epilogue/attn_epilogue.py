@@ -2650,14 +2650,14 @@ class GroupedAttentionEpilogue:
 
     @tla.jit
     def __call__(self, x, tail, w1, w1t, w2, s2, yq, ysc, out, row_count, token_count):
-        self.grouped_attn_epilogue_kernel(x, tail, w1, w1t, w2, s2, yq, ysc, out,
-                                          row_count, token_count)
+        self.attn_epilogue_kernel(x, tail, w1, w1t, w2, s2, yq, ysc, out,
+                                  row_count, token_count)
 
     @tla.kernel(core_ratio=tla.arch.C1V2)
-    def grouped_attn_epilogue_kernel(self, x: tla.Tensor, tail: tla.Tensor, w1: tla.Tensor,
-                                     w1t: tla.Tensor, w2: tla.Tensor, s2: tla.Tensor,
-                                     yq: tla.Tensor, ysc: tla.Tensor, out: tla.Tensor,
-                                     row_count: tla.Int32, token_count: tla.Int32):
+    def attn_epilogue_kernel(self, x: tla.Tensor, tail: tla.Tensor, w1: tla.Tensor,
+                             w1t: tla.Tensor, w2: tla.Tensor, s2: tla.Tensor,
+                             yq: tla.Tensor, ysc: tla.Tensor, out: tla.Tensor,
+                             row_count: tla.Int32, token_count: tla.Int32):
         p = self.tiles
         n1 = p.n1
         n2 = p.n2
