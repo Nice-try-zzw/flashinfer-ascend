@@ -1,7 +1,7 @@
 """BF16 grouped projection followed by an MXFP8 output projection."""
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from threading import Lock
 
@@ -130,6 +130,12 @@ class Tiles:
     # Weights packed once into per-output-tile nZ panels for contiguous loads.
     packed_weights1: bool = False
     packed_weights2: bool = False
+    # Weights arrive as pre-formatted FRACTAL_NZ storage.
+    w1_nz: bool = False
+    w1_nz_grouped: bool = False
+    w2_nz: bool = False
+    # Split a raw ColumnMajor W1 panel copy into independent MTE2 copies.
+    w1_copy_splits: int = 1
     # Prefetch W2 panels before waiting for stage-1 output.
     preload_output2: bool = False
     # Store the quantized intermediate in zN panels for contiguous output-stage loads.
@@ -745,6 +751,60 @@ def _w2_pair_slots(pair_m, n, k, panel, max_slots, resident_scales, resident_a):
 
 
 @tla.jit
+def _copy_nz_panel_bf16(dst, b, seq, col, panel: tla.Constexpr[int],
+                        n: tla.Constexpr[int], total_cols: tla.Constexpr[int],
+                        bypass: tla.Constexpr[bool],
+                        grouped_nz: tla.Constexpr[bool] = False):
+    """Copy a (panel, n) panel from a FRACTAL_NZ [total_cols, K] BF16 weight."""
+    if tla.const_expr(grouped_nz):
+        group_elems = (K1 // 16) * (N1 // 16) * 256
+        kblock_elems = (N1 // 16) * 256
+        base = (b + (col // N1) * group_elems
+                + (seq * (panel // 16)) * kblock_elems
+                + ((col % N1) // 16) * 256)
+    else:
+        kblock_elems = (total_cols // 16) * 256
+        base = b + (seq * (panel // 16)) * kblock_elems + (col // 16) * 256
+    for kb in tla.range_constexpr(panel // 16):
+        src = tla.make_tensor(
+            base + kb * kblock_elems,
+            tla.make_layout_with_tag((16, n), BF16, tla.arch.nZ))
+        if tla.const_expr(bypass):
+            tla.copy(_sub(dst, kb * 16, 0, 16, n), src,
+                     cache_policy=tla.params.CachePolicy.DISABLE)
+        else:
+            tla.copy(_sub(dst, kb * 16, 0, 16, n), src,
+                     cache_policy=tla.params.CachePolicy.NORMAL)
+
+
+@tla.jit
+def _copy_bf16_panel(dst, b, seq, n: tla.Constexpr[int], k: tla.Constexpr[int],
+                     panel: tla.Constexpr[int], splits: tla.Constexpr[int],
+                     bypass: tla.Constexpr[bool],
+                     normal: tla.Constexpr[bool] = False):
+    if tla.const_expr(splits > 1):
+        n_part = n // splits
+        for sc in tla.range_constexpr(splits):
+            src = _col(b + sc * n_part * k + seq * panel, panel, n_part, k)
+            if tla.const_expr(bypass):
+                tla.copy(_sub(dst, 0, sc * n_part, panel, n_part), src,
+                         cache_policy=tla.params.CachePolicy.DISABLE)
+            elif tla.const_expr(normal):
+                tla.copy(_sub(dst, 0, sc * n_part, panel, n_part), src,
+                         cache_policy=tla.params.CachePolicy.NORMAL)
+            else:
+                tla.copy(_sub(dst, 0, sc * n_part, panel, n_part), src)
+    else:
+        src = _col(b + seq * panel, panel, n, k)
+        if tla.const_expr(bypass):
+            tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
+        elif tla.const_expr(normal):
+            tla.copy(dst, src, cache_policy=tla.params.CachePolicy.NORMAL)
+        else:
+            tla.copy(dst, src)
+
+
+@tla.jit
 def _load_panel_bf16(a, b, lwa, lwb, available, loaded, ready_flags, first, seq,
                      m: tla.Constexpr[int], n: tla.Constexpr[int], k: tla.Constexpr[int],
                      pitch: tla.Constexpr[int], panel: tla.Constexpr[int],
@@ -754,18 +814,24 @@ def _load_panel_bf16(a, b, lwa, lwb, available, loaded, ready_flags, first, seq,
                      bypass_weights: tla.Constexpr[bool] = False,
                      wait_for_rows: tla.Constexpr[bool] = False,
                      bypass_input: tla.Constexpr[bool] = False,
-                     packed: tla.Constexpr[bool] = False):
+                     packed: tla.Constexpr[bool] = False,
+                     w1_nz: tla.Constexpr[bool] = False, w_col=0,
+                     w_cols: tla.Constexpr[int] = 0,
+                     grouped_nz: tla.Constexpr[bool] = False,
+                     copy_splits: tla.Constexpr[int] = 1):
     tla.wait_flag(available)
     if tla.const_expr(not weight_ready):
-        if tla.const_expr(packed):
+        if tla.const_expr(w1_nz):
+            _copy_nz_panel_bf16(lwb, b, seq, w_col, panel, n, w_cols,
+                                bypass_weights, grouped_nz)
+        elif tla.const_expr(packed):
             panel_tile = tla.make_tensor(
                 b + seq * panel * n,
                 tla.make_layout_with_tag((panel, n), BF16, tla.arch.nZ))
             tla.copy(lwb, panel_tile,
                      cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
         else:
-            tla.copy(lwb, _col(b + seq * panel, panel, n, k),
-                     cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
+            _copy_bf16_panel(lwb, b, seq, n, k, panel, copy_splits, bypass_weights)
     gates = (2 if prefix_k else 1) if wait_for_rows else (len(ready_flags) or 1)
     first_part = prefix_k if prefix_k > 0 else k // gates
     if first:
@@ -796,8 +862,28 @@ def _load_panel_bf16(a, b, lwa, lwb, available, loaded, ready_flags, first, seq,
                          cache_policy=tla.params.CachePolicy.DISABLE if bypass_input else None)
     else:
         tla.copy(lwa, _row(a + seq * panel, m, panel, pitch),
-                 cache_policy=tla.params.CachePolicy.DISABLE if bypass_input else None)
+                 cache_policy=tla.params.CachePolicy.DISABLE
+                 if bypass_input else tla.params.CachePolicy.NORMAL)
     tla.set_flag(loaded)
+
+
+@tla.jit
+def _copy_nz_panel(dst, b, seq, col, panel: tla.Constexpr[int],
+                   n: tla.Constexpr[int], total_cols: tla.Constexpr[int],
+                   bypass: tla.Constexpr[bool]):
+    """Copy a (panel, n) panel from a FRACTAL_NZ [total_cols, K] weight."""
+    kblock_bytes = (total_cols // 16) * 512
+    base = b + (seq * (panel // 32)) * kblock_bytes + (col // 16) * 512
+    for kb in tla.range_constexpr(panel // 32):
+        src = tla.make_tensor(
+            base + kb * kblock_bytes,
+            tla.make_layout_with_tag((32, n), FP8, tla.arch.nZ))
+        if tla.const_expr(bypass):
+            tla.copy(_sub(dst, kb * 32, 0, 32, n), src,
+                     cache_policy=tla.params.CachePolicy.DISABLE)
+        else:
+            tla.copy(_sub(dst, kb * 32, 0, 32, n), src,
+                     cache_policy=tla.params.CachePolicy.NORMAL)
 
 
 @tla.jit
@@ -820,7 +906,9 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
                 cache_head: tla.Constexpr[int] = 0,
                 skip_av: tla.Constexpr[bool] = False,
                 wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
-                pair_rows=False, wave_glob=(), row_base=0, addr_seq=0):
+                pair_rows=False, wave_glob=(), row_base=0, addr_seq=0,
+                w2_nz: tla.Constexpr[bool] = False, w_col=0,
+                w_cols: tla.Constexpr[int] = 0):
     sk = panel // MX
     useq = seq
     b_panel = seq
@@ -830,7 +918,20 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
     if tla.const_expr(not skip_av):
         tla.wait_flag(available)
     if tla.const_expr(not weight_ready):
-        if tla.const_expr(bypass_weights and cache_head > 0):
+        if tla.const_expr(w2_nz):
+            if tla.const_expr(bypass_weights and cache_head > 0):
+                if seq < cache_head:
+                    _copy_nz_panel(lwb, b, b_panel, w_col, panel, n, w_cols, False)
+                else:
+                    _copy_nz_panel(lwb, b, b_panel, w_col, panel, n, w_cols, True)
+            elif tla.const_expr(bypass_weights and cache_tail > 0):
+                if seq >= k // panel - cache_tail:
+                    _copy_nz_panel(lwb, b, b_panel, w_col, panel, n, w_cols, False)
+                else:
+                    _copy_nz_panel(lwb, b, b_panel, w_col, panel, n, w_cols, True)
+            else:
+                _copy_nz_panel(lwb, b, b_panel, w_col, panel, n, w_cols, bypass_weights)
+        elif tla.const_expr(bypass_weights and cache_head > 0):
             if seq < cache_head:
                 if tla.const_expr(packed):
                     panel_tile = tla.make_tensor(
@@ -931,7 +1032,8 @@ def _load_panel(a, sa, b, sb, lwa, lwas, lwb, lwbs, available, loaded,
                     if a_panel_rows == m:
                         tla.copy(lwa, tla.make_tensor(
                             a + seq * (a_panel_rows * panel),
-                            tla.make_layout_with_tag((m, panel), FP8, tla.arch.zN)))
+                            tla.make_layout_with_tag((m, panel), FP8, tla.arch.zN)),
+                            cache_policy=tla.params.CachePolicy.NORMAL)
                     else:
                         for kb in tla.range_constexpr(panel // FP8_C0):
                             tla.copy(
@@ -1049,7 +1151,9 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
              cache_head: tla.Constexpr[int] = 0,
              skip_av: tla.Constexpr[bool] = False,
              wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
-             pair_rows=False, wave_glob=(), row_base=0):
+             pair_rows=False, wave_glob=(), row_base=0,
+             w2_nz: tla.Constexpr[bool] = False, w_col=0,
+             w_cols: tla.Constexpr[int] = 0):
     l1, a0, b0 = buffers
     a0 = tla.recast_ptr(a0, dtype=FP8)
     b0 = tla.recast_ptr(b0, dtype=FP8)
@@ -1140,7 +1244,20 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
             tile = b_tiles[warm_slot]
             if tla.const_expr(warm_slot < retained_panels):
                 tile = head_b[warm_slot]
-            if tla.const_expr(bypass_weights and cache_head > 0 and warm_slot < cache_head):
+            if tla.const_expr(w2_nz):
+                if tla.const_expr(bypass_weights and cache_head > 0):
+                    if warm_slot < cache_head:
+                        _copy_nz_panel(tile, b, warm_p, w_col, panel, n, w_cols, False)
+                    else:
+                        _copy_nz_panel(tile, b, warm_p, w_col, panel, n, w_cols, True)
+                elif tla.const_expr(bypass_weights and cache_tail > 0):
+                    if warm_slot >= k // panel - cache_tail:
+                        _copy_nz_panel(tile, b, warm_p, w_col, panel, n, w_cols, False)
+                    else:
+                        _copy_nz_panel(tile, b, warm_p, w_col, panel, n, w_cols, True)
+                else:
+                    _copy_nz_panel(tile, b, warm_p, w_col, panel, n, w_cols, bypass_weights)
+            elif tla.const_expr(bypass_weights and cache_head > 0 and warm_slot < cache_head):
                 if tla.const_expr(packed_weights):
                     tla.copy(
                         tile,
@@ -1195,7 +1312,8 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                     wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
                     pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base,
                     addr_seq=_b_store_panel(_phys_panel(load_slot, wave_mode, pair_rows),
-                                            load_slot, wave_mode, pair_rows))
+                                            load_slot, wave_mode, pair_rows),
+                    w2_nz=w2_nz, w_col=w_col, w_cols=w_cols)
 
     panels = k // panel
     if tla.const_expr(panel_limit > 0):
@@ -1247,7 +1365,8 @@ def _mx_gemm(out, a, sa, b, sb, buffers, flags, ready_flags, first,
                                             pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base,
                                             addr_seq=_b_store_panel(
                                                 _phys_panel(panel_id + l1_slots, wave_mode, pair_rows),
-                                                panel_id + l1_slots, wave_mode, pair_rows))
+                                                panel_id + l1_slots, wave_mode, pair_rows),
+                                            w2_nz=w2_nz, w_col=w_col, w_cols=w_cols)
                                 if tla.const_expr(len(next_weights)):
                                     if panel_id + l1_slots == panels - 1:
                                         _preload_second(l1, next_weights)
@@ -1301,7 +1420,11 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
                acc_free_next=None, acc_slot=0, skew: tla.Constexpr[int] = 0,
                slot_pad: tla.Constexpr[int] = 0,
                skip_mmad: tla.Constexpr[bool] = False,
-               skip_mte1: tla.Constexpr[bool] = False):
+               skip_mte1: tla.Constexpr[bool] = False,
+               w1_nz: tla.Constexpr[bool] = False, w_col=0,
+               w_cols: tla.Constexpr[int] = 0,
+               grouped_nz: tla.Constexpr[bool] = False,
+               copy_splits: tla.Constexpr[int] = 1):
     """Grouped BF16 GEMM with FP32 accumulation and no MX scales."""
     l1, a0, b0 = buffers
     a0 = tla.recast_ptr(a0, dtype=BF16)
@@ -1352,7 +1475,10 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
             tile = b_tiles[warm_slot]
             if tla.const_expr(warm_slot < retained_panels):
                 tile = head_b[warm_slot]
-            if tla.const_expr(packed_weights):
+            if tla.const_expr(w1_nz):
+                _copy_nz_panel_bf16(tile, b, warm_slot, w_col, panel, n, w_cols,
+                                    bypass_weights, grouped_nz)
+            elif tla.const_expr(packed_weights):
                 tla.copy(
                     tile,
                     tla.make_tensor(
@@ -1360,8 +1486,7 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
                         tla.make_layout_with_tag((panel, n), BF16, tla.arch.nZ)),
                     cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
             else:
-                tla.copy(tile, _col(b + warm_slot * panel, panel, n, k),
-                         cache_policy=tla.params.CachePolicy.DISABLE if bypass_weights else None)
+                _copy_bf16_panel(tile, b, warm_slot, n, k, panel, copy_splits, bypass_weights)
     for load_slot in tla.range_constexpr(l1_slots):
         tla.set_flag(av1[load_slot])
         if tla.const_expr(bypass_head > 0 and load_slot < bypass_head):
@@ -1369,13 +1494,15 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
                              av1[load_slot], rd1[load_slot], ready_flags, first, load_slot,
                              m, n, k, pitch, panel, keep_a, prefix_k, input_bands,
                              load_slot < max(initial_panels, seeded, 0 if fill_retained else retained_panels),
-                             True, wait_for_rows, bypass_input, packed_weights)
+                             True, wait_for_rows, bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
         else:
             _load_panel_bf16(a, b, a_tiles[load_slot], b_tiles[load_slot],
                              av1[load_slot], rd1[load_slot], ready_flags, first, load_slot,
                              m, n, k, pitch, panel, keep_a, prefix_k, input_bands,
                              load_slot < max(initial_panels, seeded, 0 if fill_retained else retained_panels),
-                             bypass_weights, wait_for_rows, bypass_input, packed_weights)
+                             bypass_weights, wait_for_rows, bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
 
     remainder = panels % l1_slots
     for section in tla.range_constexpr(2 if retained_panels else 1):
@@ -1409,32 +1536,37 @@ def _bf16_gemm(out, a, b, buffers, flags, ready_flags, first,
                                                          av1[slot], rd1[slot], ready_flags, first,
                                                          panel_id + l1_slots, m, n, k, pitch, panel, keep_a,
                                                          prefix_k, input_bands, False, True, wait_for_rows,
-                                                         bypass_input, packed_weights)
+                                                         bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
                                     else:
                                         _load_panel_bf16(a, b, a_tiles[slot], b_tiles[slot],
                                                          av1[slot], rd1[slot], ready_flags, first,
                                                          panel_id + l1_slots, m, n, k, pitch, panel, keep_a,
                                                          prefix_k, input_bands, False, bypass_weights, wait_for_rows,
-                                                         bypass_input, packed_weights)
+                                                         bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
                                 elif tla.const_expr(bypass_tail > 0):
                                     if reload_panel >= panels - bypass_tail:
                                         _load_panel_bf16(a, b, a_tiles[slot], b_tiles[slot],
                                                          av1[slot], rd1[slot], ready_flags, first,
                                                          panel_id + l1_slots, m, n, k, pitch, panel, keep_a,
                                                          prefix_k, input_bands, False, True, wait_for_rows,
-                                                         bypass_input, packed_weights)
+                                                         bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
                                     else:
                                         _load_panel_bf16(a, b, a_tiles[slot], b_tiles[slot],
                                                          av1[slot], rd1[slot], ready_flags, first,
                                                          panel_id + l1_slots, m, n, k, pitch, panel, keep_a,
                                                          prefix_k, input_bands, False, bypass_weights, wait_for_rows,
-                                                         bypass_input, packed_weights)
+                                                         bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
                                 else:
                                     _load_panel_bf16(a, b, a_tiles[slot], b_tiles[slot],
                                                      av1[slot], rd1[slot], ready_flags, first,
                                                      panel_id + l1_slots, m, n, k, pitch, panel, keep_a,
                                                      prefix_k, input_bands, False, bypass_weights, wait_for_rows,
-                                                     bypass_input, packed_weights)
+                                                     bypass_input, packed_weights, w1_nz=w1_nz, w_col=w_col, w_cols=w_cols,
+                             grouped_nz=grouped_nz, copy_splits=copy_splits)
                                 if tla.const_expr(len(next_weights)):
                                     if panel_id + l1_slots == panels - 1:
                                         _preload_second(l1, next_weights)
@@ -1757,8 +1889,11 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
         retained_panels = min(p.l1_slots1, (L1_BYTES - used) // (2 * n * p.k1))
     else:
         retained_panels = 0
-    b_ptr = w.ptr + ((n_col // n) * (n * K1 + p.pack_pad // 2)
-                     if p.packed_weights1 else n_col * K1)
+    if tla.const_expr(p.w1_nz):
+        b_ptr = w.ptr
+    else:
+        b_ptr = w.ptr + ((n_col // n) * (n * K1 + p.pack_pad // 2)
+                         if p.packed_weights1 else n_col * K1)
     _bf16_gemm(result, a, b_ptr,
                bufs, flags, ready, first, m, n, K1, p.groups * K1,
                p.k1, l0k_val, l0_slots, (not bf16_fixpipe) or p.s1_unit,
@@ -1770,7 +1905,9 @@ def _project_tile(acc, ub_acc, a, w, bufs, flags, ready, ub_free, complete, firs
                bypass_input=p.bypass_input1, packed_weights=p.packed_weights1,
                bypass_head=p.bypass_w1_head, bypass_tail=p.bypass_w1_tail,
                skew=p.l1_skew, slot_pad=p.b1_slot_pad, skip_mmad=p.skip_mmad,
-               skip_mte1=p.skip_mte1)
+               skip_mte1=p.skip_mte1, w1_nz=p.w1_nz, w_col=n_col,
+               w_cols=N1 if p.w1_nz_grouped else p.groups * N1,
+               grouped_nz=p.w1_nz_grouped, copy_splits=p.w1_copy_splits)
     if tla.const_expr(not p.wave_y):
         if reuse_ub:
             tla.cross_core_wait_flag(ub_free, tla.pipes.FIX)
@@ -2447,7 +2584,8 @@ class AttentionEpilogue:
                                          packed_weights=p.packed_weights2,
                                          bypass_scales=p.bypass_scales2,
                                          pack_pad=p.pack_pad2, cache_tail=p.cache_w2_tail, bypass_out=p.bypass_out,
-                                         panel_a=p.panel_y, a_panel_rows=slabs * m if p.panel_y else 0)
+                                         panel_a=p.panel_y, a_panel_rows=slabs * m if p.panel_y else 0,
+                                         w2_nz=p.w2_nz, w2_cols=p.dim)
                     if tla.const_expr(p.pipeline_epilogue):
                         if out_slot != 0:
                             tla.set_flag(acc_free_next)
@@ -2464,7 +2602,8 @@ class AttentionEpilogue:
                                  p.k2, 64, 2, True, True, 2, row_y_prefix, True, True, 0, wait_for_rows=True,
                                  packed_weights=p.packed_weights2, bypass_scales=p.bypass_scales2,
                                  pack_pad=p.pack_pad2, cache_tail=p.cache_w2_tail, bypass_out=p.bypass_out,
-                                 panel_a=p.panel_y, a_panel_rows=slabs * m if p.panel_y else 0)
+                                 panel_a=p.panel_y, a_panel_rows=slabs * m if p.panel_y else 0,
+                                 w2_nz=p.w2_nz, w2_cols=p.dim)
                     tla.set_flag(acc_free_arena)
             if tla.const_expr(p.pipeline_epilogue):
                 tla.wait_flag(acc_free_arena)
@@ -2612,7 +2751,11 @@ def _stage2_group(acc, out, yq, ysc, w2, s2, bufs, flags, ready, complete, first
                   out_split: tla.Constexpr[int] = 1,
                   wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
                   resident_a: tla.Constexpr[bool] = True, pair_rows=False, wave_glob=(),
-                  resident_scales: tla.Constexpr[bool] = True):
+                  resident_scales: tla.Constexpr[bool] = True,
+                  w2_nz: tla.Constexpr[bool] = False,
+                  w2_cols: tla.Constexpr[int] = 0,
+                  bypass_weights: tla.Constexpr[bool] = True,
+                  bypass_scales: tla.Constexpr[bool] = True):
     y_base = yq.ptr + rb * panel
     if tla.const_expr(y_zn):
         y_base = yq.ptr + rb * FP8_C0
@@ -2623,18 +2766,20 @@ def _stage2_group(acc, out, yq, ysc, w2, s2, bufs, flags, ready, complete, first
     _project_out_tile(acc, out, y_base, sa_y,
                       w2, s2, bufs, flags, ready, complete, first,
                       rb, c2, rows, rows, n2, k2, panel, inner, l0_slots,
-                      resident_scales, resident_a, l1_slots, 0, True, True, 0,
+                      resident_scales, resident_a, l1_slots, 0, True,
+                      bypass_weights, 0,
                       wait_for_rows=False, cached_scales=False,
                       retain_weights=False, fill_retained=False,
                       packed_a=True, acc_free=acc_free, acc_free_next=None,
-                      acc_slot=0, packed_weights=False, bypass_scales=True,
+                      acc_slot=0, packed_weights=False, bypass_scales=bypass_scales,
                       pack_pad=0, cache_tail=0,
                       bypass_out=False, panel_a=True, a_panel_rows=row_count,
                       preload_limit=preload_limit, y_zn=y_zn, panel_limit=panel_limit,
                       skip_out=skip_out, a_scales=a_scales, cache_head=cache_head,
                       skip_av=skip_av, out_split=out_split,
                       wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
-                      pair_rows=pair_rows, wave_glob=wave_glob, row_base=rb)
+                      pair_rows=pair_rows, wave_glob=wave_glob, row_base=rb,
+                      w2_nz=w2_nz, w2_cols=w2_cols)
 
 
 class GroupedAttentionEpilogue:
@@ -2697,9 +2842,10 @@ class GroupedAttentionEpilogue:
         drained1 = tla.cross_flag("g_drained1")
         drained2 = tla.cross_flag("g_drained2")
         drained3 = tla.cross_flag("g_drained3")
-        drained4 = tla.cross_flag("g_drained4")
-        drained5 = tla.cross_flag("g_drained5")
+        wave_fix = (drained, drained1, drained2, drained3)
         if tla.const_expr(p.wave_y):
+            drained4 = tla.cross_flag("g_drained4")
+            drained5 = tla.cross_flag("g_drained5")
             drained6 = tla.cross_flag("g_drained6")
             drained7 = tla.cross_flag("g_drained7")
             ub_free = drained5
@@ -2712,17 +2858,28 @@ class GroupedAttentionEpilogue:
             wb1 = tla.cross_flag("g_wbar1", mode=0)
             wave_global = (wb0, wb1)
             wave_ready = (wave_r0, wave_r1, wave_r2, wave_r3)
+            chunk_flags = (drained, drained1, drained2, drained3,
+                           drained4, drained5, drained6, drained7)
+            wave_free = (drained4, drained5, drained6, drained7)
         else:
-            drained6 = tla.cross_flag("g_drained6")
-            drained7 = tla.cross_flag("g_drained7")
+            if tla.const_expr(p.fix_chunks > 4):
+                drained4 = tla.cross_flag("g_drained4")
+                drained5 = tla.cross_flag("g_drained5")
+                drained6 = tla.cross_flag("g_drained6")
+                drained7 = tla.cross_flag("g_drained7")
+                chunk_flags = (drained, drained1, drained2, drained3,
+                               drained4, drained5, drained6, drained7)
+            else:
+                drained4 = drained
+                drained5 = drained
+                drained6 = drained
+                drained7 = drained
+                chunk_flags = (drained, drained1, drained2, drained3)
+            wave_free = (drained4, drained5, drained6, drained7)
             ub_free = tla.cross_flag("g_ub_free")
             ready_y = tla.cross_flag("g_ready_y")
             wave_global = ready_y
             wave_ready = (ready_y, ready_y, ready_y, ready_y)
-        chunk_flags = (drained, drained1, drained2, drained3,
-                       drained4, drained5, drained6, drained7)
-        wave_fix = (drained, drained1, drained2, drained3)
-        wave_free = (drained4, drained5, drained6, drained7)
         scratch = tla.allocate(164864, tla.UInt8, tla.AddressSpace.ub, 256)
         l1 = tla.allocate(L1_BYTES, tla.UInt8, tla.AddressSpace.l1, 1024)
         ub_acc = tla.recast_ptr(scratch, dtype=BF16)
@@ -2982,41 +3139,41 @@ class GroupedAttentionEpilogue:
                 if gs2 == 8:
                     _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                   first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                  l1_256, acc_free, 256, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                  l1_256, acc_free, 256, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                 else:
                     if gs2 == 7:
                         _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                       first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                      l1_224, acc_free, 224, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                      l1_224, acc_free, 224, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                     else:
                         if gs2 == 6:
                             _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                           first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                          l1_192, acc_free, 192, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                          l1_192, acc_free, 192, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                         else:
                             if gs2 == 5:
                                 _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                               first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                              l1_160, acc_free, 160, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                              l1_160, acc_free, 160, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                             else:
                                 if gs2 == 4:
                                     _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                   first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                  l1_128, acc_free, 128, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                                  l1_128, acc_free, 128, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                                 else:
                                     if gs2 == 3:
                                         _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                       first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                      l1_96, acc_free, 96, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                                      l1_96, acc_free, 96, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                                     else:
                                         if gs2 == 2:
                                             _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                           first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                          l1_64, acc_free, 64, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                                          l1_64, acc_free, 64, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                                         else:
                                             _stage2_group(acc_arena, out, yq, ysc, w2, s2, bufs, flags, (ready_y,),
                                                           first_complete, first2, rb2, c2, n2, k2, p.k2, p.s2_inner,
-                                                          l1_32, acc_free, 32, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales)
+                                                          l1_32, acc_free, 32, row_count, p.pack_pad2, p.preload2, p.y_zn, p.stage2_panels, p.skip_out, p.no_a_scales, p.cache_head2, p.skip_av1, p.out_split, p.wave_y, last_pair, wave_ready, p.resident_a_scales2, pair_rows2, wave_global, p.resident_scales, p.w2_nz, p.dim, p.bypass_weights2, p.bypass_scales2)
                 tla.set_flag(acc_free)
             if tla.const_expr(p.htrace):
                 tla.set_flag(tr_m2)
@@ -3125,7 +3282,8 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                  pack_pad: tla.Constexpr[int] = 0,
                  cache_tail: tla.Constexpr[int] = 0,
                  bypass_out: tla.Constexpr[bool] = False,
-                 panel_a: tla.Constexpr[bool] = False, a_panel_rows=0):
+                 panel_a: tla.Constexpr[bool] = False, a_panel_rows=0,
+                 w2_nz: tla.Constexpr[bool] = False, w2_cols: tla.Constexpr[int] = 0):
     if tla.const_expr(m_paired):
         if paired:
             _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first,
@@ -3136,7 +3294,8 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                               fill_retained, packed_a, acc_free, acc_free_next, acc_slot,
                               packed_weights=packed_weights, bypass_scales=bypass_scales,
                               pack_pad=pack_pad, cache_tail=cache_tail, bypass_out=bypass_out,
-                              panel_a=panel_a, a_panel_rows=a_panel_rows)
+                              panel_a=panel_a, a_panel_rows=a_panel_rows,
+                              w2_nz=w2_nz, w2_cols=w2_cols)
         else:
             _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first,
                               r, c, valid, m, n, k, panel, inner, l0_slots,
@@ -3146,7 +3305,8 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                               acc_free, acc_free_next, acc_slot,
                               packed_weights=packed_weights, bypass_scales=bypass_scales,
                               pack_pad=pack_pad, cache_tail=cache_tail, bypass_out=bypass_out,
-                              panel_a=panel_a, a_panel_rows=a_panel_rows)
+                              panel_a=panel_a, a_panel_rows=a_panel_rows,
+                              w2_nz=w2_nz, w2_cols=w2_cols)
     else:
         _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first,
                           r, c, valid, m, n, k, panel, inner, l0_slots,
@@ -3156,7 +3316,8 @@ def _project_out(acc, out, a, sa, w, s, bufs, flags, ready, complete, first, r, 
                           acc_free, acc_free_next, acc_slot,
                           packed_weights=packed_weights, bypass_scales=bypass_scales,
                           pack_pad=pack_pad, cache_tail=cache_tail, bypass_out=bypass_out,
-                          panel_a=panel_a, a_panel_rows=a_panel_rows)
+                          panel_a=panel_a, a_panel_rows=a_panel_rows,
+                          w2_nz=w2_nz, w2_cols=w2_cols)
 
 
 @tla.jit
@@ -3186,7 +3347,9 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
                       skip_av: tla.Constexpr[bool] = False,
                       out_split: tla.Constexpr[int] = 1,
                       wave_mode: tla.Constexpr[bool] = False, wave_pair=False, wave_flags=(),
-                      pair_rows=False, wave_glob=(), row_base=0):
+                      pair_rows=False, wave_glob=(), row_base=0,
+                      w2_nz: tla.Constexpr[bool] = False,
+                      w2_cols: tla.Constexpr[int] = 0):
     result = _tile(acc, m, n, tla.arch.L0Clayout)
     if tla.const_expr(retain_weights):
         used = _l1_bytes(m, n, k, panel, resident_scales, resident_a, l1_slots)
@@ -3198,7 +3361,10 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
         warm_panels = 5 if m == 80 else 4
     if tla.const_expr(preload_limit > 0):
         warm_panels = min(warm_panels, preload_limit)
-    b_ptr = w.ptr + ((c // n) * (n * k + pack_pad) if packed_weights else c * k)
+    if tla.const_expr(w2_nz):
+        b_ptr = w.ptr
+    else:
+        b_ptr = w.ptr + ((c // n) * (n * k + pack_pad) if packed_weights else c * k)
     _mx_gemm(result, a, sa, b_ptr, s.ptr + c * k // MX,
              bufs, flags, ready, first, m, n, k, k, panel, inner, l0_slots,
              resident_scales, m != 1, resident_a, l1_slots, prefix_k, (), preload_weights,
@@ -3211,7 +3377,8 @@ def _project_out_tile(acc, out, a, sa, w, s, bufs, flags, ready, complete, first
               y_zn=y_zn, panel_limit=panel_limit, a_scales=a_scales,
               cache_head=cache_head, skip_av=skip_av,
               wave_mode=wave_mode, wave_pair=wave_pair, wave_flags=wave_flags,
-              pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base)
+              pair_rows=pair_rows, wave_glob=wave_glob, row_base=row_base,
+              w2_nz=w2_nz, w_col=c, w_cols=w2_cols)
     if tla.const_expr(m == 1):
         tla.set_flag(complete)
         tla.wait_flag(complete)
@@ -3332,7 +3499,7 @@ def _fixed_tiles(groups, cores, dim):
                          pack_pad=0, pack_pad2=0,
                          packed_y=False, panel_y=True, preload_output2=False,
                          x_gate=False, grouped32=True, y_zn=True, bypass_out=True,
-                         wave_y=False)
+                         w1_copy_splits=4, wave_y=False)
         # Wider groupings stream larger weights: pack them into nZ panels, use
         # the widest first projection tile that fits one L0C, and keep the first
         # weight stream out of L2 so the reused activations stay cached.
@@ -3746,6 +3913,17 @@ def _padded_activation(device, padded, width, dtype):
 
 
 
+def _is_fractal_nz(tensor):
+    try:
+        fmt = torch_npu.get_npu_format(tensor)
+    except Exception:
+        return False
+    try:
+        return int(fmt) == 29
+    except Exception:
+        return "FRACTAL_NZ" in str(fmt)
+
+
 def prepare_attn_epilogue(x, woa, wob, descale_wob):
     """Compile and bind fixed inputs before graph capture."""
     if torch_npu.npu.is_current_stream_capturing():
@@ -3782,7 +3960,12 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
             0,
         )
     cores = _cores(x.device)
+    w1_nz = _is_fractal_nz(woa)
+    w1_nz_grouped = w1_nz and woa.dim() == 3
+    w2_nz = _is_fractal_nz(wob)
     p = _tiles(t, groups, cores, dim)
+    if w1_nz or w2_nz:
+        p = replace(p, w1_nz=w1_nz, w1_nz_grouped=w1_nz_grouped, w2_nz=w2_nz)
     if p.grouped32:
         slabs = -(-t // 32)
         padded = 32 * slabs
@@ -3828,8 +4011,14 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
             activation[:t] = x.view(t, width)
             refresh = (activation, t, width, None, 0, 0)
         x_bound = _bind(activation, shape=(padded, width), rows_dynamic=p.dyn_rows)
-    w1_bound = _bind(woa.view(k2, K1), tla.arch.ColumnMajor, (K1, k2))
-    w2_bound = _bind(wob, tla.arch.ColumnMajor, (k2, dim), FP8)
+    if w1_nz:
+        w1_bound = _bind(woa.view(k2, K1), tla.arch.RowMajor, (k2, K1))
+    else:
+        w1_bound = _bind(woa.view(k2, K1), tla.arch.ColumnMajor, (K1, k2))
+    if w2_nz:
+        w2_bound = _bind(wob, tla.arch.RowMajor, (dim, k2), FP8)
+    else:
+        w2_bound = _bind(wob, tla.arch.ColumnMajor, (k2, dim), FP8)
     if p.grouped32:
         tensors = (
             x_bound,
