@@ -1,6 +1,6 @@
 """Fused BF16 grouped projection + MXFP8 dynamic quant + W2-NZ MXFP8 projection (FP32 output).
 
-Drop-in fused replacement for the exact 3-op chain (zero host transdata / repack):
+Drop-in fused replacement for the exact 3-op chain (zero host transdata / repack, single binary):
   1. aclnnTransposeBatchMatmul: x [T, 16, 4096] (or [T, 128, 512]) x woa [16, 4096, 1024] -> [T, 16384] BF16
   2. DynamicMxQuant:            [T, 16384] BF16 -> (yq FP8, ysc E8M0)
   3. aclnnQuantMatmulWeightNz:  yq x wob ([16384, 7168] FRACTAL_NZ / [224, 1024, 16, 32])
@@ -166,7 +166,8 @@ def _store_scales(gm, ub, row, col, rows, cols, stride):
 
 @tla.jit
 def _copy_w2_nz_kn(dst, b, seq, col, panel: tla.Constexpr[int],
-                   n: tla.Constexpr[int], k2: tla.Constexpr[int]):
+                   n: tla.Constexpr[int], k2: tla.Constexpr[int],
+                   disable_l2: tla.Constexpr[bool] = True):
     """Copy a (panel, n) FP8 panel directly from [N2/32, K2/16, 16, 32] FRACTAL_NZ ([K2, N2]) into L1 zN."""
     nstrip_bytes = (k2 // 16) * 512
     base = b + (col // 32) * nstrip_bytes + (seq * (panel // 16)) * 512
@@ -178,7 +179,10 @@ def _copy_w2_nz_kn(dst, b, seq, col, panel: tla.Constexpr[int],
             layoutTag=tla.arch.zN,
         ),
     )
-    tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
+    if tla.const_expr(disable_l2):
+        tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
+    else:
+        tla.copy(dst, src)
 
 
 @tla.jit
@@ -196,13 +200,17 @@ def _publish(flag):
     tla.cross_core_set_flag(flag, tla.pipes.MTE3)
 
 
+# ---------------------------------------------------------------------------
+# Fast M=96 Dual-Die Split-K path (target T<=96, <78us msprof)
+# ---------------------------------------------------------------------------
+
 @tla.jit
 def _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, a_ptr, out_base, yq, ysc,
                    x_rdy, x_free, vx_flags, zv_early, fix_flags0, fix_flags1, dma_flags,
-                   local_y, ready_y, out_rdy, sub, core, ncol, is_first,
+                   local_y, ready_y, out_rdy, sub, core, ncol, valid_rows, is_first,
                    m: tla.Constexpr[int], k2: tla.Constexpr[int],
                    width: tla.Constexpr[int], dim: tla.Constexpr[int]):
-    """Vector side: 2-slot P1=256 X load + overlapped 2-half MXFP8 quantize + Stage-2-hidden FP32 out zero."""
+    """Vector side (M=96): 2-slot P1=256 X load (zero-copy clamped to valid_rows) + overlapped 2-half MXFP8 quant."""
     half = m // 2
     p1 = 256
     p2 = 128
@@ -218,30 +226,61 @@ def _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, a_ptr, out_base, yq, ysc,
     tla.set_flag(vf0)
     tla.set_flag(vf1)
     row_off = sub * half
-    for base_v in tla.range(0, panels1, 2):
-        for sv in tla.range_constexpr(2):
-            pv = base_v + sv
-            if pv >= 2:
-                tla.cross_core_wait_flag(x_free[sv], tla.pipes.MTE3)
-            if tla.const_expr(sv == 0):
-                tla.wait_flag(vf0)
-                tla.copy(ux0, _row(a_ptr + row_off * width + pv * p1, half, p1, width))
-                tla.set_flag(vr0)
-                tla.wait_flag(vr0)
-                tla.copy(_sub(a_tiles_v[0], row_off, 0, half, p1), ux0)
-                tla.set_flag(vf0)
-            else:
-                tla.wait_flag(vf1)
-                tla.copy(ux1, _row(a_ptr + row_off * width + pv * p1, half, p1, width))
-                tla.set_flag(vr1)
-                tla.wait_flag(vr1)
-                tla.copy(_sub(a_tiles_v[1], row_off, 0, half, p1), ux1)
-                tla.set_flag(vf1)
-            tla.cross_core_set_flag(x_rdy[sv], tla.pipes.MTE3)
+    if valid_rows == m:
+        for base_v in tla.range(0, panels1, 2):
+            for sv in tla.range_constexpr(2):
+                pv = base_v + sv
+                if pv >= 2:
+                    tla.cross_core_wait_flag(x_free[sv], tla.pipes.MTE3)
+                if tla.const_expr(sv == 0):
+                    tla.wait_flag(vf0)
+                    tla.copy(ux0, _row(a_ptr + row_off * width + pv * p1, half, p1, width))
+                    tla.set_flag(vr0)
+                    tla.wait_flag(vr0)
+                    tla.copy(_sub(a_tiles_v[0], row_off, 0, half, p1), ux0)
+                    tla.set_flag(vf0)
+                else:
+                    tla.wait_flag(vf1)
+                    tla.copy(ux1, _row(a_ptr + row_off * width + pv * p1, half, p1, width))
+                    tla.set_flag(vr1)
+                    tla.wait_flag(vr1)
+                    tla.copy(_sub(a_tiles_v[1], row_off, 0, half, p1), ux1)
+                    tla.set_flag(vf1)
+                tla.cross_core_set_flag(x_rdy[sv], tla.pipes.MTE3)
+    else:
+        sub_valid = valid_rows - row_off
+        if sub_valid < 0:
+            sub_valid = tla.as_numeric(0)
+        if sub_valid > half:
+            sub_valid = tla.as_numeric(half)
+        for base_v in tla.range(0, panels1, 2):
+            for sv in tla.range_constexpr(2):
+                pv = base_v + sv
+                if pv >= 2:
+                    tla.cross_core_wait_flag(x_free[sv], tla.pipes.MTE3)
+                if tla.const_expr(sv == 0):
+                    tla.wait_flag(vf0)
+                    if sub_valid > 0:
+                        tla.copy(_sub(ux0, 0, 0, sub_valid, p1),
+                                 _row(a_ptr + row_off * width + pv * p1, sub_valid, p1, width))
+                    tla.set_flag(vr0)
+                    tla.wait_flag(vr0)
+                    tla.copy(_sub(a_tiles_v[0], row_off, 0, half, p1), ux0)
+                    tla.set_flag(vf0)
+                else:
+                    tla.wait_flag(vf1)
+                    if sub_valid > 0:
+                        tla.copy(_sub(ux1, 0, 0, sub_valid, p1),
+                                 _row(a_ptr + row_off * width + pv * p1, sub_valid, p1, width))
+                    tla.set_flag(vr1)
+                    tla.wait_flag(vr1)
+                    tla.copy(_sub(a_tiles_v[1], row_off, 0, half, p1), ux1)
+                    tla.set_flag(vf1)
+                tla.cross_core_set_flag(x_rdy[sv], tla.pipes.MTE3)
     tla.wait_flag(vf0)
     tla.wait_flag(vf1)
 
-    # Half 0 (cols 0..255) quantized EARLY while Cube is still computing h_t=31 (res1_1)!
+    # Half 0 (cols 0..255) quantized EARLY while Cube computes h_t=31 (res1_1)
     fchunks = half // 16  # 3
     cr_v = 16
     cc_h = cr_v * 256     # 4096 BF16 per 16x256 chunk
@@ -280,7 +319,7 @@ def _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, a_ptr, out_base, yq, ysc,
     tla.cross_core_set_flag(local_y, tla.pipes.MTE3)
     _publish(ready_y)
 
-    # Zero UB & FP32 output buffer during Stage 2 idle window (zero Stage 1 critical-path overhead!)
+    # Zero UB & FP32 output buffer during Stage 2 idle window (zero Stage 1 critical-path overhead)
     if is_first:
         _zero_ub_f32(ub_z, r_cnt)
         tla.set_flag(zv_early)
@@ -298,7 +337,7 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
                     x_rdy, x_free, local_y, ready_y, out_rdy, core, g,
                     m: tla.Constexpr[int], n2: tla.Constexpr[int],
                     k2: tla.Constexpr[int], dim: tla.Constexpr[int]):
-    """Cube side: Stage 1 P1=256 2-half col4 [16, 4096, 1024] + Stage 2 [224, 1024, 16, 32] NZ + [256, 7168, 2] descale."""
+    """Cube side (M=96): Stage 1 P1=256 2-half col4 + Stage 2 Dual-Die Split-K (cshift=8, FP32 AtomicMode.ADD)."""
     p1 = 256
     n1_t = 512
     n1_h = 256
@@ -312,23 +351,18 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
     col_id = (core + die * 8) % 16
     c2 = col_id * n2_sk
     k_panel_base = die * panels_h
-    lp0 = core * loc_n
+    lp0 = core * 4
     lp_rel = lp0 - k_panel_base
 
     a0b = tla.recast_ptr(a0, dtype=BF16)
     b0b = tla.recast_ptr(b0, dtype=BF16)
     l1a = tla.recast_ptr(l1, dtype=BF16)
     l1b = tla.recast_ptr(l1 + 96 * 1024, dtype=BF16)
-    # woa layout is [NG, K1, N1] = [16, 4096, 1024] RowMajor
     b_ptr = tla.recast_ptr(w1.ptr, dtype=BF16) + g * (K1 * N1) + (core % 2) * n1_t
 
-    # Stage 1 L1: a_tiles[0..1] = 0..96KB, b_tiles_zn[0..2] = 96..480KB (3x 128KB half-panels of 256x256)
     a_tiles = [_tile(l1a + s * m * p1, m, p1, tla.arch.zN) for s in tla.range_constexpr(2)]
     b_tiles_zn = [_tile(l1b + s * p1 * n1_h, p1, n1_h, tla.arch.zN) for s in tla.range_constexpr(3)]
 
-    # Stage 2 L1 layout (504KB <= 512KB), aligned to Stage 1 b_tiles_zn free points:
-    # a2[0..4]: 0..60KB, sa2: 64..88KB, b2[0..1]: 96..208KB (in b_tiles[0]),
-    # b2[2..3]: 224..336KB (in b_tiles[1]), b2[4]: 336..392KB (free at h=31), whole_scale: 392..504KB (free at h=29)
     a2_0 = tla.recast_ptr(a0, dtype=FP8)
     b2_0_l0 = tla.recast_ptr(b0, dtype=FP8)
     l1a2 = tla.recast_ptr(l1, dtype=FP8)
@@ -340,7 +374,6 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
                                   tla.make_layout_with_tag((k_half // MX, n2_sk), E8, tla.arch.nNMxScale))
     sa2_tile = tla.make_tensor(tla.recast_ptr(l1 + 64 * 1024, dtype=E8),
                                tla.make_layout_with_tag((m, k_half // MX), E8, tla.arch.zZMxScale))
-    # descale_wob layout is [K2//64, dim, 2] = [256, 7168, 2]
     s2_ptr = tla.recast_ptr(s2.ptr, dtype=E8) + die * (k_half // 64) * (dim * 2) + c2 * 2
     w2_ptr = tla.recast_ptr(w2.ptr, dtype=FP8)
     yq_ptr = tla.recast_ptr(yq.ptr, dtype=FP8)
@@ -363,7 +396,6 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
         tla.set_flag(rd1[s])
 
     tla.wait_flag(acc_free)
-    # 24 half-panels in 2 cycles of 12 (= lcm(4, 3)): a_sl=(h//2)%2, b_sl=h%3, hn=h%2 are exact constants!
     for base in tla.range(0, 24, 12):
         for sh in tla.range_constexpr(12):
             h = base + sh
@@ -401,7 +433,6 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
                 else:
                     tla.mmad(res1_1, lhs, rhs, init_c=init, unit_flag=0)
                 tla.set_flag(av0[lane])
-    # Tail 8 half-panels: h = 24..31 (pid = 12..15)
     for sh_t in tla.range_constexpr(8):
         h_t = 24 + sh_t
         pid_t = h_t // 2
@@ -449,7 +480,6 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
             else:
                 tla.mmad(res1_1, lhs_t, rhs_t, init_c=False, unit_flag=0)
             tla.set_flag(av0[lane_t])
-        # Drain res1_0 (cols 0..255) on FIX concurrently while h_t=31 computes res1_1 on CUBE!
         if tla.const_expr(h_t == 30):
             tla.set_flag(comp0)
             tla.wait_flag(comp0)
@@ -586,8 +616,315 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
     tla.set_flag(acc_free)
 
 
+# ---------------------------------------------------------------------------
+# Generalized Large-M path (M in {128, 192, 256}: 1 weight pass per M rows!)
+# Stage 1: 2 sequential 256-wide tiles (1 pass of W1, Vector quantizes tile 0 during tile 1)
+# Stage 2: Full-K2 N2=224 per core (1 pass of W2, NO Split-K, NO Atomic Add, direct FP32 store)
+# ---------------------------------------------------------------------------
+
+@tla.jit
+def _large_m_vec(ub_acc, f8, e8, yq, ysc, fix_flags0, fix_flags1, dma_flags, dma_free,
+                 local_y, ready_y, sub, core, ncol,
+                 m: tla.Constexpr[int], k2: tla.Constexpr[int]):
+    """Vector side (M=128/192/256): quantize Half 0 during Cube hn=1 (signals local_y), then Half 1 (ready_y)."""
+    half = m // 2          # 64, 96, or 128 rows per Vector sub-core
+    p2 = 128
+    lp0 = core * 4
+    row_off = sub * half
+    cr_v = 32
+    fchunks = half // cr_v # 2, 3, or 4 chunks of 32x256 (16KB BF16 each)
+    cc_h = cr_v * 256      # 8192 BF16 per chunk
+
+    tla.set_flag(dma_free[0])
+    tla.set_flag(dma_free[1])
+
+    # Half 0 (cols 0..255): UB 0..64KB (runs during Cube hn=1 -> lp0, lp0+1 ready early!)
+    for ci_v in tla.range_constexpr(fchunks):
+        slot_v = ci_v % 2
+        tla.cross_core_wait_flag(fix_flags0[ci_v], tla.pipes.VECTOR)
+        tla.wait_flag(dma_free[slot_v])
+        f8_slot = f8 + slot_v * cc_h
+        e8_slot = e8 + slot_v * (cc_h // MX)
+        _quantize_activations(ub_acc + ci_v * cc_h, f8_slot, e8_slot, cc_h)
+        tla.set_flag(dma_flags[slot_v])
+        tla.wait_flag(dma_flags[slot_v])
+        r_cur = row_off + ci_v * cr_v
+        for p_c in tla.range_constexpr(2):
+            pbase = yq.ptr + (lp0 + p_c) * (m * p2) + r_cur * p2
+            tla.copy(_row(pbase, cr_v, p2, p2),
+                     _row(f8_slot + p_c * p2, cr_v, p2, 256))
+        _store_scales(ysc.ptr, e8_slot, r_cur, ncol // MX,
+                      cr_v, 256 // MX, k2 // MX)
+        tla.set_flag(dma_free[slot_v])
+    tla.pipe_barrier(tla.pipes.MTE3)
+    tla.cross_core_set_flag(local_y, tla.pipes.MTE3)
+
+    # Half 1 (cols 256..511): UB 64..128KB (non-overlapping with Half 0!)
+    ub_acc1 = ub_acc + 32768  # +64KB in BF16 elements
+    for ci_v in tla.range_constexpr(fchunks):
+        slot_v = ci_v % 2
+        tla.cross_core_wait_flag(fix_flags1[ci_v], tla.pipes.VECTOR)
+        tla.wait_flag(dma_free[slot_v])
+        f8_slot = f8 + slot_v * cc_h
+        e8_slot = e8 + slot_v * (cc_h // MX)
+        _quantize_activations(ub_acc1 + ci_v * cc_h, f8_slot, e8_slot, cc_h)
+        tla.set_flag(dma_flags[slot_v])
+        tla.wait_flag(dma_flags[slot_v])
+        r_cur = row_off + ci_v * cr_v
+        for p_c in tla.range_constexpr(2):
+            pbase = yq.ptr + (lp0 + 2 + p_c) * (m * p2) + r_cur * p2
+            tla.copy(_row(pbase, cr_v, p2, p2),
+                     _row(f8_slot + p_c * p2, cr_v, p2, 256))
+        _store_scales(ysc.ptr, e8_slot, r_cur, (ncol + 256) // MX,
+                      cr_v, 256 // MX, k2 // MX)
+        tla.set_flag(dma_free[slot_v])
+
+    tla.wait_flag(dma_free[0])
+    tla.wait_flag(dma_free[1])
+    tla.pipe_barrier(tla.pipes.MTE3)
+    _publish(ready_y)
+
+
+@tla.jit
+def _large_m_cube(l1, a0, b0, acc, ub_acc, a_ptr, w1, w2, s2, yq, ysc, out_base,
+                  av1, rd1, av0, rd0, comp, acc_free, fix_flags0, fix_flags1,
+                  local_y, ready_y, core, g, valid_rows,
+                  m: tla.Constexpr[int], n2: tla.Constexpr[int],
+                  k2: tla.Constexpr[int], width: tla.Constexpr[int],
+                  dim: tla.Constexpr[int]):
+    """Cube side (M=128/192/256): Stage 1 (hn=1 + Stage 2 prefetch) + Stage 2 (32-core K-staggered (lp0+k)&127)."""
+    p1 = 256
+    panels1 = K1 // p1      # 16
+    n1_h = 256
+    n1_t = 512
+    p2 = 128
+    panels2 = k2 // p2      # 128
+    slots2 = 4
+    c2 = core * n2          # 224 cols per core, 32 * 224 = 7168 (NO Split-K!)
+    lp0 = core * 4
+    loc_n = 2               # Half 0 panels (lp0, lp0+1) ready ~30us before Stage 2!
+
+    a0b = tla.recast_ptr(a0, dtype=BF16)
+    b0b = tla.recast_ptr(b0, dtype=BF16)
+    a_tiles = [_tile(tla.recast_ptr(l1 + s * 131072, dtype=BF16), m, p1, tla.arch.zN)
+               for s in tla.range_constexpr(2)]
+    b_tiles = [_tile(tla.recast_ptr(l1 + 262144 + s * 131072, dtype=BF16), p1, n1_h, tla.arch.zN)
+               for s in tla.range_constexpr(2)]
+    b_base = tla.recast_ptr(w1.ptr, dtype=BF16) + g * (K1 * N1) + (core % 2) * n1_t
+    res1 = tla.make_tensor(acc, tla.make_layout_with_tag((m, n1_h), F32, tla.arch.L0Clayout))
+
+    a2_0 = tla.recast_ptr(a0, dtype=FP8)
+    b2_0_l0 = tla.recast_ptr(b0, dtype=FP8)
+    whole_scale = tla.make_tensor(tla.recast_ptr(l1, dtype=E8),
+                                  tla.make_layout_with_tag((k2 // MX, n2), E8, tla.arch.nNMxScale))
+    a2_tiles = [_tile(tla.recast_ptr(l1 + 131072 + s * m * p2, dtype=FP8), m, p2, tla.arch.zN)
+                for s in tla.range_constexpr(slots2)]
+    b2_tiles = [_tile(tla.recast_ptr(l1 + 262144 + s * p2 * n2, dtype=FP8), p2, n2, tla.arch.zN)
+                for s in tla.range_constexpr(slots2)]
+    sa2_tile = tla.make_tensor(tla.recast_ptr(l1 + 393216, dtype=E8),
+                               tla.make_layout_with_tag((m, k2 // MX), E8, tla.arch.zZMxScale))
+    s2_ptr = tla.recast_ptr(s2.ptr, dtype=E8) + c2 * 2
+    w2_ptr = tla.recast_ptr(w2.ptr, dtype=FP8)
+    yq_ptr = tla.recast_ptr(yq.ptr, dtype=FP8)
+    ysc_ptr = tla.recast_ptr(ysc.ptr, dtype=E8)
+
+    half = m // 2
+    cr_v = 32
+    fchunks = half // cr_v
+
+    for i in tla.range_constexpr(2):
+        tla.set_flag(av0[i])
+    for s in tla.range_constexpr(2):
+        tla.set_flag(av1[s])
+        tla.wait_flag(av1[s])
+        if valid_rows == m:
+            tla.copy(a_tiles[s], _row(a_ptr + s * p1, m, p1, width))
+        else:
+            tla.copy(_sub(a_tiles[s], 0, 0, valid_rows, p1),
+                     _row(a_ptr + s * p1, valid_rows, p1, width))
+        for cs0 in tla.range_constexpr(2):
+            tla.copy(_sub(b_tiles[s], 0, cs0 * 128, p1, 128),
+                     _row(b_base + s * p1 * N1 + cs0 * 128, p1, 128, N1),
+                     cache_policy=tla.params.CachePolicy.DISABLE)
+        tla.set_flag(rd1[s])
+
+    for hn in tla.range_constexpr(2):
+        b_ptr = b_base + hn * n1_h
+        tla.wait_flag(acc_free)
+        for base in tla.range(0, panels1, 2):
+            for s in tla.range_constexpr(2):
+                pid = base + s
+                tla.wait_flag(rd1[s])
+                for i in tla.range_constexpr(4):
+                    lane = i % 2
+                    lhs = _tile(a0b + lane * m * 64, m, 64, tla.arch.zN)
+                    rhs = _tile(b0b + lane * 64 * n1_h, 64, n1_h, tla.arch.nZ)
+                    tla.wait_flag(av0[lane])
+                    tla.copy(lhs, _sub(a_tiles[s], 0, i * 64, m, 64))
+                    tla.copy(rhs, _sub(b_tiles[s], i * 64, 0, 64, n1_h))
+                    if i == 3:
+                        tla.set_flag(av1[s])
+                        if pid + 2 < panels1:
+                            tla.wait_flag(av1[s])
+                            if valid_rows == m:
+                                tla.copy(a_tiles[s], _row(a_ptr + (pid + 2) * p1, m, p1, width))
+                            else:
+                                tla.copy(_sub(a_tiles[s], 0, 0, valid_rows, p1),
+                                         _row(a_ptr + (pid + 2) * p1, valid_rows, p1, width))
+                            for cs1 in tla.range_constexpr(2):
+                                tla.copy(_sub(b_tiles[s], 0, cs1 * 128, p1, 128),
+                                         _row(b_ptr + (pid + 2) * p1 * N1 + cs1 * 128, p1, 128, N1),
+                                         cache_policy=tla.params.CachePolicy.DISABLE)
+                            tla.set_flag(rd1[s])
+                        elif tla.const_expr(hn == 0):
+                            tla.wait_flag(av1[s])
+                            if valid_rows == m:
+                                tla.copy(a_tiles[s], _row(a_ptr + s * p1, m, p1, width))
+                            else:
+                                tla.copy(_sub(a_tiles[s], 0, 0, valid_rows, p1),
+                                         _row(a_ptr + s * p1, valid_rows, p1, width))
+                            for cs1 in tla.range_constexpr(2):
+                                tla.copy(_sub(b_tiles[s], 0, cs1 * 128, p1, 128),
+                                         _row(b_base + n1_h + s * p1 * N1 + cs1 * 128, p1, 128, N1),
+                                         cache_policy=tla.params.CachePolicy.DISABLE)
+                            tla.set_flag(rd1[s])
+                        elif tla.const_expr(s == 0):
+                            # hn=1, pid=14: prefetch whole_scale & staggered W2 panels lp0..lp0+3!
+                            tla.wait_flag(av1[0])
+                            tla.copy(whole_scale, _b_scales_kn2(s2_ptr, k2 // MX, n2, dim),
+                                     cache_policy=tla.params.CachePolicy.DISABLE)
+                            for bs in tla.range_constexpr(slots2):
+                                _copy_w2_nz_kn(b2_tiles[bs], w2_ptr, (lp0 + bs) % 128, c2, p2, n2, k2)
+                    tla.set_flag(rd0[lane])
+                    tla.wait_flag(rd0[lane])
+                    init = base == 0 if (i == 0 and s == 0) else False
+                    tla.mmad(res1, lhs, rhs, init_c=init, unit_flag=0)
+                    tla.set_flag(av0[lane])
+        tla.set_flag(comp)
+        tla.wait_flag(comp)
+
+        ub_dst_base = ub_acc if hn == 0 else (ub_acc + 32768)
+        for ci in tla.range_constexpr(fchunks):
+            off = ci * cr_v
+            cdst = _row(ub_dst_base + off * n1_h, cr_v, n1_h, n1_h)
+            tla.copy(cdst, _sub(res1, off, 0, cr_v, n1_h),
+                     tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0))
+            tla.copy(cdst, _sub(res1, half + off, 0, cr_v, n1_h),
+                     tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1))
+            if tla.const_expr(hn == 0):
+                tla.cross_core_set_flag(fix_flags0[ci], tla.pipes.FIX)
+            else:
+                tla.cross_core_set_flag(fix_flags1[ci], tla.pipes.FIX)
+        tla.set_flag(acc_free)
+
+    tla.wait_flag(av1[1])
+    for i in tla.range_constexpr(2):
+        tla.wait_flag(av0[i])
+
+    # Stage 2: Full-K2 (128 panels of 128, kstep=128), 32-core K-staggered (lp0 + k) % 128 -> zero L2 bank conflict!
+    res2 = tla.make_tensor(acc, tla.make_layout_with_tag((m, n2), F32, tla.arch.L0Clayout))
+    sk = p2 // MX  # 4
+    for i in tla.range_constexpr(2):
+        tla.set_flag(av0[i])
+
+    # Phase A: run 2 local panels (lp0, lp0+1) immediately while Vector finishes Half 1 + sync_all_aiv
+    tla.cross_core_wait_flag(local_y, tla.pipes.MTE2)
+    tla.copy(_sub(sa2_tile, 0, lp0 * sk, m, loc_n * sk),
+             _a_scales(ysc_ptr + lp0 * sk, m, loc_n * sk, k2 // MX))
+    for k_i in tla.range_constexpr(loc_n):
+        tla.copy(a2_tiles[k_i], _row(yq_ptr + (lp0 + k_i) * (m * p2), m, p2, p2))
+        tla.set_flag(rd1[k_i])
+
+    for ls in tla.range_constexpr(loc_n):
+        l_idx = lp0 + ls
+        tla.wait_flag(rd1[ls])
+        lhs_l = _tile(a2_0 + ls * m * p2, m, p2, tla.arch.zN)
+        rhs_l = _tile(b2_0_l0 + ls * p2 * n2, p2, n2, tla.arch.nZ)
+        tla.wait_flag(av0[ls])
+        tla.copy(lhs_l, a2_tiles[ls], scale=_sub(sa2_tile, 0, l_idx * sk, m, sk))
+        tla.copy(rhs_l, b2_tiles[ls], scale=_sub(whole_scale, l_idx * sk, 0, sk, n2))
+        tla.set_flag(av1[ls])
+        tla.wait_flag(av1[ls])
+        r_nxt = (lp0 + ls + 4) % 128
+        _copy_w2_nz_kn(b2_tiles[ls], w2_ptr, r_nxt, c2, p2, n2, k2)
+        tla.set_flag(rd0[ls])
+        tla.wait_flag(rd0[ls])
+        if tla.const_expr(ls == 0):
+            tla.wait_flag(acc_free)
+            tla.mmad_mx(res2, lhs_l, rhs_l, init_c=True, unit_flag=2)
+        else:
+            tla.mmad_mx(res2, lhs_l, rhs_l, init_c=False, unit_flag=2)
+        tla.set_flag(av0[ls])
+
+    # Phase B: remaining 126 panels k = 2..127 -> (lp0 + k) % 128 (staggered across all 32 cores!)
+    tla.cross_core_wait_flag(ready_y, tla.pipes.MTE2)
+    tla.copy(sa2_tile, _a_scales(ysc_ptr, m, k2 // MX, k2 // MX))
+    for s_i in tla.range_constexpr(slots2):
+        sl_i = (s_i + 2) % slots2
+        r_act = (lp0 + 2 + s_i) % 128
+        tla.copy(a2_tiles[sl_i], _row(yq_ptr + r_act * (m * p2), m, p2, p2))
+        tla.set_flag(rd1[sl_i])
+
+    for base2 in tla.range(2, 122, slots2):
+        for s2i in tla.range_constexpr(slots2):
+            sl_m = (s2i + 2) % slots2
+            k_cur = base2 + s2i
+            r_cur = (lp0 + k_cur) % 128
+            lane2 = s2i % 2
+            tla.wait_flag(rd1[sl_m])
+            lhs2 = _tile(a2_0 + lane2 * m * p2, m, p2, tla.arch.zN)
+            rhs2 = _tile(b2_0_l0 + lane2 * p2 * n2, p2, n2, tla.arch.nZ)
+            tla.wait_flag(av0[lane2])
+            tla.copy(lhs2, a2_tiles[sl_m], scale=_sub(sa2_tile, 0, r_cur * sk, m, sk))
+            tla.copy(rhs2, b2_tiles[sl_m], scale=_sub(whole_scale, r_cur * sk, 0, sk, n2))
+            tla.set_flag(av1[sl_m])
+            tla.wait_flag(av1[sl_m])
+            r_nxt2 = (lp0 + k_cur + slots2) % 128
+            _copy_w2_nz_kn(b2_tiles[sl_m], w2_ptr, r_nxt2, c2, p2, n2, k2)
+            tla.copy(a2_tiles[sl_m], _row(yq_ptr + r_nxt2 * (m * p2), m, p2, p2))
+            tla.set_flag(rd1[sl_m])
+            tla.set_flag(rd0[lane2])
+            tla.wait_flag(rd0[lane2])
+            tla.mmad_mx(res2, lhs2, rhs2, init_c=False, unit_flag=2)
+            tla.set_flag(av0[lane2])
+    for s2t in tla.range_constexpr(6):
+        sl_t = (s2t + 2) % slots2
+        k_t = 122 + s2t
+        r_t = (lp0 + k_t) % 128
+        lane_t = s2t % 2
+        tla.wait_flag(rd1[sl_t])
+        lhs_t = _tile(a2_0 + lane_t * m * p2, m, p2, tla.arch.zN)
+        rhs_t = _tile(b2_0_l0 + lane_t * p2 * n2, p2, n2, tla.arch.nZ)
+        tla.wait_flag(av0[lane_t])
+        tla.copy(lhs_t, a2_tiles[sl_t], scale=_sub(sa2_tile, 0, r_t * sk, m, sk))
+        tla.copy(rhs_t, b2_tiles[sl_t], scale=_sub(whole_scale, r_t * sk, 0, sk, n2))
+        tla.set_flag(av1[sl_t])
+        if tla.const_expr(s2t < 2):
+            tla.wait_flag(av1[sl_t])
+            r_nt = (lp0 + k_t + slots2) % 128
+            _copy_w2_nz_kn(b2_tiles[sl_t], w2_ptr, r_nt, c2, p2, n2, k2)
+            tla.copy(a2_tiles[sl_t], _row(yq_ptr + r_nt * (m * p2), m, p2, p2))
+            tla.set_flag(rd1[sl_t])
+        tla.set_flag(rd0[lane_t])
+        tla.wait_flag(rd0[lane_t])
+        unit_t = 3 if s2t == 5 else 2
+        tla.mmad_mx(res2, lhs_t, rhs_t, init_c=False, unit_flag=unit_t)
+        tla.set_flag(av0[lane_t])
+    for s in tla.range_constexpr(slots2):
+        tla.wait_flag(av1[s])
+    for i in tla.range_constexpr(2):
+        tla.wait_flag(av0[i])
+    tla.copy(_row(out_base + c2, valid_rows, n2, dim), _sub(res2, 0, 0, valid_rows, n2),
+             tla.params.CopyL0C2DstParams(unit_flag=3))
+    tla.set_flag(acc_free)
+
+
 class FastW2NZAttentionEpilogue:
-    """Token-agnostic fused epilogue kernel matching 3-op upstream tensor formats (FP32 output)."""
+    """Single-binary token-agnostic fused epilogue matching 3-op upstream tensor formats (FP32 output).
+
+    - T <= 96: M=96 Dual-Die Split-K fast path (<78us msprof)
+    - T > 96:  M=256 full chunks + {96, 128, 192} tail chunk (1 weight pass per up to 256 rows!)
+    """
 
     def __init__(self, tiles: Tiles):
         self.tiles = tiles
@@ -610,6 +947,8 @@ class FastW2NZAttentionEpilogue:
         ncol = g * N1 + (core % 2) * 512
         xoff = g * K1
         partial = token_count < row_count
+        n256 = row_count // 256
+        rem = row_count - n256 * 256
 
         scratch = tla.allocate(164864, tla.UInt8, tla.AddressSpace.ub, 256)
         l1 = tla.allocate(L1_BYTES, tla.UInt8, tla.AddressSpace.l1, 1024)
@@ -624,6 +963,8 @@ class FastW2NZAttentionEpilogue:
         ready_y = tla.cross_flag("g_ready_y")
         out_rdy = tla.cross_flag("g_out_rdy")
         s2_done = tla.cross_flag("g_s2_done")
+        lm_fix0 = (fix_flags0[0], fix_flags0[1], fix_flags0[2], x_rdy[0])
+        lm_fix1 = (fix_flags1[0], fix_flags1[1], fix_flags1[2], x_rdy[1])
 
         with tla.vector():
             tla.arch.set_ctrl(tla.params.CTRLValue(
@@ -635,6 +976,8 @@ class FastW2NZAttentionEpilogue:
             e8 = tla.recast_ptr(scratch + 131072 + 32768, dtype=E8)
             dma_flags = tuple(tla.flag(f"gdma_{i}", tla.pipes.VECTOR, tla.pipes.MTE3)
                               for i in tla.range_constexpr(3))
+            dma_free = tuple(tla.flag(f"gdmaf_{i}", tla.pipes.MTE3, tla.pipes.VECTOR)
+                             for i in tla.range_constexpr(2))
             vr0 = tla.flag("vx_r0", tla.pipes.MTE2, tla.pipes.MTE3)
             vr1 = tla.flag("vx_r1", tla.pipes.MTE2, tla.pipes.MTE3)
             vf0 = tla.flag("vx_f0", tla.pipes.MTE3, tla.pipes.MTE2)
@@ -642,20 +985,30 @@ class FastW2NZAttentionEpilogue:
             vx_flags = (vr0, vr1, vf0, vf1)
             out_vptr = tla.recast_ptr(out.ptr, dtype=F32)
 
-            for rbv in tla.range(0, row_count, 96):
-                if rbv > 0:
-                    tla.cross_core_wait_flag(s2_done, tla.pipes.MTE3)
-                    tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE3)
-                rem_v = row_count - rbv
-                base_fv = x.ptr + rbv * width
-                if partial:
-                    if rem_v <= 96:
-                        base_fv = tail.ptr
-                _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, base_fv + xoff,
-                               out_vptr + rbv * p.dim, yq, ysc,
+            if row_count == 96:
+                _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, x.ptr + xoff,
+                               out_vptr, yq, ysc,
                                x_rdy, x_free, vx_flags, zv_early, fix_flags0, fix_flags1, dma_flags,
-                               local_y, ready_y, out_rdy, sub, core, ncol, rbv == 0,
+                               local_y, ready_y, out_rdy, sub, core, ncol, token_count, True,
                                96, k2, width, p.dim)
+            else:
+                for u in tla.range(0, n256):
+                    if u > 0:
+                        tla.cross_core_wait_flag(s2_done, tla.pipes.MTE3)
+                        tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE3)
+                    _large_m_vec(ub_acc, f8, e8, yq, ysc, lm_fix0, lm_fix1, dma_flags, dma_free,
+                                 local_y, ready_y, sub, core, ncol, 256, k2)
+
+                if rem > 0:
+                    if n256 > 0:
+                        tla.cross_core_wait_flag(s2_done, tla.pipes.MTE3)
+                        tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE3)
+                    if rem == 128:
+                        _large_m_vec(ub_acc, f8, e8, yq, ysc, lm_fix0, lm_fix1, dma_flags, dma_free,
+                                     local_y, ready_y, sub, core, ncol, 128, k2)
+                    else:
+                        _large_m_vec(ub_acc, f8, e8, yq, ysc, lm_fix0, lm_fix1, dma_flags, dma_free,
+                                     local_y, ready_y, sub, core, ncol, 192, k2)
 
         with tla.cube():
             a0 = tla.allocate(65536, tla.UInt8, tla.AddressSpace.l0a, 1024)
@@ -671,15 +1024,38 @@ class FastW2NZAttentionEpilogue:
             tla.set_flag(acc_free)
             out_cptr = tla.recast_ptr(out.ptr, dtype=F32)
 
-            for rbc in tla.range(0, row_count, 96):
-                rem_c = row_count - rbc
+            if row_count == 96:
                 _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc,
-                                out_cptr + rbc * p.dim,
+                                out_cptr,
                                 av1, rd1, av0, rd0, comp0, comp, acc_free, fix_flags0, fix_flags1,
                                 x_rdy, x_free, local_y, ready_y, out_rdy, core, g,
                                 96, n2, k2, p.dim)
-                if rem_c > 96:
-                    tla.cross_core_set_flag(s2_done, tla.pipes.MTE1)
+            else:
+                for u in tla.range(0, n256):
+                    rbc = u * 256
+                    vr_u = token_count - rbc
+                    if vr_u > 256:
+                        vr_u = tla.as_numeric(256)
+                    _large_m_cube(l1, a0, b0, acc, ub_acc, x.ptr + rbc * width + xoff,
+                                  w1, w2, s2, yq, ysc, out_cptr + rbc * p.dim,
+                                  av1, rd1, av0, rd0, comp, acc_free, lm_fix0, lm_fix1,
+                                  local_y, ready_y, core, g, vr_u, 256, n2, k2, width, p.dim)
+                    if u + 1 < n256 or rem > 0:
+                        tla.cross_core_set_flag(s2_done, tla.pipes.MTE1)
+
+                if rem > 0:
+                    rb_t = n256 * 256
+                    vr_ct = token_count - rb_t
+                    if rem == 128:
+                        _large_m_cube(l1, a0, b0, acc, ub_acc, x.ptr + rb_t * width + xoff,
+                                      w1, w2, s2, yq, ysc, out_cptr + rb_t * p.dim,
+                                      av1, rd1, av0, rd0, comp, acc_free, lm_fix0, lm_fix1,
+                                      local_y, ready_y, core, g, vr_ct, 128, n2, k2, width, p.dim)
+                    else:
+                        _large_m_cube(l1, a0, b0, acc, ub_acc, x.ptr + rb_t * width + xoff,
+                                      w1, w2, s2, yq, ysc, out_cptr + rb_t * p.dim,
+                                      av1, rd1, av0, rd0, comp, acc_free, lm_fix0, lm_fix1,
+                                      local_y, ready_y, core, g, vr_ct, 192, n2, k2, width, p.dim)
             tla.wait_flag(acc_free)
 
 
@@ -706,13 +1082,13 @@ def _tiles(t, groups, cores, dim=7168):
     return Tiles(groups=groups, n2=dim // 32, dim=dim, cores=cores)
 
 
-def _tail_activation(device, last_rows, valid, width, dtype):
-    key = (str(device), width, dtype, last_rows, valid)
+def _tail_activation(device, valid, width, dtype):
+    key = (str(device), width, dtype, 256, valid)
     cached = _TAIL_ACTIVATIONS.get(key)
     if cached is not None:
         _TAIL_ACTIVATIONS.move_to_end(key)
         return cached
-    cached = torch.zeros((last_rows, width), dtype=dtype, device=device)
+    cached = torch.zeros((256, width), dtype=dtype, device=device)
     _TAIL_ACTIVATIONS[key] = cached
     while len(_TAIL_ACTIVATIONS) > 4:
         _TAIL_ACTIVATIONS.popitem(last=False)
@@ -726,18 +1102,18 @@ def _bind(tensor, tag=tla.arch.RowMajor, shape=None, dtype=None):
 
 
 def _workspace(device, k2):
-    key = (str(device), 96, k2)
+    key = (str(device), 256, k2)
     cached = _WORKSPACES.get(key)
     if cached is not None:
         _WORKSPACES.move_to_end(key)
         return cached
-    yq = torch.empty((96, k2), dtype=torch.uint8, device=device)
-    ysc = torch.empty((96, k2 // MX), dtype=torch.uint8, device=device)
+    yq = torch.empty((256, k2), dtype=torch.uint8, device=device)
+    ysc = torch.empty((256, k2 // MX), dtype=torch.uint8, device=device)
     cached = (
         yq,
         ysc,
-        _bind(yq, shape=(96, k2), dtype=FP8),
-        _bind(ysc, shape=(96, k2 // MX), dtype=E8),
+        _bind(yq, shape=(256, k2), dtype=FP8),
+        _bind(ysc, shape=(256, k2 // MX), dtype=E8),
     )
     _WORKSPACES[key] = cached
     while len(_WORKSPACES) > _WORKSPACE_CACHE_MAX:
@@ -798,6 +1174,21 @@ def _is_fractal_nz(tensor):
         return "FRACTAL_NZ" in str(fmt)
 
 
+def _padded_rows(t: int) -> tuple[int, int]:
+    """Compute (padded_row_count, last_chunk_m): T<=96 -> 96 fast path; T>96 -> {256} + {128, 192, 256}."""
+    if t <= 96:
+        return 96, 96
+    n256 = t // 256
+    rem = t % 256
+    if rem == 0:
+        return n256 * 256, 256
+    if rem <= 128:
+        return n256 * 256 + 128, 128
+    if rem <= 192:
+        return n256 * 256 + 192, 192
+    return (n256 + 1) * 256, 256
+
+
 def prepare_attn_epilogue(x, woa, wob, descale_wob):
     """Compile and bind fixed inputs matching the 3-op upstream contract before graph capture.
 
@@ -834,8 +1225,7 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
         raise ValueError("Expected contiguous inputs on the same NPU")
     if woa.shape != (groups, K1, N1):
         raise ValueError(f"Expected WoA shape ({groups}, {K1}, {N1}), got {tuple(woa.shape)}")
-    w1_nz = _is_fractal_nz(woa)
-    if w1_nz:
+    if _is_fractal_nz(woa):
         raise ValueError("attn_epilogue only supports ND WoA; got FRACTAL_NZ WoA")
     if wob.dim() == 2:
         if wob.shape[0] != k2 or not _is_fractal_nz(wob):
@@ -872,21 +1262,12 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
         )
     cores = _cores(x.device)
     p = _tiles(t, groups, cores, dim)
-    padded = -(-t // 96) * 96
+    padded, _ = _padded_rows(t)
     out = torch.empty((padded, dim), dtype=torch.float32, device=x.device)
     _, _, yq_tensor, ysc_tensor = _workspace(x.device, k2)
     activation = x.view(t, width)
-    last_start = ((padded - 1) // 96) * 96
-    valid = t - last_start
-    refresh = None
-    if valid < 96:
-        tail = _tail_activation(x.device, 96, valid, width, x.dtype)
-        tail[:valid] = activation[last_start:last_start + valid]
-        refresh = (width, tail, valid, last_start)
-        tail_bound = _bind(tail, shape=(96, width))
-    else:
-        tbuf = _tail_activation(x.device, 96, 1, width, x.dtype)
-        tail_bound = _bind(tbuf, shape=(96, width))
+    tbuf = _tail_activation(x.device, 1, width, x.dtype)
+    tail_bound = _bind(tbuf, shape=(256, width))
     tensors = (
         _bind(activation[:1], shape=(1, width)),
         tail_bound,
@@ -900,7 +1281,7 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
         t,
     )
     art = _artifact(x.device, cores, p, tensors)
-    return PreparedAttnEpilogue(inputs, out[:t], tensors, art, cores, refresh)
+    return PreparedAttnEpilogue(inputs, out[:t], tensors, art, cores, None)
 
 
 def run(x, woa, wob, descale_wob):
