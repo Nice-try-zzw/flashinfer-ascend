@@ -1,10 +1,10 @@
-"""Fused BF16 grouped projection + MXFP8 dynamic quant + W2-NZ MXFP8 projection (FP32 output).
+"""Fused BF16 grouped projection + MXFP8 dynamic quant + W2-NZ MXFP8 projection (BF16 output).
 
 Drop-in fused replacement for the exact 3-op chain (zero host transdata / repack, single binary):
   1. aclnnTransposeBatchMatmul: x [T, 16, 4096] (or [T, 128, 512]) x woa [16, 4096, 1024] -> [T, 16384] BF16
   2. DynamicMxQuant:            [T, 16384] BF16 -> (yq FP8, ysc E8M0)
   3. aclnnQuantMatmulWeightNz:  yq x wob ([16384, 7168] FRACTAL_NZ / [224, 1024, 16, 32])
-                                with descale_wob [256, 7168, 2] E8M0 -> [T, 7168] FP32
+                                with descale_wob [256, 7168, 2] E8M0 -> [T, 7168] BF16
 
 Dedicated to ND WoA (BF16) + FRACTAL_NZ WoB (FP8 E4M3FN) on Ascend950 (32 Cube / 64 Vector).
 """
@@ -185,6 +185,14 @@ def _copy_w2_nz_kn(dst, b, seq, col, panel: tla.Constexpr[int],
         tla.copy(dst, src)
 
 
+CAST_BF16_EVEN = tla.params.CastParams(
+    reg_slot=tla.params.RegSlot.ZERO, round_mode=RNE, sat_mode=tla.params.SatMode.NOSAT
+)
+CAST_BF16_ODD = tla.params.CastParams(
+    reg_slot=tla.params.RegSlot.ONE, round_mode=RNE, sat_mode=tla.params.SatMode.NOSAT
+)
+
+
 @tla.jit
 def _zero_ub_f32(ptr, count: tla.Constexpr[int]):
     t = _row(ptr, 1, count, count)
@@ -192,6 +200,20 @@ def _zero_ub_f32(ptr, count: tla.Constexpr[int]):
         z = tla.full(0, dtype=F32)
         for j in tla.range(0, count, 64):
             _sub(t, 0, j, 1, 64).store(z)
+
+
+@tla.jit
+def _cast_f32_to_bf16(src, dst, count: tla.Constexpr[int]):
+    a = _row(src, 1, count, count)
+    d = _row(tla.recast_ptr(dst, dtype=tla.UInt16), 1, count, count)
+    with tla.vec.func(mode="simd"):
+        for j in tla.range(0, count, 128):
+            v0 = _sub(a, 0, j, 1, 64).load()
+            v1 = _sub(a, 0, j + 64, 1, 64).load()
+            even, odd = tla.deinterleave(v0, v1)
+            b_even = even.to(BF16, CAST_BF16_EVEN).bitcast(tla.UInt16)
+            b_odd = odd.to(BF16, CAST_BF16_ODD).bitcast(tla.UInt16)
+            _sub(d, 0, j, 1, 128).store(tla.bitwise_or(b_even, b_odd))
 
 
 @tla.jit
@@ -205,12 +227,12 @@ def _publish(flag):
 # ---------------------------------------------------------------------------
 
 @tla.jit
-def _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, a_ptr, out_base, yq, ysc,
-                   x_rdy, x_free, vx_flags, zv_early, fix_flags0, fix_flags1, dma_flags,
-                   local_y, ready_y, out_rdy, sub, core, ncol, valid_rows, is_first,
+def _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, a_ptr, out_f32_base, out_base, yq, ysc,
+                   x_rdy, x_free, vx_flags, zv_early, r_flags, fix_flags0, fix_flags1, dma_flags,
+                   local_y, ready_y, out_rdy, s2_done, sub, core, ncol, valid_rows,
                    m: tla.Constexpr[int], k2: tla.Constexpr[int],
                    width: tla.Constexpr[int], dim: tla.Constexpr[int]):
-    """Vector side (M=96): 2-slot P1=256 X load (zero-copy clamped to valid_rows) + overlapped 2-half MXFP8 quant."""
+    """Vector side (M=96): 2-slot P1=256 X load + 2-half MXFP8 quant + FP32 zero + FP32->BF16 cast."""
     half = m // 2
     p1 = 256
     p2 = 128
@@ -309,25 +331,43 @@ def _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, a_ptr, out_base, yq, ysc,
     tla.cross_core_set_flag(local_y, tla.pipes.MTE3)
     _publish(ready_y)
 
-    # Zero UB & FP32 output buffer during Stage 2 idle window (zero Stage 1 critical-path overhead)
-    if is_first:
-        _zero_ub_f32(ub_z, r_cnt)
-        tla.set_flag(zv_early)
-        tla.wait_flag(zv_early)
-    tla.copy(_row(out_base + vid * r_cnt, 1, r_cnt, r_cnt),
+    # Zero FP32 accumulation buffer during Stage 2 idle window (0ns on critical path)
+    _zero_ub_f32(ub_z, r_cnt)
+    tla.set_flag(zv_early)
+    tla.wait_flag(zv_early)
+    tla.copy(_row(out_f32_base + vid * r_cnt, 1, r_cnt, r_cnt),
              _row(ub_z, 1, r_cnt, r_cnt))
     tla.pipe_barrier(tla.pipes.MTE3)
     tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE3)
     tla.cross_core_set_flag(out_rdy, tla.pipes.MTE3)
 
+    # Wait for all 32 Cube cores to finish FP32 AtomicMode.ADD, then cast FP32 -> BF16 (2 pipelined chunks)
+    tla.cross_core_wait_flag(s2_done, tla.pipes.MTE2)
+    tla.sync_all_aiv(tla.pipes.MTE2, tla.pipes.MTE2)
+    c_n = r_cnt // 2  # 5376 elements per chunk (5376 % 128 == 0)
+    p0_u = [tla.recast_ptr(scratch + ci * c_n * 4, dtype=F32) for ci in tla.range_constexpr(2)]
+    bf_u = [tla.recast_ptr(scratch + 2 * c_n * 4 + ci * c_n * 2, dtype=BF16) for ci in tla.range_constexpr(2)]
+    for ci in tla.range_constexpr(2):
+        off_r = vid * r_cnt + ci * c_n
+        tla.copy(_row(p0_u[ci], 1, c_n, c_n), _row(out_f32_base + off_r, 1, c_n, c_n))
+        tla.set_flag(r_flags[ci])
+    for ci in tla.range_constexpr(2):
+        off_r = vid * r_cnt + ci * c_n
+        tla.wait_flag(r_flags[ci])
+        _cast_f32_to_bf16(p0_u[ci], bf_u[ci], c_n)
+        tla.set_flag(dma_flags[ci])
+        tla.wait_flag(dma_flags[ci])
+        tla.copy(_row(out_base + off_r, 1, c_n, c_n), _row(bf_u[ci], 1, c_n, c_n))
+    tla.pipe_barrier(tla.pipes.MTE3)
+
 
 @tla.jit
 def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
                     av1, rd1, av0, rd0, comp0, comp, acc_free, fix_flags0, fix_flags1,
-                    x_rdy, x_free, local_y, ready_y, out_rdy, core, g,
+                    x_rdy, x_free, local_y, ready_y, out_rdy, s2_done, core, g,
                     m: tla.Constexpr[int], n2: tla.Constexpr[int],
                     k2: tla.Constexpr[int], dim: tla.Constexpr[int]):
-    """Cube side (M=96): Stage 1 P1=256 2-half col4 + Stage 2 Dual-Die Split-K (cshift=8, FP32 AtomicMode.ADD)."""
+    """Cube side (M=96): Stage 1 P1=256 2-half col4 + Stage 2 Dual-Die Split-K (cshift=8, BF16 AtomicMode.ADD)."""
     p1 = 256
     n1_t = 512
     n1_h = 256
@@ -596,16 +636,18 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
         tla.wait_flag(av1[s])
     for i in tla.range_constexpr(2):
         tla.wait_flag(av0[i])
+    # Exact FP32 AtomicMode.ADD into out_f32, then Vector casts once to BF16
     tla.cross_core_wait_flag(out_rdy, tla.pipes.FIX)
     tla.copy(_row(out_base + c2, m, n2_sk, dim), res2,
              tla.params.CopyL0C2DstParams(unit_flag=3, atomic_mode=tla.params.AtomicMode.ADD))
+    tla.cross_core_set_flag(s2_done, tla.pipes.FIX)
     tla.set_flag(acc_free)
 
 
 # ---------------------------------------------------------------------------
 # Generalized Large-M path (M in {128, 192, 256}: 1 weight pass per M rows!)
 # Stage 1: 2 sequential 256-wide tiles (1 pass of W1, Vector quantizes tile 0 during tile 1)
-# Stage 2: Full-K2 N2=224 per core (1 pass of W2, NO Split-K, NO Atomic Add, direct FP32 store)
+# Stage 2: Full-K2 N2=224 per core (1 pass of W2, NO Split-K, NO Atomic Add, direct BF16 store)
 # ---------------------------------------------------------------------------
 
 @tla.jit
@@ -906,7 +948,7 @@ def _large_m_cube(l1, a0, b0, acc, ub_acc, a_ptr, w1, w2, s2, yq, ysc, out_base,
 
 
 class FastW2NZAttentionEpilogue:
-    """Single-binary token-agnostic fused epilogue matching 3-op upstream tensor formats (FP32 output).
+    """Single-binary token-agnostic fused epilogue matching 3-op upstream tensor formats (BF16 output).
 
     - T <= 96: M=96 Dual-Die Split-K fast path (<78us msprof)
     - T > 96:  M=256 full chunks + {96, 128, 192} tail chunk (1 weight pass per up to 256 rows!)
@@ -916,11 +958,11 @@ class FastW2NZAttentionEpilogue:
         self.tiles = tiles
 
     @tla.jit
-    def __call__(self, x, tail, w1, w2, s2, yq, ysc, out, row_count, token_count):
-        self.attn_epilogue_kernel(x, tail, w1, w2, s2, yq, ysc, out, row_count, token_count)
+    def __call__(self, x, out_f32, w1, w2, s2, yq, ysc, out, row_count, token_count):
+        self.attn_epilogue_kernel(x, out_f32, w1, w2, s2, yq, ysc, out, row_count, token_count)
 
     @tla.kernel(core_ratio=tla.arch.C1V2)
-    def attn_epilogue_kernel(self, x: tla.Tensor, tail: tla.Tensor, w1: tla.Tensor,
+    def attn_epilogue_kernel(self, x: tla.Tensor, out_f32: tla.Tensor, w1: tla.Tensor,
                              w2: tla.Tensor, s2: tla.Tensor,
                              yq: tla.Tensor, ysc: tla.Tensor, out: tla.Tensor,
                              row_count: tla.Int32, token_count: tla.Int32):
@@ -964,18 +1006,21 @@ class FastW2NZAttentionEpilogue:
                               for i in tla.range_constexpr(3))
             dma_free = tuple(tla.flag(f"gdmaf_{i}", tla.pipes.MTE3, tla.pipes.VECTOR)
                              for i in tla.range_constexpr(2))
+            r_flags = tuple(tla.flag(f"grf_{i}", tla.pipes.MTE2, tla.pipes.VECTOR)
+                            for i in tla.range_constexpr(2))
             vr0 = tla.flag("vx_r0", tla.pipes.MTE2, tla.pipes.MTE3)
             vr1 = tla.flag("vx_r1", tla.pipes.MTE2, tla.pipes.MTE3)
             vf0 = tla.flag("vx_f0", tla.pipes.MTE3, tla.pipes.MTE2)
             vf1 = tla.flag("vx_f1", tla.pipes.MTE3, tla.pipes.MTE2)
             vx_flags = (vr0, vr1, vf0, vf1)
-            out_vptr = tla.recast_ptr(out.ptr, dtype=F32)
+            out_f32_vptr = tla.recast_ptr(out_f32.ptr, dtype=F32)
+            out_vptr = tla.recast_ptr(out.ptr, dtype=BF16)
 
             if row_count == 96:
-                _fast_w2nz_vec(ub_acc, ub_z, f8, e8, l1a_v, x.ptr + xoff,
-                               out_vptr, yq, ysc,
-                               x_rdy, x_free, vx_flags, zv_early, fix_flags0, fix_flags1, dma_flags,
-                               local_y, ready_y, out_rdy, sub, core, ncol, token_count, True,
+                _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, x.ptr + xoff,
+                               out_f32_vptr, out_vptr, yq, ysc,
+                               x_rdy, x_free, vx_flags, zv_early, r_flags, fix_flags0, fix_flags1, dma_flags,
+                               local_y, ready_y, out_rdy, s2_done, sub, core, ncol, token_count,
                                96, k2, width, p.dim)
             else:
                 for u in tla.range(0, n256):
@@ -1008,13 +1053,14 @@ class FastW2NZAttentionEpilogue:
             comp = tla.flag("g_comp", tla.pipes.CUBE, tla.pipes.FIX)
             acc_free = tla.flag("g_acc_free", tla.pipes.FIX, tla.pipes.CUBE)
             tla.set_flag(acc_free)
-            out_cptr = tla.recast_ptr(out.ptr, dtype=F32)
+            out_f32_cptr = tla.recast_ptr(out_f32.ptr, dtype=F32)
+            out_cptr = tla.recast_ptr(out.ptr, dtype=BF16)
 
             if row_count == 96:
                 _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc,
-                                out_cptr,
+                                out_f32_cptr,
                                 av1, rd1, av0, rd0, comp0, comp, acc_free, fix_flags0, fix_flags1,
-                                x_rdy, x_free, local_y, ready_y, out_rdy, core, g,
+                                x_rdy, x_free, local_y, ready_y, out_rdy, s2_done, core, g,
                                 96, n2, k2, p.dim)
             else:
                 for u in tla.range(0, n256):
@@ -1049,8 +1095,7 @@ _ARTIFACT_CACHE_MAX = 32
 _ARTIFACTS: OrderedDict[tuple[str, int, Tiles], object] = OrderedDict()
 _ARTIFACT_LOCK = Lock()
 _WORKSPACE_CACHE_MAX = 8
-_WORKSPACES: OrderedDict[tuple[str, int, int], tuple] = OrderedDict()
-_TAIL_ACTIVATIONS: OrderedDict[tuple, torch.Tensor] = OrderedDict()
+_WORKSPACES: OrderedDict[tuple[str, int, int, int], tuple] = OrderedDict()
 
 
 @lru_cache(maxsize=16)
@@ -1068,38 +1113,28 @@ def _tiles(t, groups, cores, dim=7168):
     return Tiles(groups=groups, n2=dim // 32, dim=dim, cores=cores)
 
 
-def _tail_activation(device, valid, width, dtype):
-    key = (str(device), width, dtype, 256, valid)
-    cached = _TAIL_ACTIVATIONS.get(key)
-    if cached is not None:
-        _TAIL_ACTIVATIONS.move_to_end(key)
-        return cached
-    cached = torch.zeros((256, width), dtype=dtype, device=device)
-    _TAIL_ACTIVATIONS[key] = cached
-    while len(_TAIL_ACTIVATIONS) > 4:
-        _TAIL_ACTIVATIONS.popitem(last=False)
-    return cached
-
-
 def _bind(tensor, tag=tla.arch.RowMajor, shape=None, dtype=None):
     if dtype is not None:
         tensor = tensor.view(torch.uint8)
     return from_dlpack(tensor, layout_tag=tag, origin_shape=shape, element_type=dtype)
 
 
-def _workspace(device, k2):
-    key = (str(device), 256, k2)
+def _workspace(device, k2, dim):
+    key = (str(device), 256, k2, dim)
     cached = _WORKSPACES.get(key)
     if cached is not None:
         _WORKSPACES.move_to_end(key)
         return cached
     yq = torch.empty((256, k2), dtype=torch.uint8, device=device)
     ysc = torch.empty((256, k2 // MX), dtype=torch.uint8, device=device)
+    out_f32 = torch.empty((96, dim), dtype=torch.float32, device=device)
     cached = (
         yq,
         ysc,
+        out_f32,
         _bind(yq, shape=(256, k2), dtype=FP8),
         _bind(ysc, shape=(256, k2 // MX), dtype=E8),
+        _bind(out_f32, shape=(96, dim)),
     )
     _WORKSPACES[key] = cached
     while len(_WORKSPACES) > _WORKSPACE_CACHE_MAX:
@@ -1183,7 +1218,7 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
       - woa:         [16, 4096, 1024], BF16, ND, NPU contiguous
       - wob:         [16384, 7168] FRACTAL_NZ (format 29) or [224, 1024, 16, 32], FP8 E4M3FN / uint8
       - descale_wob: [256, 7168, 2], E8M0 / uint8, NPU contiguous
-    Returns PreparedAttnEpilogue producing FP32 [T, 7168].
+    Returns PreparedAttnEpilogue producing BF16 [T, 7168].
     """
     if torch_npu.npu.is_current_stream_capturing():
         raise RuntimeError("prepare attention epilogue outside graph capture")
@@ -1241,7 +1276,7 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
     if not t:
         return PreparedAttnEpilogue(
             inputs,
-            torch.empty((t, dim), dtype=torch.float32, device=x.device),
+            torch.empty((t, dim), dtype=torch.bfloat16, device=x.device),
             (),
             None,
             0,
@@ -1249,14 +1284,12 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
     cores = _cores(x.device)
     p = _tiles(t, groups, cores, dim)
     padded, _ = _padded_rows(t)
-    out = torch.empty((padded, dim), dtype=torch.float32, device=x.device)
-    _, _, yq_tensor, ysc_tensor = _workspace(x.device, k2)
+    out = torch.empty((padded, dim), dtype=torch.bfloat16, device=x.device)
+    _, _, _, yq_tensor, ysc_tensor, out_f32_tensor = _workspace(x.device, k2, dim)
     activation = x.view(t, width)
-    tbuf = _tail_activation(x.device, 1, width, x.dtype)
-    tail_bound = _bind(tbuf, shape=(256, width))
     tensors = (
         _bind(activation[:1], shape=(1, width)),
-        tail_bound,
+        out_f32_tensor,
         _bind(woa.view(groups * K1, N1), tla.arch.RowMajor, (groups * K1, N1)),
         w2_bound,
         _bind(descale_wob.view(k2 // 64, dim * 2), tla.arch.RowMajor, (k2 // 64, dim * 2), E8),
@@ -1271,5 +1304,5 @@ def prepare_attn_epilogue(x, woa, wob, descale_wob):
 
 
 def run(x, woa, wob, descale_wob):
-    """Apply BF16 and MXFP8 projections and return FP32 [T, dim]."""
+    """Apply BF16 and MXFP8 projections and return BF16 [T, dim]."""
     return prepare_attn_epilogue(x, woa, wob, descale_wob).run()
