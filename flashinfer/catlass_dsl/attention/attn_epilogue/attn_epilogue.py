@@ -223,7 +223,7 @@ def _publish(flag):
 
 
 # ---------------------------------------------------------------------------
-# Fast M=96 Dual-Die Split-K path (target T<=96, <78us msprof)
+# Fast M=96 Dual-Die Split-K path (FP32 AtomicMode.ADD + 4-chunk pipelined F32->BF16 cast)
 # ---------------------------------------------------------------------------
 
 @tla.jit
@@ -232,7 +232,7 @@ def _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, a_ptr, out_f32_base, ou
                    local_y, ready_y, out_rdy, s2_done, sub, core, ncol, valid_rows,
                    m: tla.Constexpr[int], k2: tla.Constexpr[int],
                    width: tla.Constexpr[int], dim: tla.Constexpr[int]):
-    """Vector side (M=96): 2-slot P1=256 X load + 2-half MXFP8 quant + FP32 zero + FP32->BF16 cast."""
+    """Vector side (M=96): 2-slot P1=256 X load + 3x16 pipelined MXFP8 quant + FP32 zero + 4-chunk F32->BF16."""
     half = m // 2
     p1 = 256
     p2 = 128
@@ -302,31 +302,41 @@ def _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, a_ptr, out_f32_base, ou
     tla.wait_flag(vf0)
     tla.wait_flag(vf1)
 
-    # Half 0 (cols 0..255) quantized EARLY while Cube computes h_t=31 (res1_1)
-    cc_h = half * 256
-    tla.cross_core_wait_flag(fix_flags0[0], tla.pipes.VECTOR)
-    _quantize_activations(ub_acc, f8, e8, cc_h)
-    tla.set_flag(dma_flags[0])
-    tla.wait_flag(dma_flags[0])
-    for p_c in tla.range_constexpr(2):
-        pbase = yq.ptr + (lp0 + p_c) * (m * p2) + row_off * p2
-        tla.copy(_row(pbase, half, p2, p2),
-                 _row(f8 + p_c * p2, half, p2, 256))
-    _store_scales(ysc.ptr, e8, row_off, ncol // MX, half, 256 // MX, k2 // MX)
+    # Half 0 (cols 0..255): 3x16 pipelined quant while Cube computes h_t=31 (res1_1)
+    fchunks = half // 16  # 3
+    cr_v = 16
+    cc_h = cr_v * 256     # 4096 BF16 per 16x256 chunk
+    for ci_v in tla.range_constexpr(fchunks):
+        tla.cross_core_wait_flag(fix_flags0[ci_v], tla.pipes.VECTOR)
+        _quantize_activations(ub_acc + ci_v * cc_h, f8 + ci_v * cc_h,
+                              e8 + ci_v * (cc_h // MX), cc_h)
+        tla.set_flag(dma_flags[ci_v])
+        tla.wait_flag(dma_flags[ci_v])
+        r_cur = row_off + ci_v * cr_v
+        for p_c in tla.range_constexpr(2):
+            pbase = yq.ptr + (lp0 + p_c) * (m * p2) + r_cur * p2
+            tla.copy(_row(pbase, cr_v, p2, p2),
+                     _row(f8 + ci_v * cc_h + p_c * p2, cr_v, p2, 256))
+        _store_scales(ysc.ptr, e8 + ci_v * (cc_h // MX), r_cur, ncol // MX,
+                      cr_v, 256 // MX, k2 // MX)
 
-    # Half 1 (cols 256..511) quantized as soon as res1_1 finishes
+    # Half 1 (cols 256..511): 3x16 pipelined quant as soon as res1_1 chunks arrive
     ub_acc1 = ub_acc + half * 256
     f8_1 = f8 + half * 256
     e8_1 = e8 + (half * 256) // MX
-    tla.cross_core_wait_flag(fix_flags1[0], tla.pipes.VECTOR)
-    _quantize_activations(ub_acc1, f8_1, e8_1, cc_h)
-    tla.set_flag(dma_flags[0])
-    tla.wait_flag(dma_flags[0])
-    for p_c in tla.range_constexpr(2):
-        pbase = yq.ptr + (lp0 + 2 + p_c) * (m * p2) + row_off * p2
-        tla.copy(_row(pbase, half, p2, p2),
-                 _row(f8_1 + p_c * p2, half, p2, 256))
-    _store_scales(ysc.ptr, e8_1, row_off, (ncol + 256) // MX, half, 256 // MX, k2 // MX)
+    for ci_v in tla.range_constexpr(fchunks):
+        tla.cross_core_wait_flag(fix_flags1[ci_v], tla.pipes.VECTOR)
+        _quantize_activations(ub_acc1 + ci_v * cc_h, f8_1 + ci_v * cc_h,
+                              e8_1 + ci_v * (cc_h // MX), cc_h)
+        tla.set_flag(dma_flags[ci_v])
+        tla.wait_flag(dma_flags[ci_v])
+        r_cur = row_off + ci_v * cr_v
+        for p_c in tla.range_constexpr(2):
+            pbase = yq.ptr + (lp0 + 2 + p_c) * (m * p2) + r_cur * p2
+            tla.copy(_row(pbase, cr_v, p2, p2),
+                     _row(f8_1 + ci_v * cc_h + p_c * p2, cr_v, p2, 256))
+        _store_scales(ysc.ptr, e8_1 + ci_v * (cc_h // MX), r_cur, (ncol + 256) // MX,
+                      cr_v, 256 // MX, k2 // MX)
     tla.pipe_barrier(tla.pipes.MTE3)
     tla.cross_core_set_flag(local_y, tla.pipes.MTE3)
     _publish(ready_y)
@@ -341,24 +351,25 @@ def _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, a_ptr, out_f32_base, ou
     tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE3)
     tla.cross_core_set_flag(out_rdy, tla.pipes.MTE3)
 
-    # Wait for all 32 Cube cores to finish FP32 AtomicMode.ADD, then cast FP32 -> BF16 (2 pipelined chunks)
+    # Wait for all 32 Cube cores to finish FP32 AtomicMode.ADD, then 4-chunk pipelined F32 -> BF16 cast
     tla.cross_core_wait_flag(s2_done, tla.pipes.MTE2)
     tla.sync_all_aiv(tla.pipes.MTE2, tla.pipes.MTE2)
-    c_n = r_cnt // 2  # 5376 elements per chunk (5376 % 128 == 0)
-    p0_u = [tla.recast_ptr(scratch + ci * c_n * 4, dtype=F32) for ci in tla.range_constexpr(2)]
-    bf_u = [tla.recast_ptr(scratch + 2 * c_n * 4 + ci * c_n * 2, dtype=BF16) for ci in tla.range_constexpr(2)]
-    for ci in tla.range_constexpr(2):
-        off_r = vid * r_cnt + ci * c_n
-        tla.copy(_row(p0_u[ci], 1, c_n, c_n), _row(out_f32_base + off_r, 1, c_n, c_n))
-        tla.set_flag(r_flags[ci])
-    for ci in tla.range_constexpr(2):
+    c_n = r_cnt // 4  # 2688 elements per chunk (2688 % 128 == 0, 10.75KB F32 -> 5.375KB BF16)
+    p0_u = [tla.recast_ptr(scratch + ci * c_n * 4, dtype=F32) for ci in tla.range_constexpr(4)]
+    bf_u = [tla.recast_ptr(scratch + 4 * c_n * 4 + ci * c_n * 2, dtype=BF16) for ci in tla.range_constexpr(4)]
+    tla.copy(_row(p0_u[0], 1, c_n, c_n), _row(out_f32_base + vid * r_cnt, 1, c_n, c_n))
+    tla.set_flag(r_flags[0])
+    for ci in tla.range_constexpr(4):
+        if tla.const_expr(ci + 1 < 4):
+            off_n = vid * r_cnt + (ci + 1) * c_n
+            tla.copy(_row(p0_u[ci + 1], 1, c_n, c_n), _row(out_f32_base + off_n, 1, c_n, c_n))
+            tla.set_flag(r_flags[ci + 1])
         off_r = vid * r_cnt + ci * c_n
         tla.wait_flag(r_flags[ci])
         _cast_f32_to_bf16(p0_u[ci], bf_u[ci], c_n)
-        tla.set_flag(dma_flags[ci])
-        tla.wait_flag(dma_flags[ci])
+        tla.set_flag(dma_flags[ci % 3])
+        tla.wait_flag(dma_flags[ci % 3])
         tla.copy(_row(out_base + off_r, 1, c_n, c_n), _row(bf_u[ci], 1, c_n, c_n))
-    tla.pipe_barrier(tla.pipes.MTE3)
 
 
 @tla.jit
@@ -367,7 +378,7 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
                     x_rdy, x_free, local_y, ready_y, out_rdy, s2_done, core, g,
                     m: tla.Constexpr[int], n2: tla.Constexpr[int],
                     k2: tla.Constexpr[int], dim: tla.Constexpr[int]):
-    """Cube side (M=96): Stage 1 P1=256 2-half col4 + Stage 2 Dual-Die Split-K (cshift=8, BF16 AtomicMode.ADD)."""
+    """Cube side (M=96): Stage 1 P1=256 2-half col4 (3x16 fixpipe) + Stage 2 Dual-Die Split-K (FP32 AtomicMode.ADD)."""
     p1 = 256
     n1_t = 512
     n1_h = 256
@@ -514,12 +525,14 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
             tla.set_flag(comp0)
             tla.wait_flag(comp0)
             half_e = m // 2
-            cdst0 = _row(ub_acc, half_e, n1_h, n1_h)
-            tla.copy(cdst0, _sub(res1_0, 0, 0, half_e, n1_h),
-                     tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0))
-            tla.copy(cdst0, _sub(res1_0, half_e, 0, half_e, n1_h),
-                     tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1))
-            tla.cross_core_set_flag(fix_flags0[0], tla.pipes.FIX)
+            for ci0 in tla.range_constexpr(3):
+                off0 = ci0 * 16
+                cdst0 = _row(ub_acc + off0 * n1_h, 16, n1_h, n1_h)
+                tla.copy(cdst0, _sub(res1_0, off0, 0, 16, n1_h),
+                         tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0))
+                tla.copy(cdst0, _sub(res1_0, half_e + off0, 0, 16, n1_h),
+                         tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1))
+                tla.cross_core_set_flag(fix_flags0[ci0], tla.pipes.FIX)
     for i in tla.range_constexpr(2):
         tla.wait_flag(av0[i])
     tla.set_flag(comp)
@@ -529,12 +542,14 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
 
     half = m // 2
     ub_acc1 = ub_acc + half * n1_h
-    cdst1 = _row(ub_acc1, half, n1_h, n1_h)
-    tla.copy(cdst1, _sub(res1_1, 0, 0, half, n1_h),
-             tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0))
-    tla.copy(cdst1, _sub(res1_1, half, 0, half, n1_h),
-             tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1))
-    tla.cross_core_set_flag(fix_flags1[0], tla.pipes.FIX)
+    for ci in tla.range_constexpr(3):
+        off = ci * 16
+        cdst1 = _row(ub_acc1 + off * n1_h, 16, n1_h, n1_h)
+        tla.copy(cdst1, _sub(res1_1, off, 0, 16, n1_h),
+                 tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_0))
+        tla.copy(cdst1, _sub(res1_1, half + off, 0, 16, n1_h),
+                 tla.params.CopyL0C2DstParams(l0c2ub_mode=tla.params.L0C2UBMode.NO_SPLIT_VEC_1))
+        tla.cross_core_set_flag(fix_flags1[ci], tla.pipes.FIX)
     tla.set_flag(acc_free)
 
     sk = p2 // MX
@@ -636,7 +651,7 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
         tla.wait_flag(av1[s])
     for i in tla.range_constexpr(2):
         tla.wait_flag(av0[i])
-    # Exact FP32 AtomicMode.ADD into out_f32, then Vector casts once to BF16
+    # Exact FP32 AtomicMode.ADD into out_f32, then Vector 4-chunk pipelined cast to BF16
     tla.cross_core_wait_flag(out_rdy, tla.pipes.FIX)
     tla.copy(_row(out_base + c2, m, n2_sk, dim), res2,
              tla.params.CopyL0C2DstParams(unit_flag=3, atomic_mode=tla.params.AtomicMode.ADD))
@@ -1007,7 +1022,7 @@ class FastW2NZAttentionEpilogue:
             dma_free = tuple(tla.flag(f"gdmaf_{i}", tla.pipes.MTE3, tla.pipes.VECTOR)
                              for i in tla.range_constexpr(2))
             r_flags = tuple(tla.flag(f"grf_{i}", tla.pipes.MTE2, tla.pipes.VECTOR)
-                            for i in tla.range_constexpr(2))
+                            for i in tla.range_constexpr(4))
             vr0 = tla.flag("vx_r0", tla.pipes.MTE2, tla.pipes.MTE3)
             vr1 = tla.flag("vx_r1", tla.pipes.MTE2, tla.pipes.MTE3)
             vf0 = tla.flag("vx_f0", tla.pipes.MTE3, tla.pipes.MTE2)
