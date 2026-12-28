@@ -42,6 +42,10 @@ LOAD_INTERLEAVED_BF16 = tla.params.NormalLoadParams(
     load_dist=tla.params.LoadDist.DIST_DINTLV_B16,
     post_mode=tla.params.PostMode.POST_MODE_UPDATE,
 )
+LOAD_INTERLEAVED_F32 = tla.params.NormalLoadParams(
+    load_dist=tla.params.LoadDist.DIST_DINTLV_B32,
+    post_mode=tla.params.PostMode.POST_MODE_UPDATE,
+)
 STORE_SCALE = tla.params.UnalignStoreParams()
 
 
@@ -204,15 +208,13 @@ def _zero_ub_f32(ptr, count: tla.Constexpr[int]):
 
 @tla.jit
 def _cast_f32_to_bf16(src, dst, count: tla.Constexpr[int]):
-    a = _row(src, 1, count, count)
     d = _row(tla.recast_ptr(dst, dtype=tla.UInt16), 1, count, count)
     with tla.vec.func(mode="simd"):
+        src_win = _linear(src, 128)
         for j in tla.range(0, count, 128):
-            v0 = _sub(a, 0, j, 1, 64).load()
-            v1 = _sub(a, 0, j + 64, 1, 64).load()
-            even, odd = tla.deinterleave(v0, v1)
-            b_even = even.to(BF16, CAST_BF16_EVEN).bitcast(tla.UInt16)
-            b_odd = odd.to(BF16, CAST_BF16_ODD).bitcast(tla.UInt16)
+            pair, src_win = src_win.load(params=LOAD_INTERLEAVED_F32)
+            b_even = pair[0].to(BF16, CAST_BF16_EVEN).bitcast(tla.UInt16)
+            b_odd = pair[1].to(BF16, CAST_BF16_ODD).bitcast(tla.UInt16)
             _sub(d, 0, j, 1, 128).store(tla.bitwise_or(b_even, b_odd))
 
 
@@ -337,7 +339,6 @@ def _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, a_ptr, out_f32_base, ou
                      _row(f8_1 + ci_v * cc_h + p_c * p2, cr_v, p2, 256))
         _store_scales(ysc.ptr, e8_1 + ci_v * (cc_h // MX), r_cur, (ncol + 256) // MX,
                       cr_v, 256 // MX, k2 // MX)
-    tla.pipe_barrier(tla.pipes.MTE3)
     tla.cross_core_set_flag(local_y, tla.pipes.MTE3)
     _publish(ready_y)
 
@@ -347,29 +348,31 @@ def _fast_w2nz_vec(ub_acc, ub_z, scratch, f8, e8, l1a_v, a_ptr, out_f32_base, ou
     tla.wait_flag(zv_early)
     tla.copy(_row(out_f32_base + vid * r_cnt, 1, r_cnt, r_cnt),
              _row(ub_z, 1, r_cnt, r_cnt))
-    tla.pipe_barrier(tla.pipes.MTE3)
     tla.sync_all_aiv(tla.pipes.MTE3, tla.pipes.MTE3)
     tla.cross_core_set_flag(out_rdy, tla.pipes.MTE3)
 
-    # Wait for all 32 Cube cores to finish FP32 AtomicMode.ADD, then 4-chunk pipelined F32 -> BF16 cast
-    tla.cross_core_wait_flag(s2_done, tla.pipes.MTE2)
-    tla.sync_all_aiv(tla.pipes.MTE2, tla.pipes.MTE2)
-    c_n = r_cnt // 4  # 2688 elements per chunk (2688 % 128 == 0, 10.75KB F32 -> 5.375KB BF16)
-    p0_u = [tla.recast_ptr(scratch + ci * c_n * 4, dtype=F32) for ci in tla.range_constexpr(4)]
-    bf_u = [tla.recast_ptr(scratch + 4 * c_n * 4 + ci * c_n * 2, dtype=BF16) for ci in tla.range_constexpr(4)]
-    tla.copy(_row(p0_u[0], 1, c_n, c_n), _row(out_f32_base + vid * r_cnt, 1, c_n, c_n))
-    tla.set_flag(r_flags[0])
-    for ci in tla.range_constexpr(4):
-        if tla.const_expr(ci + 1 < 4):
-            off_n = vid * r_cnt + (ci + 1) * c_n
-            tla.copy(_row(p0_u[ci + 1], 1, c_n, c_n), _row(out_f32_base + off_n, 1, c_n, c_n))
-            tla.set_flag(r_flags[ci + 1])
-        off_r = vid * r_cnt + ci * c_n
-        tla.wait_flag(r_flags[ci])
-        _cast_f32_to_bf16(p0_u[ci], bf_u[ci], c_n)
-        tla.set_flag(dma_flags[ci % 3])
-        tla.wait_flag(dma_flags[ci % 3])
-        tla.copy(_row(out_base + off_r, 1, c_n, c_n), _row(bf_u[ci], 1, c_n, c_n))
+    # 2-wave overlapped F32 -> BF16 cast: Wave 0 (rows 0..47) overlaps Cube FIX Wave 1 (rows 48..95)!
+    w_cnt = r_cnt // 2  # 5376 elements per wave per subcore
+    c_n = w_cnt // 2    # 2688 elements per chunk (10.75KB F32 -> 5.375KB BF16)
+    p0_u = [tla.recast_ptr(scratch + ci * c_n * 4, dtype=F32) for ci in tla.range_constexpr(2)]
+    bf_u = [tla.recast_ptr(scratch + 2 * c_n * 4 + ci * c_n * 2, dtype=BF16) for ci in tla.range_constexpr(2)]
+    w_flags = (s2_done, x_rdy[0])
+    for wv in tla.range_constexpr(2):
+        w_base = wv * (m // 2) * dim + vid * w_cnt
+        tla.cross_core_wait_flag(w_flags[wv], tla.pipes.MTE2)
+        tla.sync_all_aiv(tla.pipes.MTE2, tla.pipes.MTE2)
+        for ci in tla.range_constexpr(2):
+            tla.copy(_row(p0_u[ci], 1, c_n, c_n),
+                     _row(out_f32_base + w_base + ci * c_n, 1, c_n, c_n))
+            tla.set_flag(r_flags[ci])
+        for ci in tla.range_constexpr(2):
+            off_r = w_base + ci * c_n
+            tla.wait_flag(r_flags[ci])
+            _cast_f32_to_bf16(p0_u[ci], bf_u[ci], c_n)
+            tla.set_flag(dma_flags[ci])
+            tla.wait_flag(dma_flags[ci])
+            tla.copy(_row(out_base + off_r, 1, c_n, c_n), _row(bf_u[ci], 1, c_n, c_n),
+                     cache_policy=tla.params.CachePolicy.DISABLE)
 
 
 @tla.jit
@@ -389,7 +392,7 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
     slots2 = 5
     loc_n = 4
     die = core // 16
-    col_id = (core + die * 8) % 16
+    col_id = ((core % 16) * 5 + die * 8) % 16
     c2 = col_id * n2_sk
     k_panel_base = die * panels_h
     lp0 = core * 4
@@ -513,7 +516,6 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
                 else:
                     _copy_w2_nz_kn(b2_tiles[2], w2_ptr, lp0 + 2, c2, p2, n2_sk, k2)
                     _copy_w2_nz_kn(b2_tiles[3], w2_ptr, lp0 + 3, c2, p2, n2_sk, k2)
-                    _copy_w2_nz_kn(b2_tiles[4], w2_ptr, k_panel_base + r_extra, c2, p2, n2_sk, k2)
             tla.set_flag(rd0[lane_t])
             tla.wait_flag(rd0[lane_t])
             if tla.const_expr(hn_t == 0):
@@ -564,6 +566,7 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
     for k_i in tla.range_constexpr(loc_n):
         tla.copy(a2_tiles[k_i], _row(yq_ptr + (lp0 + k_i) * (m * p2), m, p2, p2))
         tla.set_flag(rd1[k_i])
+    _copy_w2_nz_kn(b2_tiles[4], w2_ptr, k_panel_base + r_extra, c2, p2, n2_sk, k2)
 
     for ls in tla.range_constexpr(loc_n):
         l_rel = lp_rel + ls
@@ -651,11 +654,14 @@ def _fast_w2nz_cube(l1, a0, b0, acc, ub_acc, w1, w2, s2, yq, ysc, out_base,
         tla.wait_flag(av1[s])
     for i in tla.range_constexpr(2):
         tla.wait_flag(av0[i])
-    # Exact FP32 AtomicMode.ADD into out_f32, then Vector 4-chunk pipelined cast to BF16
+    # Exact FP32 AtomicMode.ADD in 2 row-waves (48+48) to overlap Wave 0 F32->BF16 cast with Wave 1 FIX
     tla.cross_core_wait_flag(out_rdy, tla.pipes.FIX)
-    tla.copy(_row(out_base + c2, m, n2_sk, dim), res2,
+    tla.copy(_row(out_base + c2, m // 2, n2_sk, dim), _sub(res2, 0, 0, m // 2, n2_sk),
              tla.params.CopyL0C2DstParams(unit_flag=3, atomic_mode=tla.params.AtomicMode.ADD))
     tla.cross_core_set_flag(s2_done, tla.pipes.FIX)
+    tla.copy(_row(out_base + (m // 2) * dim + c2, m // 2, n2_sk, dim), _sub(res2, m // 2, 0, m // 2, n2_sk),
+             tla.params.CopyL0C2DstParams(atomic_mode=tla.params.AtomicMode.ADD))
+    tla.cross_core_set_flag(x_rdy[0], tla.pipes.FIX)
     tla.set_flag(acc_free)
 
 
